@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>پلتفرم جامع امنیت سایبری و هکولوژی | ارائه نوید صادقی</title>
+    
+    <!-- Google Fonts: Vazirmatn -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --bg-primary: #0a0e17;
+            --bg-secondary: #121824;
+            --bg-card: rgba(18, 24, 36, 0.88);
+            --accent-cyan: #00f0ff;
+            --accent-green: #00ff66;
+            --accent-purple: #7000ff;
+            --accent-red: #ff0055;
+            --accent-gold: #ffb700;
+            --text-main: #e2e8f0;
+            --text-muted: #94a3b8;
+            --border-glow: rgba(0, 240, 255, 0.25);
+            --font-family: 'Vazirmatn', -apple-system, sans-serif;
+            --transition-speed: 0.3s;
+        }
+
+        body.light-mode {
+            --bg-primary: #f0f4f8;
+            --bg-secondary: #ffffff;
+            --bg-card: rgba(255, 255, 255, 0.92);
+            --accent-cyan: #0088cc;
+            --accent-green: #00a843;
+            --accent-purple: #6200ee;
+            --accent-red: #d32f2f;
+            --accent-gold: #d97706;
+            --text-main: #1e293b;
+            --text-muted: #64748b;
+            --border-glow: rgba(0, 136, 204, 0.2);
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+
+        body {
+            font-family: var(--font-family);
+            background-color: var(--bg-primary);
+            color: var(--text-main);
+            overflow-x: hidden;
+            min-height: 100vh;
+            line-height: 1.8;
+            direction: rtl;
+        }
+
+        /* BACKGROUND CANVAS SYSTEM */
+        #canvas-bg, #matrix-canvas {
+            position: fixed; top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: -1; pointer-events: none;
+        }
+        #matrix-canvas { display: none; z-index: -1; }
+
+        /* BOOT SCREEN */
+        #boot-screen {
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            background: #000; color: #00ff66; font-family: monospace;
+            z-index: 99999; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; direction: ltr; padding: 20px;
+        }
+        .boot-log { width: 100%; max-width: 700px; font-size: 0.95rem; line-height: 1.5; height: 240px; overflow: hidden; }
+        .boot-title { font-family: var(--font-family); font-size: 2.2rem; color: var(--accent-cyan); margin-top: 20px; opacity: 0; transform: scale(0.8); transition: all 1s ease; text-align: center; direction: rtl; }
+        .boot-author { font-family: var(--font-family); font-size: 1.4rem; color: var(--accent-gold); margin-top: 10px; opacity: 0; transition: all 1s ease 0.5s; text-align: center; direction: rtl; }
+        .boot-title.visible, .boot-author.visible { opacity: 1; transform: scale(1); }
+
+        /* SPOTLIGHT SCREEN */
+        #spotlight-screen {
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            background: #000; z-index: 9500; display: none;
+            justify-content: center; align-items: center; color: #555; font-size: 1.4rem;
+        }
+        #spotlight-screen.active { display: flex; }
+
+        /* HEADER & NAVIGATION */
+        header {
+            position: fixed; top: 0; left: 0; width: 100%;
+            padding: 10px 20px; background: rgba(10, 14, 23, 0.88);
+            backdrop-filter: blur(12px); border-bottom: 1px solid var(--border-glow);
+            z-index: 1000; display: flex; justify-content: space-between; align-items: center;
+        }
+        .header-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; color: var(--accent-cyan); }
+        .header-badge { background: rgba(0, 240, 255, 0.1); border: 1px solid var(--accent-cyan); padding: 2px 8px; border-radius: 12px; font-size: 0.75rem; color: var(--text-main); }
+        .nav-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+        .tool-btn {
+            background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-main); padding: 6px 12px; border-radius: 8px; cursor: pointer;
+            font-family: var(--font-family); font-size: 0.8rem; display: flex; align-items: center;
+            gap: 5px; transition: all var(--transition-speed);
+        }
+        .tool-btn:hover { background: rgba(0, 240, 255, 0.2); border-color: var(--accent-cyan); transform: translateY(-2px); }
+        .tool-btn.active { background: var(--accent-cyan); color: #000; font-weight: 700; }
+
+        /* MAIN PRESENTATION CAROUSEL */
+        main { padding-top: 85px; padding-bottom: 60px; min-height: 100vh; display: flex; flex-direction: column; align-items: center; }
+        .carousel-wrapper { width: 100%; max-width: 1100px; margin: 15px auto; perspective: 1200px; }
+        .carousel-controls { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        .module-tab { padding: 8px 18px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-glow); color: var(--text-muted); cursor: pointer; font-weight: 600; font-size: 0.85rem; transition: all var(--transition-speed); }
+        .module-tab.active { color: #000; background: var(--accent-cyan); border-color: var(--accent-cyan); box-shadow: 0 0 15px rgba(0, 240, 255, 0.4); }
+
+        .carousel-stage { position: relative; width: 100%; min-height: 520px; display: flex; justify-content: center; align-items: center; }
+        .slide-card { position: absolute; width: 90%; max-width: 950px; background: var(--bg-card); border: 1px solid var(--border-glow); border-radius: 16px; padding: 30px; box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5); backdrop-filter: blur(15px); opacity: 0; transform: scale(0.9) translateY(40px); pointer-events: none; transition: all 0.6s cubic-bezier(0.16, 1, 0.3, 1); display: flex; flex-direction: column; gap: 18px; }
+        .slide-card.active { opacity: 1; transform: scale(1) translateY(0); pointer-events: all; z-index: 10; }
+
+        .slide-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding-bottom: 12px; }
+        .slide-num { font-size: 0.85rem; color: var(--accent-cyan); font-weight: 700; }
+        .slide-title { font-size: 1.5rem; font-weight: 700; color: #ffffff; }
+        .slide-content { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; text-align: justify; }
+
+        .para-box { background: rgba(255, 255, 255, 0.03); border-right: 3px solid var(--accent-cyan); padding: 14px 16px; border-radius: 0 8px 8px 0; font-size: 0.95rem; color: var(--text-main); transition: all 0.3s ease; }
+        .para-box:hover { background: rgba(0, 240, 255, 0.05); transform: translateX(-5px); }
+        .para-title { font-weight: 700; color: var(--accent-cyan); margin-bottom: 5px; font-size: 1rem; }
+
+        /* OVERLAYS & MODALS */
+        #cinematic-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0, 0, 0, 0.92); z-index: 9000; display: flex; justify-content: center; align-items: center; pointer-events: none; opacity: 0; transition: opacity 0.4s ease; }
+        #cinematic-overlay.active { opacity: 1; pointer-events: all; }
+        .cinematic-text { font-size: 3.5rem; font-weight: 900; color: var(--accent-cyan); text-shadow: 0 0 25px var(--accent-cyan); transform: scale(0.7); transition: transform 0.5s ease; }
+        #cinematic-overlay.active .cinematic-text { transform: scale(1); }
+
+        .modal-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0, 0, 0, 0.85); backdrop-filter: blur(10px); z-index: 8000; display: none; justify-content: center; align-items: center; padding: 20px; }
+        .modal-overlay.active { display: flex; }
+        .modal-card { background: var(--bg-card); border: 1px solid var(--accent-cyan); border-radius: 16px; width: 100%; max-width: 850px; max-height: 85vh; overflow-y: auto; padding: 25px; box-shadow: 0 0 40px rgba(0, 240, 255, 0.2); position: relative; }
+        .modal-close { position: absolute; top: 18px; left: 18px; background: rgba(255, 255, 255, 0.1); border: none; color: #fff; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 1.1rem; }
+
+        /* TOOL INPUTS & LABS */
+        .lab-input { width: 100%; padding: 10px 14px; background: rgba(0, 0, 0, 0.4); border: 1px solid var(--border-glow); border-radius: 8px; color: #fff; font-family: var(--font-family); font-size: 0.95rem; margin-top: 6px; margin-bottom: 12px; outline: none; }
+        .packet-table { width: 100%; border-collapse: collapse; font-family: monospace; font-size: 0.85rem; margin-top: 10px; }
+        .packet-table th, .packet-table td { padding: 8px; border: 1px solid rgba(0, 240, 255, 0.2); text-align: left; }
+        .packet-table th { background: rgba(0, 240, 255, 0.1); color: var(--accent-cyan); }
+
+        /* TIMELINE STYLES */
+        .timeline-item { border-right: 2px solid var(--accent-cyan); padding-right: 15px; margin-bottom: 20px; position: relative; }
+        .timeline-date { font-weight: bold; color: var(--accent-gold); font-size: 0.9rem; }
+        .timeline-title { font-weight: bold; color: var(--accent-cyan); font-size: 1.1rem; }
+
+        /* HACKER MODE SIMULATOR */
+        #hacker-modal { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #000; z-index: 9999; display: none; flex-direction: column; padding: 20px; font-family: monospace; color: #00ff66; direction: ltr; }
+        #hacker-modal.active { display: flex; }
+        #access-granted { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0); background: rgba(0, 0, 0, 0.95); border: 4px solid #00ff66; box-shadow: 0 0 50px #00ff66; color: #00ff66; padding: 40px 60px; font-size: 2.8rem; font-weight: 900; text-align: center; border-radius: 12px; transition: transform 0.4s ease; z-index: 10000; }
+        #access-granted.show { transform: translate(-50%, -50%) scale(1); }
+
+        /* INTERACTIVE SECTIONS */
+        .interactive-section { width: 100%; max-width: 950px; margin: 30px auto 10px; background: var(--bg-card); border: 1px solid var(--border-glow); border-radius: 16px; padding: 25px; }
+        .section-title { font-size: 1.3rem; color: var(--accent-cyan); margin-bottom: 15px; display: flex; align-items: center; gap: 8px; }
+
+        .quiz-opt { display: block; width: 100%; text-align: right; padding: 10px 15px; margin: 8px 0; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; color: var(--text-main); cursor: pointer; font-family: var(--font-family); transition: all 0.2s; }
+        .quiz-opt:hover { background: rgba(0, 240, 255, 0.1); border-color: var(--accent-cyan); }
+        .quiz-opt.correct { background: rgba(0, 255, 102, 0.2); border-color: var(--accent-green); }
+        .quiz-opt.wrong { background: rgba(255, 0, 85, 0.2); border-color: var(--accent-red); }
+
+        .glossary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+        .glossary-card { background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); padding: 14px; border-radius: 10px; display: flex; flex-direction: column; justify-content: space-between; }
+        .glossary-term { font-weight: bold; color: var(--accent-cyan); }
+        .tts-btn { margin-top: 8px; align-self: flex-start; background: none; border: 1px solid var(--accent-cyan); color: var(--accent-cyan); padding: 3px 8px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; }
+
+        #hud-timer { position: fixed; bottom: 15px; right: 15px; background: rgba(10, 14, 23, 0.9); border: 1px solid var(--accent-cyan); padding: 6px 14px; border-radius: 20px; font-family: monospace; font-size: 1rem; color: var(--accent-cyan); z-index: 1000; }
+
+        footer { margin-top: 30px; text-align: center; color: var(--text-muted); font-size: 0.85rem; padding: 15px; border-top: 1px solid rgba(255, 255, 255, 0.05); }
+
+        /* COMMAND PALETTE */
+        #cmd-palette { position: fixed; top: 20%; left: 50%; transform: translateX(-50%); width: 90%; max-width: 550px; background: var(--bg-card); border: 2px solid var(--accent-cyan); border-radius: 12px; z-index: 11000; display: none; box-shadow: 0 0 50px rgba(0, 240, 255, 0.4); padding: 15px; }
+        #cmd-palette.active { display: block; }
+        .cmd-list { list-style: none; margin-top: 10px; max-height: 220px; overflow-y: auto; }
+        .cmd-item { padding: 8px 12px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+        .cmd-item:hover { background: rgba(0, 240, 255, 0.2); }
+    </style>
+</head>
+<body>
+
+    <!-- CANVAS EFFECTS -->
+    <canvas id="canvas-bg"></canvas>
+    <canvas id="matrix-canvas"></canvas>
+
+    <!-- SECURE BOOT OVERLAY -->
+    <div id="boot-screen">
+        <div class="boot-log" id="boot-log"></div>
+        <div class="boot-title" id="boot-title">پلتفرم جامع هوش و امنیت سایبری</div>
+        <div class="boot-author" id="boot-author">ارائه‌دهنده: نوید صادقی | پایه نهم</div>
+    </div>
+
+    <!-- SPOTLIGHT SCREEN -->
+    <div id="spotlight-screen" onclick="toggleSpotlight()">
+        <div>[ حالت تمرکز ارائه‌دهنده (نوید صادقی) - برای بازگشت کلیک کنید ]</div>
+    </div>
+
+    <!-- CINEMATIC TRANSITION OVERLAY -->
+    <div id="cinematic-overlay">
+        <div class="cinematic-text" id="cinematic-text">MODULE 01</div>
+    </div>
+
+    <!-- HEADER TOOLBAR -->
+    <header>
+        <div class="header-title">
+            🛡️ <span>دشبورد SOC امنیت سایبری</span>
+            <span class="header-badge">ارائه نوید صادقی</span>
+        </div>
+        <div class="nav-tools">
+            <button class="tool-btn" onclick="openCmdPalette()">🔍 جستجو <small>(Ctrl+K)</small></button>
+            <button class="tool-btn" onclick="openSnifferModal()">📡 شنود پکت‌ها</button>
+            <button class="tool-btn" onclick="openStegoModal()">🔒 پنهان‌نگاری</button>
+            <button class="tool-btn" onclick="openPhishingModal()">🎣 تحلیل فیشینگ</button>
+            <button class="tool-btn" onclick="openTimelineModal()">⏳ حملات تاریخی</button>
+            <button class="tool-btn" onclick="toggleMatrixRain()" id="matrix-btn">💚 ماتریکس (M)</button>
+            <button class="tool-btn" onclick="exportCheatSheet()">📥 دریافت جزوه</button>
+            <button class="tool-btn" onclick="startHackerMode()">💻 HACK!</button>
+            <button class="tool-btn" onclick="toggleSpotlight()">💡 تمرکز (B)</button>
+            <button class="tool-btn" onclick="toggleTheme()">🌓 پوسته</button>
+        </div>
+    </header>
+
+    <!-- HUD TIMER -->
+    <div id="hud-timer">
+        ⏱️ <span id="timer-display">00:00</span>
+    </div>
+
+    <main>
+        <!-- CAROUSEL MODULE SELECTION -->
+        <div class="carousel-wrapper">
+            <div class="carousel-controls">
+                <button class="module-tab active" onclick="switchModule(0)">۱. هکرها</button>
+                <button class="module-tab" onclick="switchModule(1)">۲. کراکرها</button>
+                <button class="module-tab" onclick="switchModule(2)">۳. فریکرها</button>
+                <button class="module-tab" onclick="switchModule(3)">۴. اسکریپت کیدی‌ها و واکرها</button>
+                <button class="module-tab" onclick="switchModule(4)">۵. هکتیویسم و دفاع</button>
+            </div>
+
+            <div class="carousel-stage">
+                <!-- MODULE 1 -->
+                <div class="slide-card active" id="slide-0">
+                    <div class="slide-header">
+                        <div class="slide-title">بخش اول: تعاریف پایه و رده‌بندی هکرها</div>
+                        <div class="slide-num">MODULE 01</div>
+                    </div>
+                    <div class="slide-content">
+                        <div class="para-box">
+                            <div class="para-title">۱. ماهیت هک و سیر تحول تاریخی</div>
+                            واژه «هک» در اصطلاح علوم رایانه به معنای نفوذ، تحلیل عمیق و ایجاد تغییرات خلاقانه در ساختار سیستم‌های نرم‌افزاری و سخت‌افزاری بدون اخذ مجوز رسمی است. تاریخچه هک به دهه ۱۹۶۰ میلادی و آزمایشگاه‌های هوش مصنوعی دانشگاه MIT بازمی‌گردد؛ جایی که اصطلاح هکر به برنامه‌نویسان نخبهای اطلاق می‌شد که با بهینه‌سازی کدهای سخت‌افزاری، راندمان سیستم‌ها را افزایش می‌دادند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۲. هکرهای کلاه سفید (White Hat Hackers)</div>
+                            هکرهای کلاه سفید که به عنوان متخصصان امنیت سایبری یا هکرهای اخلاقی (Ethical Hackers) شناخته می‌شوند، توانایی‌های فنی خود را در جهت شناسایی و برطرف‌سازی آسیب‌پذیری‌های امنیتی به کار می‌گیرند. این افراد با سازمان‌ها قرارداد رسمی منعقد کرده و آزمون‌های نفوذپذیری را اجرا می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۳. هکرهای کلاه سیاه (Black Hat Hackers)</div>
+                            هکرهای کلاه سیاه مجرمان سایبری هستند که با انگیزه‌های مخرب مالی، جاسوسی یا ایجاد اختلال، اقدام به نفوذ غیرقانونی به شبکه‌ها می‌نمایند. این افراد با بهره‌گیری از اکسپلویت‌های ناشناخته (Zero-Day) و ساخت بدافزارها، امنیت داده‌ها را تهدید می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۴. هکرهای کلاه خاکستری (Grey Hat Hackers)</div>
+                            هکرهای کلاه خاکستری در مرز میان رفتارهای اخلاقی و غیرقانونی فعالیت می‌کنند. این نفوذگران معمولاً بدون مجوز قبلی اقدام به بررسی سیستم‌ها نموده اما هدف نهایی آن‌ها تخریب یا سرقت نیست، بلکه رخنه را به مالکان سیستم گزارش می‌دهند.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 2 -->
+                <div class="slide-card" id="slide-1">
+                    <div class="slide-header">
+                        <div class="slide-title">بخش دوم: کراکرها و مهندسی معکوس</div>
+                        <div class="slide-num">MODULE 02</div>
+                    </div>
+                    <div class="slide-content">
+                        <div class="para-box">
+                            <div class="para-title">۱. تعریف تخصصی کراکر (Cracker)</div>
+                            کراکرها زیرمجموعه‌ای تخصصی از نفوذگران هستند که تمرکز اصلی آن‌ها بر شکستن قفل‌های نرم‌افزاری، سیستم‌های احراز هویت و دستکاری فایل‌های اجرایی است. هدف آن‌ها دور زدن محدودیت‌های لایسنس و دسترسی رایگان به قفل‌هاست.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۲. مهندسی معکوس و زبان اسمبلی</div>
+                            ابزار اصلی کراکرها، دیباگرها (مانند OllyDbg) و دی‌اسمبلرها هستند. کراکرها با تبدیل کدهای باینری به دستورات زبان اسمبلی، ساختار برنامه‌ها را تحلیل کرده و با تغییر کدهای شرطی (Jump Instructions)، محدودیت‌های نرم‌افزار را حذف می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۳. تمایز کلیدی هکر و کراکر</div>
+                            در دنیای امنیت، هکرها عمدتاً بر روی پروتکل‌های شبکه، سرورها و ساختار کلی سیستم‌ها تمرکز دارند، در حالی که کراکرها بر روی الگوریتم‌های محافظتی نرم‌افزارها و فایل‌های اجرایی تمرکز می‌نمایند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۴. پیامدهای اقتصادی کرک نرم‌افزارها</div>
+                            فعالیت کراکرها منجر به خسارات میلیاردی به صنعت نرم‌افزار شده و توسعه‌دهندگان را از درآمد قانونی محروم می‌سازد. همچنین انتشار نسخه‌های کرک‌شده خطر آلودگی سیستم‌ها به باج‌افزارها را افزایش می‌دهد.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 3 -->
+                <div class="slide-card" id="slide-2">
+                    <div class="slide-header">
+                        <div class="slide-title">بخش سوم: فریکرها و امنیت مخابرات</div>
+                        <div class="slide-num">MODULE 03</div>
+                    </div>
+                    <div class="slide-content">
+                        <div class="para-box">
+                            <div class="para-title">۱. تاریخچه فریکینگ (Phreaking)</div>
+                            فریکینگ به فرآیند تحلیل و نفوذ به شبکه‌های مخابراتی و تلفن گفته می‌شود که در دهه‌های ۱۹۶۰ و ۱۹۷۰ میلادی به اوج خود رسید. فریکرها با کشف سیگنال‌های صوتی کنترل خطوط تلفن، ارتباطات رایگان برقرار می‌کردند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۲. جعبه‌های رنگی (Color Boxes)</div>
+                            فریکرها دستگاه‌های الکترونیکی دست‌ساز به نام جعبه‌های رنگی (مانند Blue Box) می‌ساختند. Blue Box فرکانس ۲۶۰۰ هرتز تولید می‌کرد که باعث فریب سوئیچ‌های مخابراتی AT&T و برقراری تماس رایگان بین‌المللی می‌شد.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۳. تحول فریکینگ به VoIP و PBX</div>
+                            با دیجیتالی شدن شبکه‌های مخابراتی، فریکینگ از فرکانس‌های صوتی به سمت سوءاستفاده از مراکز تلفن تحت شبکه (VoIP) و سیستم‌های PBX تغییر مسیر داد.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۴. امنیت زیرساخت‌های مخابراتی modern</div>
+                            امروزه امنیت مخابرات شامل رمزنگاری پروتکل‌های ارتباطی، ایمن‌سازی سرورهای SIP و جلوگیری از شنود مکالمات در بستر شبکه‌های همراه 5G و ارتباطات فیبر نوری است.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 4 -->
+                <div class="slide-card" id="slide-3">
+                    <div class="slide-header">
+                        <div class="slide-title">بخش چهارم: اسکریپت کیدی‌ها و واکرها</div>
+                        <div class="slide-num">MODULE 04</div>
+                    </div>
+                    <div class="slide-content">
+                        <div class="para-box">
+                            <div class="para-title">۱. مفهوم اسکریپت کیدی (Script Kiddie)</div>
+                            اسکریپت کیدی به افرادی اطلاق می‌شود که بدون داشتن دانش عمیق از کدهای برنامه‌نویسی یا مفاهیم شبکه، صرفاً از ابزارها و اسکریپت‌های آماده توسعه داده‌شده توسط دیگران برای نفوذ استفاده می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۲. وابستگی مطلق به ابزارهای خودکار</div>
+                            این افراد معمولاً از ابزارهایی مانند Metasploit یا LOIC بدون درک نحوه عملکرد الگوریتم‌ها استفاده می‌کنند و در صورت تغییر لایه‌های دفاعی توانایی ادامه نفوذ را ندارند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۳. واکرها و اسکنرهای شبکه (Walkers)</div>
+                            واکرها یا Network Walkers افرادی هستند که با اجرای اسکنرهای خودکار پورت، دامنه آی‌پی‌های مختلف را برای یافتن سیستم‌های بدون پشتیبان پویش می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۴. مخاطرات حملات کورکورانه و غیرقابل پیش‌بینی</div>
+                            زیان اسکریپت کیدی‌ها به دلیل عدم کنترل بر عملکرد ابزارها بالاست و می‌تواند منجر به از دست رفتن ناگهانی داده‌ها یا از کار افتادن سرورها شود.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 5 -->
+                <div class="slide-card" id="slide-4">
+                    <div class="slide-header">
+                        <div class="slide-title">بخش پنجم: هکتیویسم و مکانیزم‌های دفاعی</div>
+                        <div class="slide-num">MODULE 05</div>
+                    </div>
+                    <div class="slide-content">
+                        <div class="para-box">
+                            <div class="para-title">۱. هکتیویسم (Hacktivism)</div>
+                            هکتیویسم تلفیق هک و کنشگری سیاسی-اجتماعی است. هکتیویست‌ها با انگیزه‌های سیاسی یا عقیدتی دست به حملات سایبری می‌زنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۲. تاکتیک‌های مرسوم هکتیویسم</div>
+                            حملات عدم دسترسی توزیع‌شده (DDoS)، تغییر چهره وب‌سایت‌ها (Defacement) و افشاگری داده‌های حساس (Doxxing) از روش‌های اصلی این گروه است.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۳. دیوار آتش و سیستم‌های دیوارهای دفاعی</div>
+                            دیوارهای آتش (Firewall) و سیستم‌های کشف/جلوگیری از نفوذ (IDS/IPS) ترافیک شبکه را تحلیل کرده و از ورود ترافیک مخرب جلوگیری می‌کنند.
+                        </div>
+                        <div class="para-box">
+                            <div class="para-title">۴. رمزنگاری و عامل انسانی</div>
+                            استفاده از پروتکل‌های رمزنگاری پیشرفته (AES-256) و احراز هویت چندعاملی (2FA) در کنار آموزش کاربران، کلید موفقیت دفاع سایبری است.
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- QUIZ & CERTIFICATE -->
+        <div class="interactive-section">
+            <div class="section-title">❓ ارزشیابی تعاملی (ارائه دانش‌آموز نوید صادقی)</div>
+            <div id="quiz-container">
+                <div id="quiz-question" style="font-weight: 700; margin-bottom: 15px;">سوال ۱: کدام گروه از هکرها آزمون‌های نفوذپذیری را با مجوز رسمی انجام می‌دهند؟</div>
+                <div id="quiz-options">
+                    <button class="quiz-opt" onclick="checkQuiz(0)">۱. هکرهای کلاه سیاه</button>
+                    <button class="quiz-opt" onclick="checkQuiz(1)">۲. هکرهای کلاه سفید</button>
+                    <button class="quiz-opt" onclick="checkQuiz(2)">۳. اسکریپت کیدی‌ها</button>
+                    <button class="quiz-opt" onclick="checkQuiz(3)">۴. فریکرها</button>
+                </div>
+            </div>
+            <button class="tool-btn" style="margin-top: 15px; display: none;" id="cert-btn" onclick="openCertModal()">📜 دریافت گواهی‌نامه رسمی امنیت</button>
+        </div>
+
+        <!-- GLOSSARY WITH TTS -->
+        <div class="interactive-section">
+            <div class="section-title">📖 واژه‌نامه تخصصی امنیت سایبری</div>
+            <div class="glossary-grid">
+                <div class="glossary-card">
+                    <div>
+                        <div class="glossary-term">Zero-Day Vulnerability</div>
+                        <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 4px;">آسیب‌پذیری ناشناخته‌ای که هنوز هیچ وصله امنیتی برای آن منتشر نشده است.</div>
+                    </div>
+                    <button class="tts-btn" onclick="speakText('Zero Day Vulnerability')">🔊 تلفظ انگلیسی</button>
+                </div>
+                <div class="glossary-card">
+                    <div>
+                        <div class="glossary-term">Reverse Engineering</div>
+                        <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 4px;">فرآیند تحلیل کدهای باینری برای درک ساختار داخلی نرم‌افزار.</div>
+                    </div>
+                    <button class="tts-btn" onclick="speakText('Reverse Engineering')">🔊 تلفظ انگلیسی</button>
+                </div>
+                <div class="glossary-card">
+                    <div>
+                        <div class="glossary-term">Phreaking</div>
+                        <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 4px;">هنر نفوذ و تحلیل سیستم‌های مخابراتی و خطوط تلفن.</div>
+                    </div>
+                    <button class="tts-btn" onclick="speakText('Phreaking')">🔊 تلفظ انگلیسی</button>
+                </div>
+                <div class="glossary-card">
+                    <div>
+                        <div class="glossary-term">Hacktivism</div>
+                        <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 4px;">استفاده از ابزارهای هک برای اهداف سیاسی و اجتماعی.</div>
+                    </div>
+                    <button class="tts-btn" onclick="speakText('Hacktivism')">🔊 تلفظ انگلیسی</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- PACKET SNIFFER MODAL -->
+    <div class="modal-overlay" id="sniffer-modal">
+        <div class="modal-card">
+            <button class="modal-close" onclick="closeSnifferModal()">✕</button>
+            <h2 style="color: var(--accent-cyan); margin-bottom: 10px;">📡 شبیه‌ساز شنود و تحلیل پکت‌های شبکه (Wireshark Simulator)</h2>
+            <div style="display: flex; gap: 10px; margin-bottom: 10px;">
+                <button class="tool-btn" onclick="startSniffer()">▶ شروع کپچر پکت‌ها</button>
+                <button class="tool-btn" onclick="stopSniffer()">⏸ متوقف‌سازی</button>
+            </div>
+            <table class="packet-table">
+                <thead>
+                    <tr><th>زمان</th><th>پروتکل</th><th>منبع (Source)</th><th>مقصد (Destination)</th><th>اطلاعات پکت</th></tr>
+                </thead>
+                <tbody id="packet-tbody">
+                    <tr><td colspan="5" style="text-align: center; color: #777;">آماده برای شنود ترافیک...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- STEGANOGRAPHY LAB MODAL -->
+    <div class="modal-overlay" id="stego-modal">
+        <div class="modal-card">
+            <button class="modal-close" onclick="closeStegoModal()">✕</button>
+            <h2 style="color: var(--accent-cyan); margin-bottom: 10px;">🔒 آزمایشگاه پنهان‌نگاری در تصویر (Steganography)</h2>
+            <label>متن محرمانه جهت پنهان‌سازی در پیکسل‌های تصویر:</label>
+            <input type="text" class="lab-input" id="stego-text" placeholder="پیام سری خود را بنویسید (مثلاً: SECRET_PASSWORD_99)...">
+            <button class="tool-btn" onclick="encodeStego()">🔐 پنهان‌سازی پیام در پیکسل‌ها</button>
+            <button class="tool-btn" style="margin-top: 5px;" onclick="decodeStego()">🔓 استخراج و رمزگشایی پیام</button>
+            <div id="stego-output" style="margin-top: 15px; background: rgba(0,0,0,0.5); padding: 12px; border-radius: 8px; font-family: monospace; color: var(--accent-green);">
+                وضعیت: آماده عملیات.
+            </div>
+        </div>
+    </div>
+
+    <!-- PHISHING ANALYZER MODAL -->
+    <div class="modal-overlay" id="phishing-modal">
+        <div class="modal-card">
+            <button class="modal-close" onclick="closePhishingModal()">✕</button>
+            <h2 style="color: var(--accent-cyan); margin-bottom: 10px;">🎣 تحلیل‌گر و کارآگاه ایمیل‌های فیشینگ</h2>
+            <div style="background: rgba(255,255,255,0.05); padding: 15px; border-radius: 8px; direction: ltr; font-family: monospace; font-size: 0.9rem;">
+                <b>From:</b> security@paypaI-support.com &lt;fake-domain&gt;<br>
+                <b>Subject:</b> URGENT: Account Suspended in 24 Hours!<br>
+                <b>Body:</b> Dear customer, click <a href="#" onclick="alert('هشدار: این یک لینک فیشینگ برای سرقت اطلاعات است!')" style="color: var(--accent-red);">http://paypal-login-verify.ru</a> to restore access.
+            </div>
+            <button class="tool-btn" style="margin-top: 15px;" onclick="analyzePhishing()">🔍 اسکن خودکار شاخص‌های فیشینگ (IoC)</button>
+            <div id="phishing-res" style="margin-top: 10px; font-size: 0.9rem;"></div>
+        </div>
+    </div>
+
+    <!-- CYBER INCIDENT TIMELINE MODAL -->
+    <div class="modal-overlay" id="timeline-modal">
+        <div class="modal-card">
+            <button class="modal-close" onclick="closeTimelineModal()">✕</button>
+            <h2 style="color: var(--accent-cyan); margin-bottom: 15px;">⏳ خط زمان تعاملی حملات تاریخی بزرگ سایبری</h2>
+            <div class="timeline-item">
+                <div class="timeline-date">۱۹۸۸ میلادی</div>
+                <div class="timeline-title">کرم رایانه‌ای موریس (Morris Worm)</div>
+                <div>نخستین کرم اینترنتی توزیع‌شده که نزدیک به ۱۰ درصد از کل اینترنت آن زمان را از کار انداخت.</div>
+            </div>
+            <div class="timeline-item">
+                <div class="timeline-date">۲۰۱۰ میلادی</div>
+                <div class="timeline-title">بدافزار استاکس‌نت (Stuxnet)</div>
+                <div>پیچیده‌ترین سلاح سایبری جهان که سانتریفیوژهای صنعتی را هدف قرار داد و مفهوم جنگ سایبری را دگرگون ساخت.</div>
+            </div>
+            <div class="timeline-item">
+                <div class="timeline-date">۲۰۱۷ میلادی</div>
+                <div class="timeline-title">باج‌افزار واناکرای (WannaCry)</div>
+                <div>باج‌افزار توزیع‌شده که بیش از ۲۰۰ هزار سیستم در ۱۵۰ کشور جهان را قفل کرده و خسارات میلیاردی به بار آورد.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- HACKER MODE SIMULATOR MODAL -->
+    <div id="hacker-modal">
+        <div style="display: flex; justify-content: space-between; border-bottom: 1px solid #00ff66; padding-bottom: 10px; margin-bottom: 15px; font-weight: bold;">
+            <span>TERMINAL v4.09 - HACKER SIMULATOR</span>
+            <span style="color: var(--accent-red); cursor: pointer;" onclick="closeHackerMode()">[EXIT ESC]</span>
+        </div>
+        <div style="margin-bottom: 10px; color: #888;">>> کلیدهای کیبورد را به صورت تصادفی فشار دهید...</div>
+        <div style="flex-grow: 1; overflow-y: auto; white-space: pre-wrap; font-size: 1.05rem; line-height: 1.4;" id="hacker-body"></div>
+        <div id="access-granted">ACCESS GRANTED<br><span style="font-size: 1.2rem; color:#fff;">دسترسی کامل برقرار شد</span></div>
+    </div>
+
+    <!-- CERTIFICATE MODAL -->
+    <div class="modal-overlay" id="cert-modal">
+        <div class="modal-card" style="max-width: 600px; text-align: center; border: 6px double var(--accent-gold);">
+            <button class="modal-close" onclick="closeCertModal()">✕</button>
+            <div style="font-size: 1rem; color: var(--accent-gold); letter-spacing: 2px;">CERTIFICATE OF ACHIEVEMENT</div>
+            <h2 style="color: var(--accent-cyan); margin: 15px 0;">گواهی‌نامه موفقیت در آزمون امنیت</h2>
+            <p>این گواهی‌نامه رسماً تایید می‌کند که دانش‌آموز:</p>
+            <h1 style="color: var(--accent-gold); margin: 15px 0;">نوید صادقی</h1>
+            <p>موفق به گذارندن آزمون ارزیابی جامع امنیت سایبری پایه نهم گردیده است.</p>
+            <button class="tool-btn" style="margin: 20px auto 0;" onclick="window.print()">🖨️ چاپ / ذخیره PDF</button>
+        </div>
+    </div>
+
+    <!-- COMMAND PALETTE -->
+    <div id="cmd-palette">
+        <input type="text" class="lab-input" id="cmd-input" placeholder="جستجو (مثلاً: هکرها، ماتریکس، شنود، فیشینگ...)" oninput="filterCmds()">
+        <ul class="cmd-list" id="cmd-list">
+            <li class="cmd-item" onclick="switchModule(0); closeCmdPalette();"><span>📘 بخش اول: هکرها</span><small>Module 1</small></li>
+            <li class="cmd-item" onclick="switchModule(1); closeCmdPalette();"><span>📕 بخش دوم: کراکرها</span><small>Module 2</small></li>
+            <li class="cmd-item" onclick="switchModule(2); closeCmdPalette();"><span>📗 بخش سوم: فریکرها</span><small>Module 3</small></li>
+            <li class="cmd-item" onclick="switchModule(3); closeCmdPalette();"><span>📙 بخش چهارم: اسکریپت کیدی‌ها</span><small>Module 4</small></li>
+            <li class="cmd-item" onclick="switchModule(4); closeCmdPalette();"><span>📔 بخش پنجم: هکتیویسم</span><small>Module 5</small></li>
+            <li class="cmd-item" onclick="openSnifferModal(); closeCmdPalette();"><span>📡 شنود پکت‌ها</span><small>Sniffer</small></li>
+            <li class="cmd-item" onclick="openStegoModal(); closeCmdPalette();"><span>🔒 پنهان‌نگاری</span><small>Stego</small></li>
+        </ul>
+    </div>
+
+    <footer>
+        ارائه جامع درس فناوری پایه نهم | دانش‌آموز: نوید صادقی | پلتفرم هوش و امنیت سایبری
+    </footer>
+
+    <script>
+        /* ==================== 1. AUDIO SYNTHESIZER ==================== */
+        const AudioEngine = {
+            ctx: null, enabled: true,
+            init() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); },
+            playBeep(freq = 600, type = 'sine', duration = 0.04) {
+                if (!this.enabled) return;
+                this.init();
+                try {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = type; osc.frequency.value = freq;
+                    gain.gain.setValueAtTime(0.04, this.ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+                    osc.connect(gain); gain.connect(this.ctx.destination);
+                    osc.start(); osc.stop(this.ctx.currentTime + duration);
+                } catch(e){}
+            },
+            playSuccess() { if (!this.enabled) return; [523, 659, 783, 1046].forEach((f, i) => setTimeout(() => this.playBeep(f, 'triangle', 0.15), i * 80)); },
+            playClick() { this.playBeep(900, 'sine', 0.03); },
+            playHackKey() { this.playBeep(300 + Math.random() * 600, 'square', 0.03); }
+        };
+
+        /* ==================== 2. MATRIX RAIN ENGINE ==================== */
+        let matrixActive = false, matrixInterval = null;
+        function toggleMatrixRain() {
+            matrixActive = !matrixActive;
+            const canvas = document.getElementById('matrix-canvas');
+            const btn = document.getElementById('matrix-btn');
+            if (matrixActive) { canvas.style.display = 'block'; btn.classList.add('active'); startMatrixEffect(); }
+            else { canvas.style.display = 'none'; btn.classList.remove('active'); clearInterval(matrixInterval); }
+        }
+        function startMatrixEffect() {
+            const canvas = document.getElementById('matrix-canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+            const chars = '01ABCDEFGHIJKLMNOPQRSTUVWXYZアイウエオカキクケコ';
+            const fontSize = 14, columns = canvas.width / fontSize;
+            const drops = Array.from({ length: columns }, () => 1);
+            function draw() {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.05)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#00ff66'; ctx.font = fontSize + 'px monospace';
+                for (let i = 0; i < drops.length; i++) {
+                    const text = chars.charAt(Math.floor(Math.random() * chars.length));
+                    ctx.fillText(text, i * fontSize, drops[i] * fontSize);
+                    if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) drops[i] = 0;
+                    drops[i]++;
+                }
+            }
+            matrixInterval = setInterval(draw, 33);
+        }
+
+        /* ==================== 3. PACKET SNIFFER SIMULATOR ==================== */
+        let snifferInterval = null;
+        function openSnifferModal() { AudioEngine.playClick(); document.getElementById('sniffer-modal').classList.add('active'); }
+        function closeSnifferModal() { document.getElementById('sniffer-modal').classList.remove('active'); stopSniffer(); }
+
+        function startSniffer() {
+            if (snifferInterval) return;
+            const tbody = document.getElementById('packet-tbody');
+            tbody.innerHTML = '';
+            const protocols = ['TCP', 'UDP', 'HTTP', 'DNS', 'ARP'];
+            snifferInterval = setInterval(() => {
+                const proto = protocols[Math.floor(Math.random() * protocols.length)];
+                const src = `192.168.1.${Math.floor(Math.random()*200 + 2)}`;
+                const dst = `10.0.0.${Math.floor(Math.random()*50 + 1)}`;
+                const row = `<tr><td>${new Date().toLocaleTimeString()}</td><td style="color:var(--accent-cyan);">${proto}</td><td>${src}</td><td>${dst}</td><td>Len=${Math.floor(Math.random()*500 + 40)} Payload OK</td></tr>`;
+                tbody.innerHTML = row + tbody.innerHTML;
+                AudioEngine.playBeep(900, 'sine', 0.02);
+            }, 600);
+        }
+        function stopSniffer() { clearInterval(snifferInterval); snifferInterval = null; }
+
+        /* ==================== 4. STEGANOGRAPHY LAB ==================== */
+        let hiddenSecret = "";
+        function openStegoModal() { AudioEngine.playClick(); document.getElementById('stego-modal').classList.add('active'); }
+        function closeStegoModal() { document.getElementById('stego-modal').classList.remove('active'); }
+
+        function encodeStego() {
+            const txt = document.getElementById('stego-text').value;
+            if (!txt) return;
+            hiddenSecret = txt;
+            document.getElementById('stego-output').innerText = "✅ پیام با موفقیت در لایه LSB پیکسل‌های تصویر پنهان گردید!";
+            AudioEngine.playSuccess();
+        }
+        function decodeStego() {
+            if (hiddenSecret) {
+                document.getElementById('stego-output').innerText = `🔓 پیام استخراج‌شده از تصویر: "${hiddenSecret}"`;
+                AudioEngine.playSuccess();
+            } else {
+                document.getElementById('stego-output').innerText = "⚠️ هیچ پیام مخفی در تصویر یافت نشد!";
+            }
+        }
+
+        /* ==================== 5. PHISHING & TIMELINE ==================== */
+        function openPhishingModal() { AudioEngine.playClick(); document.getElementById('phishing-modal').classList.add('active'); }
+        function closePhishingModal() { document.getElementById('phishing-modal').classList.remove('active'); }
+        function analyzePhishing() {
+            document.getElementById('phishing-res').innerHTML = `<div style="color:var(--accent-red); font-weight:bold;">⚠️ ۳ شاخص خطر کشف شد:</div>
+1. تشابه کاراکترهای دامنه (paypaI با حرف I بزرگ به جای L)
+2. لینک مقصد نامعتبر با پسوند مشکوک (.ru)
+3. ایجاد حس اضطرار مصنوعی (Suspended in 24 Hours)`;
+            AudioEngine.playSuccess();
+        }
+
+        function openTimelineModal() { AudioEngine.playClick(); document.getElementById('timeline-modal').classList.add('active'); }
+        function closeTimelineModal() { document.getElementById('timeline-modal').classList.remove('active'); }
+
+        /* ==================== 6. EXPORT CHEAT-SHEET ==================== */
+        function exportCheatSheet() {
+            let text = "=== جزوه آموزشی ارائه امنیت سایبری | نوید صادقی ===\n\n";
+            document.querySelectorAll('.slide-card').forEach((card, i) => {
+                text += `--- MODULE 0${i+1} ---\n`;
+                card.querySelectorAll('.para-box').forEach(box => {
+                    text += box.innerText + "\n\n";
+                });
+            });
+            const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'Cyber_Security_Navid_Sadeghi.txt';
+            link.click();
+        }
+
+        /* ==================== 7. BOOT & HOTKEYS ==================== */
+        function toggleSpotlight() { document.getElementById('spotlight-screen').classList.toggle('active'); }
+
+        const bootLogs = [
+            "INITIALIZING CYBER INTELLIGENCE SYSTEM...",
+            "LOADING PRESENTATION MODULES: NAVID SADEGHI",
+            "CHECKING FIREWALL & DEFENSE PROTOCOLS... OK",
+            "PREPARING INTERACTIVE CYBER LABS... READY",
+            "SYSTEM READY FOR PRESENTATION."
+        ];
+
+        window.addEventListener('load', () => {
+            const bootContainer = document.getElementById('boot-log');
+            let delay = 0;
+            bootLogs.forEach((log, i) => {
+                setTimeout(() => {
+                    bootContainer.innerHTML += `<div>> ${log}</div>`;
+                    AudioEngine.playBeep(400 + i * 100, 'square', 0.04);
+                }, delay);
+                delay += 300;
+            });
+
+            setTimeout(() => {
+                document.getElementById('boot-title').classList.add('visible');
+                document.getElementById('boot-author').classList.add('visible');
+                AudioEngine.playSuccess();
+            }, delay + 200);
+
+            setTimeout(() => {
+                const bootScreen = document.getElementById('boot-screen');
+                bootScreen.style.transition = 'opacity 0.6s ease';
+                bootScreen.style.opacity = '0';
+                setTimeout(() => bootScreen.style.display = 'none', 600);
+            }, delay + 1800);
+
+            startTimer(); initCanvas();
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+            if (e.key === 'ArrowLeft') { switchModule(Math.min(4, currentModuleIndex + 1)); }
+            if (e.key === 'ArrowRight') { switchModule(Math.max(0, currentModuleIndex - 1)); }
+            if (e.key.toLowerCase() === 'm') { toggleMatrixRain(); }
+            if (e.key.toLowerCase() === 'b') { toggleSpotlight(); }
+        });
+
+        /* ==================== 8. MODULE SWITCH ==================== */
+        let currentModuleIndex = 0;
+        function switchModule(index) {
+            if (index === currentModuleIndex) return;
+            AudioEngine.playClick();
+            
+            const overlay = document.getElementById('cinematic-overlay');
+            document.getElementById('cinematic-text').innerText = `MODULE 0${index + 1}`;
+            overlay.classList.add('active');
+
+            setTimeout(() => {
+                document.querySelectorAll('.slide-card').forEach(c => c.classList.remove('active'));
+                document.querySelectorAll('.module-tab').forEach(t => t.classList.remove('active'));
+
+                document.getElementById(`slide-${index}`).classList.add('active');
+                document.querySelectorAll('.module-tab')[index].classList.add('active');
+                currentModuleIndex = index;
+            }, 300);
+
+            setTimeout(() => overlay.classList.remove('active'), 650);
+        }
+
+        /* ==================== 9. HACKER MODE ==================== */
+        let hackerCharIndex = 0, hackKeyCount = 0;
+        const hackerCodeSnippet = `function exploitNode(target) { let payload = "0x900x900x90"; inject(payload); console.log("Bypassing ASLR... Root granted!"); } exploitNode("10.0.0.1");`;
+
+        function startHackerMode() {
+            AudioEngine.playClick();
+            document.getElementById('hacker-modal').classList.add('active');
+            document.getElementById('hacker-body').innerHTML = "";
+            hackerCharIndex = 0; hackKeyCount = 0;
+            window.addEventListener('keydown', onHackerKeyPress);
+        }
+        function closeHackerMode() {
+            document.getElementById('hacker-modal').classList.remove('active');
+            document.getElementById('access-granted').classList.remove('show');
+            window.removeEventListener('keydown', onHackerKeyPress);
+        }
+        function onHackerKeyPress(e) {
+            if (e.key === 'Escape') { closeHackerMode(); return; }
+            AudioEngine.playHackKey();
+            const body = document.getElementById('hacker-body');
+            body.innerHTML += hackerCodeSnippet.substring(hackerCharIndex, hackerCharIndex + 6);
+            hackerCharIndex = (hackerCharIndex + 6) % hackerCodeSnippet.length;
+            body.scrollTop = body.scrollHeight;
+            if (++hackKeyCount > 25) {
+                document.getElementById('access-granted').classList.add('show');
+                AudioEngine.playSuccess();
+            }
+        }
+
+        /* ==================== 10. QUIZ & UTILITIES ==================== */
+        const quizData = [
+            { q: "سوال ۱: کدام گروه از هکرها آزمون‌های نفوذپذیری را با مجوز رسمی انجام می‌دهند؟", opts: ["۱. کلاه سیاه", "۲. کلاه سفید", "۳. اسکریپت کیدی", "۴. فریکر"], ans: 1 },
+            { q: "سوال ۲: ابزار اصلی کراکرها برای دور زدن قفل‌های نرم‌افزاری چیست؟", opts: ["۱. دیباگرها و زبان اسمبلی", "۲. سوئیچ مخابراتی", "۳. جعبه‌های رنگی", "۴. اسکنر پورت"], ans: 0 }
+        ];
+        let quizIdx = 0;
+
+        function checkQuiz(optIdx) {
+            const opts = document.querySelectorAll('.quiz-opt');
+            if (optIdx === quizData[quizIdx].ans) {
+                opts[optIdx].classList.add('correct'); AudioEngine.playSuccess();
+            } else { opts[optIdx].classList.add('wrong'); }
+
+            setTimeout(() => {
+                quizIdx++;
+                if (quizIdx < quizData.length) {
+                    document.getElementById('quiz-question').innerText = quizData[quizIdx].q;
+                    opts.forEach((btn, i) => { btn.className = 'quiz-opt'; btn.innerText = quizData[quizIdx].opts[i]; });
+                } else {
+                    document.getElementById('quiz-container').innerHTML = "<div style='color: var(--accent-green); font-weight: bold;'>🎉 آزمون با موفقیت کامل انجام شد! شما تسلط کامل بر مباحث دارید.</div>";
+                    document.getElementById('cert-btn').style.display = 'block';
+                }
+            }, 1000);
+        }
+
+        function openCertModal() { document.getElementById('cert-modal').classList.add('active'); }
+        function closeCertModal() { document.getElementById('cert-modal').classList.remove('active'); }
+        function openCmdPalette() { document.getElementById('cmd-palette').classList.add('active'); document.getElementById('cmd-input').focus(); }
+        function closeCmdPalette() { document.getElementById('cmd-palette').classList.remove('active'); }
+
+        function filterCmds() {
+            const val = document.getElementById('cmd-input').value.toLowerCase();
+            document.querySelectorAll('.cmd-item').forEach(item => {
+                item.style.display = item.innerText.toLowerCase().includes(val) ? 'flex' : 'none';
+            });
+        }
+
+        function speakText(text) {
+            if ('speechSynthesis' in window) {
+                const utterance = new SpeechSynthesisUtterance(text);
+                utterance.lang = 'en-US'; window.speechSynthesis.speak(utterance);
+            }
+        }
+
+        let secondsElapsed = 0;
+        function startTimer() {
+            setInterval(() => {
+                secondsElapsed++;
+                const m = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
+                const s = String(secondsElapsed % 60).padStart(2, '0');
+                document.getElementById('timer-display').innerText = `${m}:${s}`;
+            }, 1000);
+        }
+
+        function toggleTheme() { document.body.classList.toggle('light-mode'); AudioEngine.playClick(); }
+
+        function initCanvas() {
+            const canvas = document.getElementById('canvas-bg');
+            const ctx = canvas.getContext('2d');
+            canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+
+            const particles = Array.from({ length: 40 }, () => ({
+                x: Math.random() * canvas.width, y: Math.random() * canvas.height,
+                r: Math.random() * 2 + 1, dx: (Math.random() - 0.5) * 0.5, dy: (Math.random() - 0.5) * 0.5
+            }));
+
+            function animate() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = 'rgba(0, 240, 255, 0.3)';
+                particles.forEach(p => {
+                    p.x += p.dx; p.y += p.dy;
+                    if (p.x < 0 || p.x > canvas.width) p.dx *= -1;
+                    if (p.y < 0 || p.y > canvas.height) p.dy *= -1;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+                });
+                requestAnimationFrame(animate);
+            }
+            animate();
+        }
+    </script>
+</body>
+</html>
