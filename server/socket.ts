@@ -46,9 +46,48 @@ export interface ChatMessage {
   fileUrl?: string;
   fileName?: string;
   fileMime?: string;
+  channel?: 'public' | 'teacher';
   privateToSocketId?: string;
   privateToName?: string;
   timestamp: string;
+}
+
+export type ActivityType = 'poll' | 'question' | 'form';
+export type ActivityFieldType = 'single' | 'multi' | 'text' | 'textarea' | 'yesno' | 'rating' | 'number';
+
+export interface ActivityField {
+  id: string;
+  label: string;
+  type: ActivityFieldType;
+  options?: string[];
+  correctOption?: string;
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface ActivitySubmission {
+  socketId: string;
+  userName: string;
+  avatarColor?: string;
+  answers: Record<string, string | string[]>;
+  score?: number;
+  totalGradable?: number;
+  submittedAt: string;
+}
+
+export interface LiveActivity {
+  id: string;
+  type: ActivityType;
+  title: string;
+  description?: string;
+  fields: ActivityField[];
+  required: boolean;
+  showResults: boolean;
+  active: boolean;
+  pushNonce: number;
+  createdBy: string;
+  createdAt: string;
+  submissions: Record<string, ActivitySubmission>;
 }
 
 export interface QAItem {
@@ -84,7 +123,7 @@ export interface SlideState {
   mediaTime: number;
 }
 
-export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen';
+export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen' | 'board' | 'all';
 
 export interface PermissionRequestItem {
   id: string;
@@ -115,6 +154,7 @@ export interface LiveRoomState {
   messages: ChatMessage[];
   qa: QAItem[];
   polls: PollItem[];
+  activities: LiveActivity[];
   isRecording: boolean;
   recordingBy: string;
   recordingStartedAt: number | null;
@@ -195,6 +235,7 @@ function getOrCreateLiveRoom(row: {
       messages: [],
       qa: [],
       polls: [],
+      activities: [],
       isRecording: false,
       recordingBy: '',
       recordingStartedAt: null,
@@ -507,11 +548,15 @@ export function setupSocketIO(io: Server) {
               slide: room.slide,
               participants: serializeParticipants(room),
               permRequests: room.permRequests,
-              messages: room.messages.filter(
-                (m) => !m.privateToSocketId || m.privateToSocketId === socket.id || m.senderSocketId === socket.id
-              ),
+              messages: room.messages.filter((m) => {
+                if (!m.privateToSocketId && m.channel !== 'teacher') return true;
+                if (m.senderSocketId === socket.id || m.privateToSocketId === socket.id) return true;
+                if (m.channel === 'teacher' && isModerator(role)) return true;
+                return false;
+              }),
               qa: room.qa,
               polls: room.polls,
+              activities: room.activities,
               isRecording: room.isRecording,
               recordingBy: room.recordingBy,
               recordingStartedAt: room.recordingStartedAt,
@@ -762,7 +807,7 @@ export function setupSocketIO(io: Server) {
     socket.on(
       'perm:respond',
       (
-        payload: { targetSocketId: string; kind: PermissionKind; approve: boolean; grantBoth?: boolean },
+        payload: { targetSocketId: string; kind: PermissionKind; approve: boolean; grantBoth?: boolean; grantAll?: boolean },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         if (!currentSlug) return;
@@ -773,19 +818,39 @@ export function setupSocketIO(io: Server) {
           ack?.({ ok: false, error: 'فقط مدرس یا اپراتور می‌تواند اجازه صادر کند.' });
           return;
         }
-        const effectiveKind: PermissionKind =
-          payload.grantBoth ? 'both' : payload.kind === 'cam' || payload.kind === 'both' || payload.kind === 'screen' ? payload.kind : 'mic';
+        const effectiveKind: PermissionKind = payload.grantAll || payload.kind === 'all'
+          ? 'all'
+          : payload.grantBoth
+            ? 'both'
+            : payload.kind === 'cam' || payload.kind === 'both' || payload.kind === 'screen' || payload.kind === 'board'
+              ? payload.kind
+              : 'mic';
 
         room.permRequests = room.permRequests.filter((r) => {
           if (r.socketId !== payload.targetSocketId) return true;
+          if (effectiveKind === 'all') return false;
           if (effectiveKind === 'both' && (r.kind === 'mic' || r.kind === 'cam' || r.kind === 'both')) return false;
           return r.kind !== payload.kind;
         });
 
+        const granted = { mic: false, cam: false, screen: false, board: false };
         if (target && payload.approve) {
-          if (effectiveKind === 'mic' || effectiveKind === 'both') target.canMic = true;
-          if (effectiveKind === 'cam' || effectiveKind === 'both') target.canCam = true;
-          if (effectiveKind === 'screen') target.canScreen = true;
+          if (effectiveKind === 'mic' || effectiveKind === 'both' || effectiveKind === 'all') {
+            target.canMic = true;
+            granted.mic = true;
+          }
+          if (effectiveKind === 'cam' || effectiveKind === 'both' || effectiveKind === 'all') {
+            target.canCam = true;
+            granted.cam = true;
+          }
+          if (effectiveKind === 'screen' || effectiveKind === 'all') {
+            target.canScreen = true;
+            granted.screen = true;
+          }
+          if (effectiveKind === 'board' || effectiveKind === 'all') {
+            target.canBoard = true;
+            granted.board = true;
+          }
           io.to(currentSlug).emit('room:participants-updated', {
             participants: serializeParticipants(room),
             activeVideos: countActiveVideos(room),
@@ -797,6 +862,7 @@ export function setupSocketIO(io: Server) {
             approve: Boolean(payload.approve),
             kind: effectiveKind,
             by: actor.name,
+            granted,
           });
         }
         ack?.({ ok: true });
@@ -836,11 +902,18 @@ export function setupSocketIO(io: Server) {
       });
     });
 
-    // Chat (public + private + file attachments)
+    // Chat (public + private-to-teacher + direct private + file attachments)
     socket.on(
       'chat:send',
       (
-        payload: { text: string; fileUrl?: string; fileName?: string; fileMime?: string; toSocketId?: string },
+        payload: {
+          text: string;
+          fileUrl?: string;
+          fileName?: string;
+          fileMime?: string;
+          toSocketId?: string;
+          channel?: 'public' | 'teacher';
+        },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
         if (!currentSlug) return;
@@ -848,22 +921,33 @@ export function setupSocketIO(io: Server) {
         const p = room?.participants.get(socket.id);
         if (!room || !p) return;
 
-        if (room.chatLocked && !isModerator(p.role)) {
-          ack?.({ ok: false, error: 'چت توسط مدرس/اپراتور قفل شده است.' });
+        const isTeacherChan = payload.channel === 'teacher';
+        const targetParticipant = payload.toSocketId ? room.participants.get(payload.toSocketId) : undefined;
+        const isPrivateToMod = isTeacherChan || Boolean(targetParticipant && isModerator(targetParticipant.role));
+
+        // Allow private messages to teacher/moderators even when public chat is locked!
+        if (room.chatLocked && !isModerator(p.role) && !isPrivateToMod) {
+          ack?.({ ok: false, error: 'چت همگانی توسط مدرس قفل شده است. از تب «چت با مدرس» پیام خصوصی بفرستید.' });
           return;
         }
         const text = String(payload.text || '').trim().slice(0, 2000);
         if (!text && !payload.fileUrl) return;
 
-        let targetName: string | undefined;
-        if (payload.toSocketId) {
-          const target = room.participants.get(payload.toSocketId);
-          if (!target) {
-            ack?.({ ok: false, error: 'کاربر مقصد دیگر آنلاین نیست.' });
-            return;
-          }
-          targetName = target.name;
+        if (payload.toSocketId && !targetParticipant) {
+          ack?.({ ok: false, error: 'کاربر مقصد دیگر آنلاین نیست.' });
+          return;
         }
+
+        const modSockets = [...room.participants.values()].filter((u) => isModerator(u.role));
+        if (isTeacherChan && !isModerator(p.role) && !targetParticipant && modSockets.length === 0) {
+          ack?.({ ok: false, error: 'در حال حاضر مدرس در اتاق حضور ندارد.' });
+          return;
+        }
+
+        const isPrivate = Boolean(payload.toSocketId || isTeacherChan);
+        const effectiveChannel: 'public' | 'teacher' = isPrivate ? 'teacher' : 'public';
+        const resolvedToId = targetParticipant?.socketId || (isTeacherChan && !isModerator(p.role) ? modSockets[0]?.socketId : undefined);
+        const resolvedToName = targetParticipant?.name || (isTeacherChan && !isModerator(p.role) ? 'مدرس کلاس' : undefined);
 
         const msg: ChatMessage = {
           id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -875,17 +959,22 @@ export function setupSocketIO(io: Server) {
           fileUrl: payload.fileUrl,
           fileName: payload.fileName,
           fileMime: payload.fileMime,
-          privateToSocketId: payload.toSocketId || undefined,
-          privateToName: targetName,
+          channel: effectiveChannel,
+          privateToSocketId: resolvedToId,
+          privateToName: resolvedToName,
           timestamp: new Date().toISOString(),
         };
         room.messages.push(msg);
-        if (room.messages.length > 300) room.messages.shift();
+        if (room.messages.length > 350) room.messages.shift();
 
-        if (payload.toSocketId) {
-          socket.emit('chat:message', msg);
-          if (payload.toSocketId !== socket.id) {
-            io.to(payload.toSocketId).emit('chat:message', msg);
+        if (isPrivate) {
+          const recipients = new Set<string>([socket.id]);
+          if (targetParticipant) recipients.add(targetParticipant.socketId);
+          if (isTeacherChan) {
+            for (const m of modSockets) recipients.add(m.socketId);
+          }
+          for (const sid of recipients) {
+            io.to(sid).emit('chat:message', msg);
           }
         } else {
           io.to(currentSlug).emit('chat:message', msg);
@@ -985,6 +1074,139 @@ export function setupSocketIO(io: Server) {
       const poll = room.polls.find((x) => x.id === pollId);
       if (poll) poll.active = false;
       io.to(currentSlug).emit('poll:updated', room.polls);
+    });
+
+    // Interactive on-screen activities: Polls, Quick Questions/Quizzes, and Multi-field Forms
+    socket.on(
+      'activity:create',
+      (
+        payload: {
+          type?: ActivityType;
+          title?: string;
+          description?: string;
+          fields?: ActivityField[];
+          required?: boolean;
+          showResults?: boolean;
+        },
+        ack?: (res: { ok: boolean; activity?: LiveActivity; error?: string }) => void
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const p = room?.participants.get(socket.id);
+        if (!room || !p || !canPresent(p.role)) {
+          ack?.({ ok: false, error: 'فقط مدرس یا ارائه‌دهنده مجاز است.' });
+          return;
+        }
+        const rawFields = Array.isArray(payload?.fields) ? payload.fields.slice(0, 20) : [];
+        const cleanFields: ActivityField[] = rawFields
+          .map((f, idx) => ({
+            id: String(f.id || `f_${idx}`).slice(0, 40),
+            label: String(f.label || '').trim().slice(0, 300),
+            type: (['single', 'multi', 'text', 'textarea', 'yesno', 'rating', 'number'].includes(f.type)
+              ? f.type
+              : 'text') as ActivityFieldType,
+            options: Array.isArray(f.options)
+              ? f.options.map((o) => String(o || '').trim().slice(0, 160)).filter(Boolean).slice(0, 12)
+              : undefined,
+            correctOption: f.correctOption ? String(f.correctOption).trim().slice(0, 160) : undefined,
+            required: f.required !== false,
+            placeholder: f.placeholder ? String(f.placeholder).trim().slice(0, 160) : undefined,
+          }))
+          .filter((f) => f.label);
+        if (!cleanFields.length) {
+          ack?.({ ok: false, error: 'حداقل یک سوال یا فیلد وارد کنید.' });
+          return;
+        }
+        const actType: ActivityType =
+          payload.type === 'question' || payload.type === 'form' ? payload.type : 'poll';
+        const activity: LiveActivity = {
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: actType,
+          title: String(payload.title || cleanFields[0].label).trim().slice(0, 160),
+          description: payload.description ? String(payload.description).trim().slice(0, 400) : undefined,
+          fields: cleanFields,
+          required: payload.required !== false,
+          showResults: payload.showResults !== false,
+          active: true,
+          pushNonce: 1,
+          createdBy: p.name,
+          createdAt: new Date().toISOString(),
+          submissions: {},
+        };
+        room.activities.unshift(activity);
+        if (room.activities.length > 40) room.activities.pop();
+        io.to(currentSlug).emit('activity:updated', room.activities);
+        io.to(currentSlug).emit('activity:push', activity);
+        ack?.({ ok: true, activity });
+      }
+    );
+
+    socket.on(
+      'activity:submit',
+      (
+        payload: { activityId: string; answers: Record<string, string | string[]> },
+        ack?: (res: { ok: boolean; error?: string }) => void
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const p = room?.participants.get(socket.id);
+        if (!room || !p) return;
+        const act = room.activities.find((a) => a.id === payload?.activityId);
+        if (!act || !act.active) {
+          ack?.({ ok: false, error: 'این فعالیت بسته شده است.' });
+          return;
+        }
+        const cleanAnswers: Record<string, string | string[]> = {};
+        let score = 0;
+        let totalGradable = 0;
+        for (const f of act.fields) {
+          const raw = payload.answers?.[f.id];
+          if (Array.isArray(raw)) {
+            cleanAnswers[f.id] = raw.map((x) => String(x || '').slice(0, 200)).filter(Boolean).slice(0, 12);
+          } else {
+            cleanAnswers[f.id] = String(raw ?? '').trim().slice(0, 1200);
+          }
+          if (f.correctOption) {
+            totalGradable++;
+            if (cleanAnswers[f.id] === f.correctOption) score++;
+          }
+        }
+        act.submissions[socket.id] = {
+          socketId: socket.id,
+          userName: p.name,
+          avatarColor: p.avatarColor,
+          answers: cleanAnswers,
+          ...(totalGradable > 0 ? { score, totalGradable } : {}),
+          submittedAt: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
+        };
+        io.to(currentSlug).emit('activity:updated', room.activities);
+        ack?.({ ok: true });
+      }
+    );
+
+    socket.on('activity:close', (activityId: string) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      const p = room?.participants.get(socket.id);
+      if (!room || !p || !canPresent(p.role)) return;
+      const act = room.activities.find((a) => a.id === String(activityId));
+      if (act) {
+        act.active = false;
+        io.to(currentSlug).emit('activity:updated', room.activities);
+      }
+    });
+
+    socket.on('activity:repush', (activityId: string) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      const p = room?.participants.get(socket.id);
+      if (!room || !p || !canPresent(p.role)) return;
+      const act = room.activities.find((a) => a.id === String(activityId));
+      if (act && act.active) {
+        act.pushNonce = (act.pushNonce || 1) + 1;
+        io.to(currentSlug).emit('activity:updated', room.activities);
+        io.to(currentSlug).emit('activity:push', act);
+      }
     });
 
     // Whiteboard & Magic Board
@@ -1088,6 +1310,10 @@ export function setupSocketIO(io: Server) {
           ack?.({ ok: false, error: 'امکان تغییر سطح برگزارکننده وجود ندارد.' });
           return;
         }
+        const prevCanMic = target.canMic;
+        const prevCanCam = target.canCam;
+        const prevCanScreen = target.canScreen;
+        const prevCanBoard = target.canBoard;
         if (payload.role) {
           // Exact Fanotech rule: Guests cannot be promoted to Operator!
           if (payload.role === 'operator' && target.isGuest) {
@@ -1166,6 +1392,33 @@ export function setupSocketIO(io: Server) {
         });
         if (room.permRequests.length !== prevReqLen) {
           io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+        }
+
+        const gained = {
+          mic: !prevCanMic && target.canMic,
+          cam: !prevCanCam && target.canCam,
+          screen: !prevCanScreen && target.canScreen,
+          board: !prevCanBoard && target.canBoard,
+        };
+        if (gained.mic || gained.cam || gained.screen || gained.board) {
+          const allFour = gained.mic && gained.cam && gained.screen && gained.board;
+          const kind: PermissionKind = allFour
+            ? 'all'
+            : gained.mic && gained.cam
+              ? 'both'
+              : gained.mic
+                ? 'mic'
+                : gained.cam
+                  ? 'cam'
+                  : gained.screen
+                    ? 'screen'
+                    : 'board';
+          io.to(target.socketId).emit('perm:result', {
+            approve: true,
+            kind,
+            by: actor.name,
+            granted: gained,
+          });
         }
 
         io.to(currentSlug).emit('room:participants-updated', {

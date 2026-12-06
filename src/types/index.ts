@@ -131,7 +131,14 @@ export interface CheckoutSelection {
   isMainPlan?: boolean;
 }
 
-export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen';
+export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen' | 'board' | 'all';
+
+export interface PermissionGrantFlags {
+  mic?: boolean;
+  cam?: boolean;
+  screen?: boolean;
+  board?: boolean;
+}
 
 export interface PermissionRequestItem {
   id: string;
@@ -184,9 +191,48 @@ export interface ChatMessage {
   fileUrl?: string;
   fileName?: string;
   fileMime?: string;
+  channel?: 'public' | 'teacher';
   privateToSocketId?: string;
   privateToName?: string;
   timestamp: string;
+}
+
+export type ActivityType = 'poll' | 'question' | 'form';
+export type ActivityFieldType = 'single' | 'multi' | 'text' | 'textarea' | 'yesno' | 'rating' | 'number';
+
+export interface ActivityField {
+  id: string;
+  label: string;
+  type: ActivityFieldType;
+  options?: string[];
+  correctOption?: string;
+  required?: boolean;
+  placeholder?: string;
+}
+
+export interface ActivitySubmission {
+  socketId: string;
+  userName: string;
+  avatarColor?: string;
+  answers: Record<string, string | string[]>;
+  score?: number;
+  totalGradable?: number;
+  submittedAt: string;
+}
+
+export interface LiveActivity {
+  id: string;
+  type: ActivityType;
+  title: string;
+  description?: string;
+  fields: ActivityField[];
+  required: boolean;
+  showResults: boolean;
+  active: boolean;
+  pushNonce: number;
+  createdBy: string;
+  createdAt: string;
+  submissions: Record<string, ActivitySubmission>;
 }
 
 export interface QAItem {

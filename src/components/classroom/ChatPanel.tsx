@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Send,
   Paperclip,
@@ -12,9 +12,14 @@ import {
   Plus,
   X,
   Download,
+  Globe,
+  ShieldCheck,
+  Sparkles,
+  ClipboardList,
 } from 'lucide-react';
-import type { ChatMessage, LiveParticipant, PollItem, QAItem, UploadedFile } from '../../types';
+import type { ChatMessage, LiveActivity, LiveParticipant, PollItem, QAItem, UploadedFile } from '../../types';
 import { formatTimeFa, roleLabel, toFaDigits } from '../../utils/format';
+import { activityTypeMeta } from './InteractiveActivityModal';
 
 interface Props {
   selfSocketId: string;
@@ -24,10 +29,18 @@ interface Props {
   messages: ChatMessage[];
   qa: QAItem[];
   polls: PollItem[];
+  activities?: LiveActivity[];
   participants: LiveParticipant[];
   privateTarget: { socketId: string; name: string } | null;
   onClearPrivateTarget: () => void;
-  onSendMessage: (payload: { text: string; fileUrl?: string; fileName?: string; fileMime?: string; toSocketId?: string }) => void;
+  onSendMessage: (payload: {
+    text: string;
+    fileUrl?: string;
+    fileName?: string;
+    fileMime?: string;
+    toSocketId?: string;
+    channel?: 'public' | 'teacher';
+  }) => void;
   onToggleChatLock: (locked: boolean) => void;
   onUploadFile: (file: File) => Promise<UploadedFile | null>;
   onAskQA: (q: string) => void;
@@ -36,6 +49,8 @@ interface Props {
   onCreatePoll: (question: string, options: string[]) => void;
   onVotePoll: (pollId: string, optionId: string) => void;
   onClosePoll: (pollId: string) => void;
+  onOpenActivityStudio?: (tab?: 'create' | 'results') => void;
+  onOpenStudentActivity?: (activity: LiveActivity) => void;
 }
 
 export function ChatPanel({
@@ -46,6 +61,8 @@ export function ChatPanel({
   messages,
   qa,
   polls,
+  activities = [],
+  participants,
   privateTarget,
   onClearPrivateTarget,
   onSendMessage,
@@ -57,8 +74,14 @@ export function ChatPanel({
   onCreatePoll,
   onVotePoll,
   onClosePoll,
+  onOpenActivityStudio,
+  onOpenStudentActivity,
 }: Props) {
   const [tab, setTab] = useState<'chat' | 'qa' | 'polls'>('chat');
+  const [chatChannel, setChatChannel] = useState<'public' | 'teacher'>('public');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [seenPublicCount, setSeenPublicCount] = useState(0);
+  const [seenPrivateCount, setSeenPrivateCount] = useState(0);
   const [text, setText] = useState('');
   const [uploading, setUploading] = useState(false);
   const [qaText, setQaText] = useState('');
@@ -69,21 +92,115 @@ export function ChatPanel({
   const [pollQ, setPollQ] = useState('');
   const [pollOpts, setPollOpts] = useState(['عالی', 'خوب', 'نیاز به توضیح بیشتر']);
 
+  const isPrivateMsg = (m: ChatMessage) => Boolean(m.privateToSocketId || m.channel === 'teacher');
+
+  const publicMessages = useMemo(() => messages.filter((m) => !isPrivateMsg(m)), [messages]);
+  const privateMessages = useMemo(() => messages.filter((m) => isPrivateMsg(m)), [messages]);
+
+  // Switch automatically to private/teacher chat when user taps message icon on a participant
+  useEffect(() => {
+    if (privateTarget) {
+      setTab('chat');
+      setChatChannel('teacher');
+      if (isModerator) setSelectedStudentId(privateTarget.socketId);
+    }
+  }, [privateTarget, isModerator]);
+
+  // Track unread counts per chat channel cleanly
+  useEffect(() => {
+    if (tab === 'chat' && chatChannel === 'public') {
+      setSeenPublicCount(publicMessages.length);
+    }
+  }, [tab, chatChannel, publicMessages.length]);
+
+  useEffect(() => {
+    if (tab === 'chat' && chatChannel === 'teacher') {
+      setSeenPrivateCount(privateMessages.length);
+    }
+  }, [tab, chatChannel, privateMessages.length]);
+
+  const unreadPublic = Math.max(0, publicMessages.length - seenPublicCount);
+  const unreadPrivate = Math.max(0, privateMessages.length - seenPrivateCount);
+
+  // For moderators: list of students who messaged privately or are currently online
+  const studentThreads = useMemo(() => {
+    const map = new Map<string, { socketId: string; name: string; count: number; online: boolean }>();
+    for (const m of privateMessages) {
+      const otherId = m.senderSocketId === selfSocketId ? m.privateToSocketId : m.senderSocketId;
+      const otherName = m.senderSocketId === selfSocketId ? m.privateToName : m.senderName;
+      if (!otherId || otherId === selfSocketId) continue;
+      const prev = map.get(otherId);
+      map.set(otherId, {
+        socketId: otherId,
+        name: otherName || prev?.name || 'کاربر',
+        count: (prev?.count || 0) + 1,
+        online: participants.some((p) => p.socketId === otherId),
+      });
+    }
+    for (const p of participants) {
+      if (p.socketId === selfSocketId) continue;
+      if (!map.has(p.socketId) && p.role !== 'host' && p.role !== 'operator') {
+        map.set(p.socketId, { socketId: p.socketId, name: p.name, count: 0, online: true });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [privateMessages, participants, selfSocketId]);
+
+  const visibleMessages = useMemo(() => {
+    if (chatChannel === 'public') return publicMessages;
+    if (!isModerator || !selectedStudentId) return privateMessages;
+    return privateMessages.filter(
+      (m) => m.senderSocketId === selectedStudentId || m.privateToSocketId === selectedStudentId
+    );
+  }, [chatChannel, publicMessages, privateMessages, isModerator, selectedStudentId]);
+
+  const activeTeacher = useMemo(
+    () => participants.find((p) => p.role === 'host') || participants.find((p) => p.role === 'operator') || null,
+    [participants]
+  );
+
   const endRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, tab]);
+  }, [visibleMessages.length, tab, chatChannel]);
+
+  const activeReplyTargetId =
+    chatChannel === 'teacher'
+      ? isModerator
+        ? selectedStudentId || privateTarget?.socketId || studentThreads[0]?.socketId
+        : privateTarget?.socketId || activeTeacher?.socketId
+      : undefined;
+
+  const activeReplyTargetName =
+    chatChannel === 'teacher'
+      ? isModerator
+        ? studentThreads.find((t) => t.socketId === activeReplyTargetId)?.name || privateTarget?.name || ''
+        : activeTeacher?.name || 'مدرس کلاس'
+      : '';
+
+  const inputDisabled =
+    chatChannel === 'public'
+      ? chatLocked && !isModerator
+      : isModerator && !activeReplyTargetId;
 
   const send = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
-    onSendMessage({ text: text.trim(), toSocketId: privateTarget?.socketId });
+    if (!text.trim() || inputDisabled) return;
+    if (chatChannel === 'teacher') {
+      onSendMessage({
+        text: text.trim(),
+        toSocketId: activeReplyTargetId,
+        channel: 'teacher',
+      });
+    } else {
+      onSendMessage({ text: text.trim(), channel: 'public' });
+    }
     setText('');
   };
 
   const attachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
-    if (!f) return;
+    if (!f || inputDisabled) return;
     setUploading(true);
     const uploaded = await onUploadFile(f);
     setUploading(false);
@@ -94,11 +211,14 @@ export function ChatPanel({
         fileUrl: uploaded.url,
         fileName: uploaded.original_name,
         fileMime: uploaded.mime_type,
-        toSocketId: privateTarget?.socketId,
+        toSocketId: chatChannel === 'teacher' ? activeReplyTargetId : undefined,
+        channel: chatChannel,
       });
       setText('');
     }
   };
+
+  const activeActivitiesCount = activities.filter((a) => a.active).length;
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -106,11 +226,16 @@ export function ChatPanel({
       <div className="grid grid-cols-3 gap-1 p-1.5 border-b border-white/10 bg-black/20 text-[11px] font-bold">
         <button
           onClick={() => setTab('chat')}
-          className={`py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer ${
+          className={`py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer relative ${
             tab === 'chat' ? 'bg-cyan-500 text-white' : 'text-slate-400 hover:text-white'
           }`}
         >
           <MessageSquare className="w-3.5 h-3.5" /> چت
+          {tab !== 'chat' && unreadPublic + unreadPrivate > 0 && (
+            <span className="px-1 rounded-full bg-rose-500 text-white text-[9px] font-black">
+              {toFaDigits(unreadPublic + unreadPrivate)}
+            </span>
+          )}
         </button>
         <button
           onClick={() => setTab('qa')}
@@ -126,16 +251,58 @@ export function ChatPanel({
             tab === 'polls' ? 'bg-cyan-500 text-white' : 'text-slate-400 hover:text-white'
           }`}
         >
-          <BarChart3 className="w-3.5 h-3.5" /> نظرسنجی ({toFaDigits(polls.length)})
+          <BarChart3 className="w-3.5 h-3.5" /> فرم/رای ({toFaDigits(activities.length + polls.length)})
+          {activeActivitiesCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
         </button>
       </div>
 
       {/* CHAT TAB */}
       {tab === 'chat' && (
         <>
-          {isModerator && (
+          {/* Dual Chat Channel Switcher: Public Chat vs Private Chat with Teacher */}
+          <div className="grid grid-cols-2 gap-1.5 p-2 border-b border-white/10 bg-slate-950/60 text-[11px] font-extrabold">
+            <button
+              type="button"
+              onClick={() => {
+                setChatChannel('public');
+                onClearPrivateTarget();
+              }}
+              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 border transition cursor-pointer ${
+                chatChannel === 'public'
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow'
+                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>چت همگانی</span>
+              {chatChannel !== 'public' && unreadPublic > 0 && (
+                <span className="px-1.5 py-0 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-black">
+                  {toFaDigits(unreadPublic)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatChannel('teacher')}
+              className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 border transition cursor-pointer ${
+                chatChannel === 'teacher'
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow'
+                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{isModerator ? 'چت خصوصی' : 'چت با مدرس'}</span>
+              {chatChannel !== 'teacher' && unreadPrivate > 0 && (
+                <span className="px-1.5 py-0 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black animate-bounce">
+                  {toFaDigits(unreadPrivate)}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {chatChannel === 'public' && isModerator && (
             <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between text-[11px] bg-white/[0.02]">
-              <span className="text-slate-400">وضعیت چت عمومی</span>
+              <span className="text-slate-400">وضعیت چت همگانی</span>
               <button
                 onClick={() => onToggleChatLock(!chatLocked)}
                 className={`px-2 py-0.5 rounded-md font-bold flex items-center gap-1 cursor-pointer ${
@@ -143,13 +310,68 @@ export function ChatPanel({
                 }`}
               >
                 {chatLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                {chatLocked ? 'قفل است' : 'باز است'}
+                {chatLocked ? 'قفل است (خصوصی باز)' : 'باز است'}
               </button>
             </div>
           )}
 
+          {chatChannel === 'teacher' && !isModerator && (
+            <div className="px-3 py-1.5 border-b border-amber-400/25 bg-amber-500/10 text-[10px] text-amber-200 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+              <span>کاملاً خصوصی — پیام شما فقط برای <b>{activeTeacher?.name || 'مدرس کلاس'}</b> نمایش داده می‌شود.</span>
+            </div>
+          )}
+
+          {chatChannel === 'teacher' && isModerator && (
+            <div className="px-2.5 py-2 border-b border-white/10 bg-amber-500/5 space-y-1">
+              <div className="text-[10px] text-amber-200/90 font-bold">انتخاب دانش‌آموز برای گفتگو و پاسخ خصوصی:</div>
+              {studentThreads.length === 0 ? (
+                <div className="text-[10px] text-slate-400">هنوز دانش‌آموزی آنلاین نیست.</div>
+              ) : (
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentId('')}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 border cursor-pointer ${
+                      !selectedStudentId
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                        : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    همه ({toFaDigits(privateMessages.length)})
+                  </button>
+                  {studentThreads.map((st) => (
+                    <button
+                      key={st.socketId}
+                      type="button"
+                      onClick={() => setSelectedStudentId(st.socketId)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 border flex items-center gap-1 cursor-pointer ${
+                        selectedStudentId === st.socketId
+                          ? 'bg-amber-500/25 border-amber-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${st.online ? 'bg-emerald-400' : 'bg-slate-500'}`} />
+                      <span className="max-w-[90px] truncate">{st.name}</span>
+                      {st.count > 0 && <span className="text-amber-300">({toFaDigits(st.count)})</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs min-h-0">
-            {messages.map((m) => {
+            {visibleMessages.length === 0 && (
+              <div className="text-center py-10 text-slate-500 text-[11px] leading-6 px-3">
+                {chatChannel === 'teacher'
+                  ? isModerator
+                    ? 'پیام خصوصی‌ای وجود ندارد. پیام‌های خصوصی دانش‌آموزان به مدرس اینجا نمایش داده می‌شوند.'
+                    : 'سوال یا پیام خصوصی خود را برای مدرس بنویسید؛ سایر دانش‌آموزان آن را نمی‌بینند.'
+                  : 'هنوز پیامی در چت همگانی ارسال نشده است.'}
+              </div>
+            )}
+            {visibleMessages.map((m) => {
               const isMe = m.senderSocketId === selfSocketId;
               const isSys = m.senderSocketId === 'system';
               if (isSys) {
@@ -159,6 +381,7 @@ export function ChatPanel({
                   </div>
                 );
               }
+              const priv = isPrivateMsg(m);
               return (
                 <div key={m.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                   <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mb-0.5 px-1">
@@ -166,20 +389,28 @@ export function ChatPanel({
                     {(m.senderRole === 'host' || m.senderRole === 'operator') && (
                       <span className="px-1 py-0 rounded bg-cyan-500/20 text-cyan-300 text-[9px]">{roleLabel(m.senderRole)}</span>
                     )}
-                    {m.privateToSocketId && (
-                      <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[9px]">
-                        خصوصی {isMe ? `به ${m.privateToName}` : 'برای شما'}
-                      </span>
+                    {priv && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isModerator && !isMe) setSelectedStudentId(m.senderSocketId);
+                        }}
+                        className="px-1 rounded bg-amber-500/20 text-amber-300 text-[9px] cursor-pointer"
+                      >
+                        خصوصی {isMe ? `به ${m.privateToName || 'مدرس'}` : isModerator ? '(پاسخ)' : 'از مدرس'}
+                      </button>
                     )}
                     <span>{formatTimeFa(m.timestamp)}</span>
                   </div>
                   <div
                     className={`max-w-[90%] rounded-2xl px-3 py-2 leading-5 break-words ${
-                      m.privateToSocketId
-                        ? 'bg-amber-500/15 border border-amber-500/30 text-amber-100'
+                      priv
+                        ? isMe
+                          ? 'bg-amber-600/80 text-white rounded-tl-sm border border-amber-400/40'
+                          : 'bg-amber-500/15 border border-amber-500/35 text-amber-100 rounded-tr-sm'
                         : isMe
-                        ? 'bg-cyan-600 text-white rounded-tl-sm'
-                        : 'bg-slate-800/90 text-slate-100 border border-white/10 rounded-tr-sm'
+                          ? 'bg-cyan-600 text-white rounded-tl-sm'
+                          : 'bg-slate-800/90 text-slate-100 border border-white/10 rounded-tr-sm'
                     }`}
                   >
                     {m.text && <p>{m.text}</p>}
@@ -205,19 +436,28 @@ export function ChatPanel({
           </div>
 
           <form onSubmit={send} className="p-2.5 border-t border-white/10 space-y-1.5">
-            {privateTarget && (
-              <div className="flex items-center justify-between text-[11px] px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-500/30">
-                <span>پیام خصوصی به: <b>{privateTarget.name}</b></span>
-                <button type="button" onClick={onClearPrivateTarget} className="cursor-pointer">
-                  <X className="w-3 h-3" />
-                </button>
+            {chatChannel === 'teacher' && activeReplyTargetName && (
+              <div className="flex items-center justify-between text-[10px] px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-500/30">
+                <span>ارسال خصوصی به: <b>{activeReplyTargetName}</b></span>
+                {isModerator && selectedStudentId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStudentId('');
+                      onClearPrivateTarget();
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             )}
             <div className="flex items-center gap-1.5">
               <label
                 title="ارسال فایل یا عکس"
                 className={`p-2 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 text-slate-300 cursor-pointer ${
-                  chatLocked && !isModerator ? 'opacity-40 pointer-events-none' : ''
+                  inputDisabled ? 'opacity-40 pointer-events-none' : ''
                 }`}
               >
                 <Paperclip className="w-4 h-4" />
@@ -226,20 +466,30 @@ export function ChatPanel({
               <input
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                disabled={chatLocked && !isModerator}
+                disabled={inputDisabled}
                 placeholder={
-                  chatLocked && !isModerator
-                    ? 'چت قفل شده است'
-                    : uploading
-                    ? 'در حال ارسال فایل...'
-                    : 'پیام خود را بنویسید...'
+                  chatChannel === 'public' && chatLocked && !isModerator
+                    ? 'چت همگانی قفل است (از «چت با مدرس» پیام دهید)'
+                    : chatChannel === 'teacher' && isModerator && !activeReplyTargetId
+                      ? 'ابتدا یک دانش‌آموز را انتخاب کنید'
+                      : uploading
+                        ? 'در حال ارسال فایل...'
+                        : chatChannel === 'teacher'
+                          ? `پیام خصوصی به ${activeReplyTargetName || 'مدرس'}...`
+                          : 'پیام در چت همگانی...'
                 }
-                className="flex-1 text-xs px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white outline-none focus:border-cyan-500 disabled:opacity-50"
+                className={`flex-1 text-xs px-3 py-2 rounded-xl bg-white/5 border text-white outline-none disabled:opacity-50 ${
+                  chatChannel === 'teacher'
+                    ? 'border-amber-500/40 focus:border-amber-400'
+                    : 'border-white/10 focus:border-cyan-500'
+                }`}
               />
               <button
                 type="submit"
-                disabled={(chatLocked && !isModerator) || !text.trim()}
-                className="p-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white disabled:opacity-40 cursor-pointer"
+                disabled={inputDisabled || !text.trim()}
+                className={`p-2 rounded-xl text-white disabled:opacity-40 cursor-pointer ${
+                  chatChannel === 'teacher' ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-cyan-500 hover:bg-cyan-600'
+                }`}
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -330,10 +580,72 @@ export function ChatPanel({
         </>
       )}
 
-      {/* POLLS TAB */}
+      {/* POLLS / QUESTIONS / FORMS TAB */}
       {tab === 'polls' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs min-h-0">
-          {isModerator && !newPollOpen && (
+          {canPresent && onOpenActivityStudio && (
+            <button
+              type="button"
+              onClick={() => onOpenActivityStudio('create')}
+              className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-l from-cyan-500 to-emerald-500 hover:brightness-110 text-slate-950 font-black flex items-center justify-center gap-1.5 shadow cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" /> ارسال نظرسنجی / سوال / فرم روی صفحه
+            </button>
+          )}
+
+          {activities.length > 0 && (
+            <div className="space-y-2">
+              {activities.map((act) => {
+                const meta = activityTypeMeta(act.type);
+                const subCount = Object.keys(act.submissions || {}).length;
+                const answeredByMe = Boolean(act.submissions?.[selfSocketId]);
+                return (
+                  <div
+                    key={act.id}
+                    className={`p-3 rounded-xl border space-y-2 ${
+                      act.active ? 'border-cyan-400/40 bg-cyan-500/10' : 'border-white/10 bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${meta.badge}`}>
+                        {meta.label}
+                      </span>
+                      <span className={`text-[10px] font-bold ${act.active ? 'text-emerald-300' : 'text-slate-400'}`}>
+                        {act.active ? 'فعال روی صفحه' : 'بسته‌شده'}
+                      </span>
+                    </div>
+                    <div className="font-bold text-white text-xs">{act.title}</div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-300">
+                      <span>{toFaDigits(subCount)} پاسخ ثبت‌شده</span>
+                      {canPresent && onOpenActivityStudio ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenActivityStudio('results')}
+                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-cyan-200 font-bold cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardList className="w-3 h-3" /> مشاهده نتایج
+                        </button>
+                      ) : onOpenStudentActivity ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudentActivity(act)}
+                          className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                            answeredByMe
+                              ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                              : 'bg-cyan-500 text-slate-950 font-black'
+                          }`}
+                        >
+                          {answeredByMe ? '✓ پاسخ دادید (مشاهده)' : 'پاسخ دادن'}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {isModerator && !newPollOpen && !onOpenActivityStudio && (
             <button
               onClick={() => setNewPollOpen(true)}
               className="w-full py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold flex items-center justify-center gap-1.5 hover:bg-cyan-500/25 cursor-pointer"
@@ -395,8 +707,8 @@ export function ChatPanel({
             </div>
           )}
 
-          {polls.length === 0 && !newPollOpen && (
-            <div className="text-center py-10 text-slate-500">نظرسنجی فعالی وجود ندارد.</div>
+          {polls.length === 0 && activities.length === 0 && !newPollOpen && (
+            <div className="text-center py-10 text-slate-500">هنوز نظرسنجی، سوال یا فرمی ارسال نشده است.</div>
           )}
 
           {polls.map((poll) => {

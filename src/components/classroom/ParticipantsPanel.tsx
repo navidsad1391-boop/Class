@@ -28,6 +28,7 @@ interface Props {
     kind: PermissionKind;
     approve: boolean;
     grantBoth?: boolean;
+    grantAll?: boolean;
   }) => void;
   onUpdateUser: (payload: {
     targetSocketId: string;
@@ -56,6 +57,10 @@ export function permKindLabel(kind: PermissionKind): string {
       return 'صدا و تصویر';
     case 'screen':
       return 'اشتراک صفحه';
+    case 'board':
+      return 'نوشتن روی تخته';
+    case 'all':
+      return 'دسترسی کامل (صدا، تصویر، صفحه و تخته)';
   }
 }
 
@@ -121,39 +126,61 @@ export function ParticipantsPanel({
                   {permKindLabel(req.kind)}
                 </span>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })
-                  }
-                  className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1 cursor-pointer text-[10px]"
-                >
-                  <Check className="w-3 h-3" /> تأیید
-                </button>
-                {(req.kind === 'mic' || req.kind === 'cam') && (
+              <div className="flex flex-wrap items-center gap-1">
+                {(req.kind === 'mic' || req.kind === 'cam') ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRespondPermission({
+                          targetSocketId: req.socketId,
+                          kind: req.kind,
+                          approve: true,
+                          grantBoth: true,
+                        })
+                      }
+                      className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1 cursor-pointer text-[10px]"
+                      title="فعال‌سازی همزمان میکروفون و دوربین"
+                    >
+                      <Check className="w-3 h-3" /> صدا + تصویر
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })
+                      }
+                      className="py-1 px-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 font-bold cursor-pointer text-[9px] shrink-0"
+                    >
+                      {req.kind === 'mic' ? 'فقط صدا' : 'فقط تصویر'}
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
                     onClick={() =>
-                      onRespondPermission({
-                        targetSocketId: req.socketId,
-                        kind: req.kind,
-                        approve: true,
-                        grantBoth: true,
-                      })
+                      onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })
                     }
-                    className="py-1 px-2 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white font-bold cursor-pointer text-[10px] shrink-0"
-                    title="تأیید همزمان میکروفون و دوربین"
+                    className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1 cursor-pointer text-[10px]"
                   >
-                    صدا+تصویر
+                    <Check className="w-3 h-3" /> تأیید
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() =>
+                    onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true, grantAll: true })
+                  }
+                  className="py-1 px-1.5 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white font-bold cursor-pointer text-[9px] shrink-0"
+                  title="اجازه صدا + تصویر + صفحه + تخته"
+                >
+                  همه
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
                     onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: false })
                   }
-                  className="py-1 px-2 rounded-lg bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white font-bold flex items-center justify-center cursor-pointer text-[10px]"
+                  className="py-1 px-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white font-bold flex items-center justify-center cursor-pointer text-[10px]"
                   title="رد درخواست"
                 >
                   <X className="w-3 h-3" />
@@ -244,44 +271,62 @@ export function ParticipantsPanel({
 
               {isModerator && !isMe && p.role !== 'host' && (
                 <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <button
                       title={p.canMic ? 'لغو اجازه میکروفون' : 'اجازه میکروفون'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canMic: !p.canMic, forceMute: p.canMic })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canMic ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-white/5 text-slate-500'}`}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canMic ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
                     >
-                      <Mic className="w-3 h-3" />
+                      <Mic className="w-2.5 h-2.5" /> صدا
                     </button>
                     <button
                       title={p.canCam ? 'لغو اجازه دوربین' : 'اجازه دوربین'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canCam: !p.canCam, forceCamOff: p.canCam })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canCam ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35' : 'bg-white/5 text-slate-500'}`}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canCam ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
                     >
-                      <Video className="w-3 h-3" />
+                      <Video className="w-2.5 h-2.5" /> تصویر
                     </button>
                     <button
                       title={p.canScreen ? 'لغو اجازه اشتراک صفحه' : 'اجازه اشتراک صفحه'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canScreen: !p.canScreen })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canScreen ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35' : 'bg-white/5 text-slate-500'}`}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canScreen ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
                     >
-                      <Monitor className="w-3 h-3" />
+                      <Monitor className="w-2.5 h-2.5" /> صفحه
                     </button>
                     <button
                       title={p.canBoard ? 'لغو اجازه تخته' : 'اجازه تخته'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canBoard: !p.canBoard })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canBoard ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35' : 'bg-white/5 text-slate-500'}`}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canBoard ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
                     >
-                      <PenTool className="w-3 h-3" />
+                      <PenTool className="w-2.5 h-2.5" /> تخته
                     </button>
-                    {isStudentRole && hasAnyMediaPerm && (
+                    {!(p.canMic && p.canCam && p.canScreen && p.canBoard) && (
                       <button
-                        title="لغو همه مجوزهای صدا و تصویر این دانش‌آموز"
+                        title="دادن اجازه کامل (صدا + تصویر + صفحه + تخته) با اعلان روی صفحه کاربر"
+                        onClick={() =>
+                          onUpdateUser({
+                            targetSocketId: p.socketId,
+                            canMic: true,
+                            canCam: true,
+                            canScreen: true,
+                            canBoard: true,
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-white text-[9px] font-black cursor-pointer"
+                      >
+                        همه ✓
+                      </button>
+                    )}
+                    {isStudentRole && (hasAnyMediaPerm || p.canBoard) && (
+                      <button
+                        title="لغو همه مجوزهای این دانش‌آموز"
                         onClick={() =>
                           onUpdateUser({
                             targetSocketId: p.socketId,
                             canMic: false,
                             canCam: false,
                             canScreen: false,
+                            canBoard: false,
                             forceMute: true,
                             forceCamOff: true,
                           })
