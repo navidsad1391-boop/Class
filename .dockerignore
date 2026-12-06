@@ -1,0 +1,7 @@
+node_modules
+dist
+.pages-tmp
+data
+uploads
+.git
+*.log

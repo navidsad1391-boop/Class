@@ -1,0 +1,1567 @@
+import { ALL_CATALOG, findPlanForCheckout } from '../../server/plans';
+import type { Invoice, OrgSettings, Recording, Room, UploadedFile, User, UserRole } from '../types';
+import { fromBase64Url, hashPasswordSalted, randomId, toBase64Url } from './hash';
+import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './roomLink';
+
+const STORAGE_KEY = 'navidclass_static_db_v1';
+
+interface StoredUser extends User {
+  salt: string;
+  pass_hash: string;
+}
+
+export interface StoredRoom extends Room {
+  salt: string;
+  relay_key: string;
+  guest_pass_hash?: string;
+  teacher_pass_hash?: string;
+}
+
+interface StoredMember {
+  id: number;
+  room_id: number;
+  user_id: number | null;
+  email: string;
+  display_name: string;
+  room_role: string;
+}
+
+interface StoredAttendance {
+  id: number;
+  room_id: number;
+  room_title?: string;
+  room_slug?: string;
+  display_name: string;
+  room_role: string;
+  joined_at: string;
+  left_at: string | null;
+  duration_seconds: number;
+}
+
+interface StoredCoupon {
+  id: number;
+  code: string;
+  discount_type: 'percent' | 'fixed';
+  discount_value: number;
+  applies_to: string;
+  usage_limit: number;
+  used_count: number;
+  active: number;
+  expires_at: string;
+}
+
+interface StaticDB {
+  nextId: number;
+  org: OrgSettings;
+  users: StoredUser[];
+  rooms: StoredRoom[];
+  members: StoredMember[];
+  attendance: StoredAttendance[];
+  files: UploadedFile[];
+  recordings: Recording[];
+  coupons: StoredCoupon[];
+  invoices: Invoice[];
+  exams: Array<Record<string, unknown>>;
+  examAttempts: Array<Record<string, unknown>>;
+  courses: Array<Record<string, unknown>>;
+  lessons: Array<Record<string, unknown>>;
+  enrollments: Array<Record<string, unknown>>;
+  submissions: Array<Record<string, unknown>>;
+  groups: Array<Record<string, unknown>>;
+  posts: Array<Record<string, unknown>>;
+  comments: Array<Record<string, unknown>>;
+  tasks: Array<Record<string, unknown>>;
+  domains: Array<Record<string, unknown>>;
+  apiKeys: Array<Record<string, unknown>>;
+  ipRequests: Array<Record<string, unknown>>;
+  tickets: Array<Record<string, unknown>>;
+}
+
+// Ephemeral in-memory blob storage for files uploaded in the current browser session
+const memoryFileBuffers = new Map<string, { buffer: ArrayBuffer; mime: string; name: string }>();
+const memoryPreviewCache = new Map<string, { type: string; pages: string[]; totalPages: number; message?: string }>();
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function futureIso(days: number): string {
+  return new Date(Date.now() + days * 86400 * 1000).toISOString();
+}
+
+function buildSeedDB(): StaticDB {
+  const mkUser = (id: number, name: string, email: string, role: UserRole, color: string): StoredUser => ({
+    id,
+    name,
+    email,
+    phone: role === 'admin' ? '09120000001' : '',
+    role,
+    avatar_color: color,
+    bio: '',
+    created_at: nowIso(),
+    salt: `seed_u${id}`,
+    pass_hash: hashPasswordSalted(`seed_u${id}`, '123456'),
+  });
+
+  const makeSeedRoom = (
+    id: number,
+    slug: string,
+    title: string,
+    description: string,
+    room_type: 'class' | 'webinar' | 'video_conference',
+    max_cameras: number,
+    guestPass = ''
+  ): StoredRoom => {
+    const salt = `seed_r${id}`;
+    const relay_key = `pub_${slug}`;
+    const guest_pass_hash = guestPass ? hashPasswordSalted(salt, guestPass) : '';
+    const r: StoredRoom = {
+      id,
+      slug,
+      title,
+      description,
+      room_type,
+      owner_id: 1,
+      owner_name: 'نوید صادقی',
+      school_name: 'آکادمی نویدکلاس',
+      teacher_name: 'استاد سارا احمدی',
+      teacher_username: '',
+      allow_guest: 1,
+      recording_enabled: 1,
+      chat_locked: 0,
+      max_cameras,
+      welcome_message: 'به کلاس آنلاین خوش آمدید!',
+      status: 'active',
+      scheduled_at: 'آماده برگزاری',
+      created_at: nowIso(),
+      salt,
+      relay_key,
+      guest_pass_hash,
+      teacher_pass_hash: '',
+      has_password: Boolean(guestPass),
+      has_teacher_credentials: false,
+    };
+    r.share_code = buildShareCodeForRoom(r);
+    return r;
+  };
+
+  return {
+    nextId: 100,
+    org: {
+      id: 1,
+      brand_name: 'نویدکلاس',
+      brand_en: 'NavidClass',
+      tagline: 'پلتفرم بومی کلاس آنلاین، وبینار و ویدیو کنفرانس',
+      logo_url: '',
+      accent_color: '#06b6d4',
+      secondary_color: '#2563eb',
+      support_phone_1: '021-91001234',
+      support_phone_2: '021-91005678',
+      support_hours: 'شنبه تا چهارشنبه ۸ الی ۱۷',
+      support_email: 'support@navidclass.ir',
+      company_name: 'فناوری آموزش هوشمند نویدکلاس',
+      company_national_id: '14009876543',
+      company_address: 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۴',
+      plan_id: 'edu-monthly-100',
+      plan_name: 'پکیج ماهانه ۱۰۰ کاربره',
+      plan_type: 'monthly',
+      max_concurrent_users: 100,
+      max_cameras_edu: 4,
+      max_cameras_vc: 20,
+      max_rooms: 500,
+      plan_expires_at: futureIso(90),
+      recording_quota_hours: 60,
+      recording_used_seconds: 1840,
+      addon_custom_domain: 1,
+      addon_iframe: 1,
+      addon_whitelabel: 1,
+      addon_exam: 1,
+    },
+    users: [
+      mkUser(1, 'نوید صادقی', 'admin@navidclass.ir', 'admin', '#06b6d4'),
+      mkUser(2, 'استاد سارا احمدی', 'teacher@navidclass.ir', 'operator', '#8b5cf6'),
+      mkUser(3, 'علی رضایی', 'student@navidclass.ir', 'student', '#10b981'),
+    ],
+    rooms: [
+      makeSeedRoom(1, 'cyber-security', 'کارگاه جامع امنیت سایبری', 'آموزش عملی امنیت وب و شبکه به همراه تخته هوشمند', 'class', 4),
+      makeSeedRoom(2, 'web-webinar', 'وبینار معماری فرانت‌اند مدرن', 'بررسی React، TypeScript و بهینه‌سازی عملکرد', 'webinar', 4),
+      makeSeedRoom(3, 'tech-meeting', 'جلسه ویدیو کنفرانس تیم فنی', 'جلسه هماهنگی اسپرینت با تا ۲۰ دوربین همزمان', 'video_conference', 20, '2026'),
+      makeSeedRoom(4, 'calligraphy-live', 'کلاس زنده خوشنویسی و هنر', 'تمرین عملی روی تخته سفید هوشمند و اشتراک دوربین گوشی', 'class', 4),
+    ],
+    members: [
+      { id: 1, room_id: 1, user_id: 2, email: 'teacher@navidclass.ir', display_name: 'استاد سارا احمدی', room_role: 'operator' },
+      { id: 2, room_id: 1, user_id: 3, email: 'student@navidclass.ir', display_name: 'علی رضایی', room_role: 'participant' },
+    ],
+    attendance: [],
+    files: [],
+    recordings: [],
+    coupons: [
+      { id: 1, code: 'NAVID20', discount_type: 'percent', discount_value: 20, applies_to: 'all', usage_limit: 500, used_count: 12, active: 1, expires_at: futureIso(180) },
+      { id: 2, code: 'WELCOME10', discount_type: 'percent', discount_value: 10, applies_to: 'all', usage_limit: 1000, used_count: 45, active: 1, expires_at: futureIso(180) },
+      { id: 3, code: 'CLASS50', discount_type: 'fixed', discount_value: 50000, applies_to: 'courses', usage_limit: 200, used_count: 8, active: 1, expires_at: futureIso(120) },
+    ],
+    invoices: [
+      {
+        id: 1,
+        invoice_number: 'NC-1405-1001',
+        buyer_name: 'نوید صادقی',
+        buyer_email: 'admin@navidclass.ir',
+        buyer_org: 'آکادمی نویدکلاس',
+        items: [{ title: 'پکیج ماهانه ۱۰۰ کاربره (۳ ماهه)', qty: 1, price: 7980000 }],
+        subtotal: 8400000,
+        discount_amount: 420000,
+        coupon_code: '',
+        tax_amount: 798000,
+        total_amount: 8778000,
+        payment_method: 'درگاه شاپرک (شبیه‌سازی)',
+        tracking_code: 'TRK-8849201',
+        status: 'paid',
+        created_at: nowIso(),
+      },
+    ],
+    exams: [
+      {
+        id: 1,
+        title: 'آزمون میان‌ترم مبانی شبکه',
+        description: 'شامل سوالات تستی با تصحیح خودکار و یک سوال تشریحی',
+        duration_minutes: 20,
+        pass_score: 60,
+        shuffle_questions: 1,
+        anti_cheat: 1,
+        status: 'published',
+        questions: [
+          { id: 'q1', type: 'mcq', text: 'کدام پروتکل برای اتصال امن وب استفاده می‌شود؟', options: ['HTTP', 'HTTPS', 'FTP', 'Telnet'], correctIndex: 1, points: 50 },
+          { id: 'q2', type: 'essay', text: 'تفاوت اصلی UDP و TCP را در یک خط توضیح دهید.', points: 50 },
+        ],
+        attempts_count: 0,
+        created_at: nowIso(),
+      },
+    ],
+    examAttempts: [],
+    courses: [
+      {
+        id: 1,
+        title: 'دوره جامع طراحی وب مدرن',
+        instructor_name: 'استاد سارا احمدی',
+        description: 'آموزش پروژه‌محور HTML، CSS، React و TypeScript با جلسات زنده و تمرین عملی',
+        price: 1200000,
+        level: 'متوسط',
+        room_slug: 'web-webinar',
+        status: 'published',
+        enrolled_count: 24,
+        lessons_count: 2,
+        created_at: nowIso(),
+      },
+    ],
+    lessons: [
+      { id: 1, course_id: 1, title: 'جلسه ۱: آشنایی با معماری وب', duration: '۴۵ دقیقه', content: 'مرور مفاهیم پایه، چرخه درخواست HTTP و ابزارهای توسعه.', video_url: '', has_assignment: 1, sort_order: 1 },
+      { id: 2, course_id: 1, title: 'جلسه ۲: کامپوننت‌ها در React', duration: '۶۰ دقیقه', content: 'طراحی کامپوننت‌های قابل استفاده مجدد و مدیریت وضعیت.', video_url: '', has_assignment: 1, sort_order: 2 },
+    ],
+    enrollments: [{ id: 1, course_id: 1, user_id: 1, enrolled_at: nowIso() }],
+    submissions: [],
+    groups: [
+      { id: 1, name: 'اطلاعیه‌های مدرسه و کلاس‌ها', description: 'اخبار و برنامه هفتگی کلاس‌های زنده', members_count: 42, posts_count: 1 },
+      { id: 2, name: 'پرسش و پاسخ درسی', description: 'گفتگو بین مدرسین و دانش‌آموزان', members_count: 28, posts_count: 0 },
+    ],
+    posts: [
+      { id: 1, group_id: 1, author_id: 1, author_name: 'نوید صادقی', author_role: 'admin', author_color: '#06b6d4', content: 'به فضای ارتباطی نویدکلاس خوش آمدید! لینک اختصاصی هر کلاس از صفحه اول قابل ساخت و اشتراک‌گذاری است.', likes: 5, liked_by: [], pinned: 1, comments_count: 0, created_at: nowIso() },
+    ],
+    comments: [],
+    tasks: [
+      { id: 1, title: 'آماده‌سازی اسلاید جلسه ریاضی', description: 'تبدیل جزوه Word و بررسی سوالات تمرینی', status: 'todo', priority: 'high', assignee_name: 'استاد سارا احمدی', due_date: 'این هفته', tags: ['آموزش'], created_at: nowIso() },
+      { id: 2, title: 'ارسال لینک اختصاصی کلاس به مدیر مدرسه', description: 'کپی لینک و کد QR از صفحه اول', status: 'in_progress', priority: 'medium', assignee_name: 'نوید صادقی', due_date: 'امروز', tags: ['هماهنگی'], created_at: nowIso() },
+      { id: 3, title: 'بررسی کیفیت صدا و تخته سفید هوشمند', description: 'تست میکروفون و اشتراک صفحه گوشی', status: 'done', priority: 'low', assignee_name: 'نوید صادقی', due_date: 'انجام شد', tags: ['فنی'], created_at: nowIso() },
+    ],
+    domains: [{ id: 1, domain: 'class.myschool.ir', cname_target: 'edge.navidclass.ir', dns_verified: 1, ssl_status: 'active', created_at: nowIso() }],
+    apiKeys: [{ id: 1, name: 'کلید اتصال سامانه مدرسه', key_prefix: 'nc_live_demo', key_value: 'nc_live_demo_849201abcdef', permissions: 'rooms:read,rooms:write', active: 1, created_at: nowIso() }],
+    ipRequests: [],
+    tickets: [
+      {
+        id: 1,
+        subject: 'راهنمای شروع سریع کلاس‌های مدرسه',
+        department: 'پشتیبانی فنی',
+        priority: 'normal',
+        status: 'answered',
+        user_name: 'نوید صادقی',
+        created_at: nowIso(),
+        messages: [
+          { sender: 'نوید صادقی', role: 'user', text: 'چطور لینک اختصاصی برای هر کلاس مدرسه بسازیم؟', at: nowIso() },
+          { sender: 'پشتیبانی نویدکلاس', role: 'support', text: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', at: nowIso() },
+        ],
+      },
+    ],
+  };
+}
+
+function loadDB(): StaticDB {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StaticDB;
+      if (parsed && Array.isArray(parsed.rooms) && Array.isArray(parsed.users) && parsed.org) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  const seed = buildSeedDB();
+  saveDB(seed);
+  return seed;
+}
+
+function saveDB(db: StaticDB): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  } catch {
+    // quota exceeded - keep in memory gracefully
+  }
+}
+
+export function buildShareCodeForRoom(r: StoredRoom): string {
+  const cfg: EncodedRoomConfig = {
+    v: 1,
+    s: r.slug,
+    t: r.title,
+    sc: r.school_name || '',
+    tn: r.teacher_name || '',
+    tu: r.teacher_username || '',
+    tv: r.teacher_pass_hash || '',
+    gp: r.guest_pass_hash || '',
+    sa: r.salt,
+    rk: r.relay_key,
+    rt: r.room_type,
+    mc: r.max_cameras,
+    ag: r.allow_guest ? 1 : 0,
+    re: r.recording_enabled ? 1 : 0,
+  };
+  return encodeRoomConfig(cfg);
+}
+
+/** Register a room opened from a shared dedicated URL (`?c=...`) so any device knows its exact metadata & salted hashes */
+export function registerRoomFromShareCode(code: string | null | undefined): StoredRoom | null {
+  const cfg = decodeRoomConfig(code);
+  if (!cfg) return null;
+  const db = loadDB();
+  let existing = db.rooms.find((r) => r.slug === cfg.s);
+  if (existing) {
+    existing.title = cfg.t;
+    existing.school_name = cfg.sc || existing.school_name || '';
+    existing.teacher_name = cfg.tn || existing.teacher_name || '';
+    existing.teacher_username = cfg.tu || existing.teacher_username || '';
+    existing.teacher_pass_hash = cfg.tv || existing.teacher_pass_hash || '';
+    existing.guest_pass_hash = cfg.gp || '';
+    existing.salt = cfg.sa;
+    existing.relay_key = cfg.rk;
+    existing.room_type = cfg.rt;
+    existing.max_cameras = cfg.mc;
+    existing.allow_guest = cfg.ag;
+    existing.recording_enabled = cfg.re;
+    existing.has_password = Boolean(existing.guest_pass_hash);
+    existing.has_teacher_credentials = Boolean(existing.teacher_username && existing.teacher_pass_hash);
+    existing.share_code = code || buildShareCodeForRoom(existing);
+  } else {
+    existing = {
+      id: ++db.nextId,
+      slug: cfg.s,
+      title: cfg.t,
+      description: '',
+      room_type: cfg.rt,
+      owner_id: 1,
+      owner_name: cfg.tn || 'مدرس کلاس',
+      school_name: cfg.sc || '',
+      teacher_name: cfg.tn || '',
+      teacher_username: cfg.tu || '',
+      teacher_pass_hash: cfg.tv || '',
+      guest_pass_hash: cfg.gp || '',
+      salt: cfg.sa,
+      relay_key: cfg.rk,
+      allow_guest: cfg.ag,
+      recording_enabled: cfg.re,
+      chat_locked: 0,
+      max_cameras: cfg.mc,
+      welcome_message: 'به کلاس آنلاین خوش آمدید!',
+      status: 'active',
+      scheduled_at: 'آماده برگزاری',
+      created_at: nowIso(),
+      has_password: Boolean(cfg.gp),
+      has_teacher_credentials: Boolean(cfg.tu && cfg.tv),
+      share_code: code || undefined,
+    };
+    db.rooms.unshift(existing);
+  }
+  saveDB(db);
+  return existing;
+}
+
+export function getStoredRoomBySlug(slug: string): StoredRoom | null {
+  const db = loadDB();
+  return db.rooms.find((r) => r.slug === slug) || null;
+}
+
+export function getStoredRoomShareCode(slug: string): string | null {
+  const r = getStoredRoomBySlug(slug);
+  if (!r) return null;
+  return r.share_code || buildShareCodeForRoom(r);
+}
+
+// Local signed tokens (clearly scoped: user session token vs per-room teacher token)
+interface LocalUserToken {
+  kind: 'user';
+  uid: number;
+  email: string;
+  role: UserRole;
+  name: string;
+  exp: number;
+}
+
+export interface LocalRoomTeacherToken {
+  kind: 'room_teacher';
+  roomId: number;
+  slug: string;
+  name: string;
+  username: string;
+  verifier: string;
+  exp: number;
+}
+
+function signLocalToken(payload: LocalUserToken | LocalRoomTeacherToken): string {
+  return `ncl.${toBase64Url(JSON.stringify(payload))}`;
+}
+
+export function verifyLocalUserToken(token: string | null | undefined): StoredUser | null {
+  if (!token || !token.startsWith('ncl.')) return null;
+  try {
+    const p = JSON.parse(fromBase64Url(token.slice(4))) as Partial<LocalUserToken>;
+    if (p.kind !== 'user' || !p.uid || !p.exp || Date.now() > p.exp) return null;
+    const db = loadDB();
+    return db.users.find((u) => u.id === p.uid) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function verifyLocalRoomTeacherToken(
+  token: string | null | undefined,
+  expectedSlug?: string
+): LocalRoomTeacherToken | null {
+  if (!token || !token.startsWith('ncl.')) return null;
+  try {
+    const p = JSON.parse(fromBase64Url(token.slice(4))) as Partial<LocalRoomTeacherToken>;
+    if (p.kind !== 'room_teacher' || !p.slug || !p.exp || Date.now() > p.exp) return null;
+    if (expectedSlug && p.slug !== expectedSlug) return null;
+    const room = getStoredRoomBySlug(p.slug);
+    if (!room || !room.teacher_pass_hash || room.teacher_pass_hash !== p.verifier) return null;
+    return p as LocalRoomTeacherToken;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrgSettingsStatic(): OrgSettings {
+  return loadDB().org;
+}
+
+export function recordStaticAttendance(room: StoredRoom, displayName: string, role: string): number {
+  const db = loadDB();
+  const id = ++db.nextId;
+  db.attendance.unshift({
+    id,
+    room_id: room.id,
+    room_title: room.title,
+    room_slug: room.slug,
+    display_name: displayName,
+    room_role: role,
+    joined_at: nowIso(),
+    left_at: null,
+    duration_seconds: 0,
+  });
+  db.attendance = db.attendance.slice(0, 200);
+  saveDB(db);
+  return id;
+}
+
+export function closeStaticAttendance(attendanceId: number, joinedAtMs: number): void {
+  const db = loadDB();
+  const row = db.attendance.find((a) => a.id === attendanceId);
+  if (row && !row.left_at) {
+    row.left_at = nowIso();
+    row.duration_seconds = Math.max(1, Math.round((Date.now() - joinedAtMs) / 1000));
+    saveDB(db);
+  }
+}
+
+function sanitizeUser(u: StoredUser): User {
+  const { salt: _s, pass_hash: _p, ...clean } = u;
+  return clean;
+}
+
+function sanitizeRoom(r: StoredRoom, includePrivate: boolean): Room {
+  const share_code = r.share_code || buildShareCodeForRoom(r);
+  const out: Room = {
+    id: r.id,
+    slug: r.slug,
+    title: r.title,
+    description: r.description || '',
+    room_type: r.room_type,
+    owner_id: r.owner_id,
+    owner_name: r.owner_name,
+    school_name: r.school_name || '',
+    teacher_name: r.teacher_name || '',
+    has_password: Boolean(r.guest_pass_hash),
+    has_teacher_credentials: Boolean(r.teacher_username && r.teacher_pass_hash),
+    share_code,
+    allow_guest: r.allow_guest,
+    recording_enabled: r.recording_enabled,
+    chat_locked: r.chat_locked,
+    max_cameras: r.max_cameras,
+    welcome_message: r.welcome_message,
+    status: r.status,
+    scheduled_at: r.scheduled_at,
+    registered_count: 0,
+    online_count: 0,
+    active_videos: 0,
+    is_recording: false,
+    created_at: r.created_at,
+  };
+  if (includePrivate && r.teacher_username) {
+    out.teacher_username = r.teacher_username;
+  }
+  return out;
+}
+
+function makeSlug(raw: string, existing: StoredRoom[]): string {
+  const ascii = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 36);
+  let candidate = ascii.length >= 3 ? ascii : `class-${randomId(5)}-${Math.floor(10 + Math.random() * 89)}`;
+  while (existing.some((r) => r.slug === candidate)) {
+    candidate = `${ascii.length >= 3 ? ascii : 'class'}-${randomId(4)}`;
+  }
+  return candidate;
+}
+
+function findUserByLogin(db: StaticDB, identifier: string): StoredUser | null {
+  const clean = identifier.trim().toLowerCase();
+  if (!clean) return null;
+  const exact = db.users.find((u) => u.email.toLowerCase() === clean);
+  if (exact) return exact;
+  if (!clean.includes('@')) {
+    const matches = db.users.filter((u) => u.email.toLowerCase().split('@')[0] === clean);
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+
+function getBearer(options: RequestInit, fallbackToken: string | null): string | null {
+  const h = new Headers(options.headers || {});
+  const auth = h.get('Authorization');
+  if (auth?.startsWith('Bearer ')) return auth.slice(7).trim();
+  return fallbackToken;
+}
+
+function parseJsonBody(options: RequestInit): Record<string, unknown> {
+  if (!options.body || typeof options.body !== 'string') return {};
+  try {
+    return JSON.parse(options.body) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function stripDangerousHtml(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<(iframe|object|embed|form)[\s\S]*?<\/\1>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
+function paginateHtmlBlocks(html: string): string[] {
+  const safe = stripDangerousHtml(html);
+  const blocks = safe.match(/<(p|h[1-6]|ul|ol|table|blockquote|pre|div)[^>]*>[\s\S]*?<\/\1>/gi) || [safe];
+  const pages: string[] = [];
+  let cur = '';
+  for (const b of blocks) {
+    if (cur.length > 0 && cur.length + b.length > 2600) {
+      pages.push(cur);
+      cur = b;
+    } else {
+      cur += b;
+    }
+  }
+  if (cur.trim()) pages.push(cur);
+  return pages.length > 0 ? pages : ['<p>سند خالی است.</p>'];
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function classifyFile(name: string, mime: string): UploadedFile['category'] {
+  const ext = name.toLowerCase().split('.').pop() || '';
+  if (mime.includes('pdf') || ext === 'pdf') return 'pdf';
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'image';
+  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov'].includes(ext)) return 'video';
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a'].includes(ext)) return 'audio';
+  if (['ppt', 'pptx'].includes(ext)) return 'slide';
+  return 'document';
+}
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(fr.error);
+    fr.readAsDataURL(file);
+  });
+}
+
+export async function handleStaticApi<T = unknown>(
+  rawUrl: string,
+  options: RequestInit = {},
+  storedToken: string | null = null
+): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const parsed = new URL(rawUrl, 'https://static.navidclass.local');
+  const p = parsed.pathname;
+  const bearer = getBearer(options, storedToken);
+  const authUser = verifyLocalUserToken(bearer);
+  const db = loadDB();
+
+  const fail = (msg: string): never => {
+    throw new Error(msg);
+  };
+
+  // Check if URL hash contains a `?c=` room config to keep room state fresh
+  if (typeof window !== 'undefined') {
+    const hashQuery = window.location.hash.split('?')[1] || '';
+    const cParam = new URLSearchParams(hashQuery).get('c') || new URLSearchParams(window.location.search).get('c');
+    if (cParam) registerRoomFromShareCode(cParam);
+  }
+
+  // ---- Health & Overview ----
+  if (p === '/api/health') {
+    return { ok: true, service: 'navidclass-static', live: { totalOnline: 0, activeRoomsCount: 0, perRoom: {} } } as T;
+  }
+
+  if (p === '/api/overview') {
+    const fresh = loadDB();
+    return {
+      settings: fresh.org,
+      live: { totalOnline: 0, activeRoomsCount: 0, perRoom: {} },
+      counts: {
+        rooms: fresh.rooms.length,
+        recordings: fresh.recordings.length,
+        exams: fresh.exams.length,
+        courses: fresh.courses.length,
+        tasksOpen: fresh.tasks.filter((t) => t.status !== 'done').length,
+        ticketsOpen: fresh.tickets.filter((t) => t.status !== 'closed').length,
+        users: fresh.users.length,
+      },
+      recentAttendance: fresh.attendance.slice(0, 6),
+    } as T;
+  }
+
+  // ---- Auth ----
+  if (p === '/api/auth/me' && method === 'GET') {
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+    return { user: sanitizeUser(authUser!) } as T;
+  }
+
+  if (p === '/api/auth/login' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const idf = String(b.email || b.username || '').trim();
+    const pass = String(b.password || '');
+    const u = findUserByLogin(db, idf);
+    if (!u || hashPasswordSalted(u.salt, pass) !== u.pass_hash) {
+      fail('نام کاربری یا رمز عبور نادرست است.');
+    }
+    const token = signLocalToken({
+      kind: 'user',
+      uid: u!.id,
+      email: u!.email,
+      role: u!.role,
+      name: u!.name,
+      exp: Date.now() + 7 * 86400 * 1000,
+    });
+    return { token, user: sanitizeUser(u!) } as T;
+  }
+
+  if (p === '/api/auth/register' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const name = String(b.name || '').trim();
+    const email = String(b.email || '').trim().toLowerCase();
+    const pass = String(b.password || '');
+    if (!name || !email || pass.length < 4) fail('نام، ایمیل و رمز عبور (حداقل ۴ کاراکتر) الزامی است.');
+    if (db.users.some((u) => u.email.toLowerCase() === email)) fail('این ایمیل قبلاً ثبت شده است.');
+    const salt = randomId(12);
+    const colors = ['#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899'];
+    const u: StoredUser = {
+      id: ++db.nextId,
+      name,
+      email,
+      phone: String(b.phone || ''),
+      role: 'operator',
+      avatar_color: colors[db.nextId % colors.length],
+      bio: '',
+      created_at: nowIso(),
+      salt,
+      pass_hash: hashPasswordSalted(salt, pass),
+    };
+    db.users.push(u);
+    saveDB(db);
+    const token = signLocalToken({
+      kind: 'user',
+      uid: u.id,
+      email: u.email,
+      role: u.role,
+      name: u.name,
+      exp: Date.now() + 7 * 86400 * 1000,
+    });
+    return { token, user: sanitizeUser(u) } as T;
+  }
+
+  // ---- Rooms ----
+  if (p === '/api/rooms/quick-create' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const title = String(b.title || '').trim();
+    const tUser = String(b.teacher_username || '').trim().toLowerCase();
+    const tPass = String(b.teacher_password || '');
+    if (!title) fail('عنوان کلاس را وارد کنید.');
+    if (tUser.length < 3) fail('نام کاربری مدرس باید حداقل ۳ کاراکتر باشد.');
+    if (tPass.length < 4) fail('رمز عبور مدرس باید حداقل ۴ کاراکتر باشد.');
+    if (db.rooms.length >= db.org.max_rooms) fail(`حداکثر سقف ${db.org.max_rooms} اتاق تکمیل شده است.`);
+
+    const room_type =
+      b.room_type === 'webinar' || b.room_type === 'video_conference' ? b.room_type : 'class';
+    const max_cameras = Math.max(1, Math.min(50, Number(b.max_cameras) || (room_type === 'video_conference' ? 20 : 4)));
+    const slug = makeSlug(String(b.slug || title), db.rooms);
+    const salt = randomId(12);
+    const relay_key = randomId(16);
+    const guestPass = String(b.password || '').trim();
+    const teacherName = String(b.teacher_name || '').trim() || tUser;
+    const teacher_pass_hash = hashPasswordSalted(salt, tPass);
+
+    const room: StoredRoom = {
+      id: ++db.nextId,
+      slug,
+      title,
+      description: String(b.description || '').trim(),
+      room_type,
+      owner_id: authUser?.id || 1,
+      owner_name: authUser?.name || teacherName,
+      school_name: String(b.school_name || '').trim(),
+      teacher_name: teacherName,
+      teacher_username: tUser,
+      teacher_pass_hash,
+      guest_pass_hash: guestPass ? hashPasswordSalted(salt, guestPass) : '',
+      salt,
+      relay_key,
+      allow_guest: b.allow_guest === false ? 0 : 1,
+      recording_enabled: b.recording_enabled === false ? 0 : 1,
+      chat_locked: 0,
+      max_cameras,
+      welcome_message: 'به کلاس آنلاین خوش آمدید!',
+      status: 'active',
+      scheduled_at: 'آماده برگزاری',
+      created_at: nowIso(),
+    };
+    room.share_code = buildShareCodeForRoom(room);
+    db.rooms.unshift(room);
+    saveDB(db);
+
+    const teacherToken = signLocalToken({
+      kind: 'room_teacher',
+      roomId: room.id,
+      slug: room.slug,
+      name: teacherName,
+      username: tUser,
+      verifier: teacher_pass_hash,
+      exp: Date.now() + 7 * 86400 * 1000,
+    });
+
+    return {
+      room: sanitizeRoom(room, true),
+      sharePath: `/room/${room.slug}?c=${room.share_code}`,
+      teacherToken,
+      teacher: { name: teacherName, username: tUser },
+    } as T;
+  }
+
+  const teacherLoginMatch = p.match(/^\/api\/rooms\/([^/]+)\/teacher-login$/);
+  if (teacherLoginMatch && method === 'POST') {
+    const slug = decodeURIComponent(teacherLoginMatch[1]);
+    const b = parseJsonBody(options);
+    const idf = String(b.username || b.email || '').trim().toLowerCase();
+    const pass = String(b.password || '');
+    const fresh = loadDB();
+    const room = fresh.rooms.find((r) => r.slug === slug);
+    if (!room) fail('اتاق مورد نظر پیدا نشد.');
+
+    // 1. Check dedicated per-room teacher username + password verifier
+    if (
+      room!.teacher_username &&
+      room!.teacher_pass_hash &&
+      room!.teacher_username.toLowerCase() === idf &&
+      hashPasswordSalted(room!.salt, pass) === room!.teacher_pass_hash
+    ) {
+      const displayName = room!.teacher_name || room!.teacher_username;
+      const roomToken = signLocalToken({
+        kind: 'room_teacher',
+        roomId: room!.id,
+        slug: room!.slug,
+        name: displayName,
+        username: room!.teacher_username,
+        verifier: room!.teacher_pass_hash,
+        exp: Date.now() + 7 * 86400 * 1000,
+      });
+      return { mode: 'room_teacher', roomToken, displayName, role: 'host' } as T;
+    }
+
+    // 2. Fallback to platform accounts (admin / teacher / registered users)
+    const u = findUserByLogin(fresh, idf);
+    if (u && hashPasswordSalted(u.salt, pass) === u.pass_hash) {
+      const token = signLocalToken({
+        kind: 'user',
+        uid: u.id,
+        email: u.email,
+        role: u.role,
+        name: u.name,
+        exp: Date.now() + 7 * 86400 * 1000,
+      });
+      return { mode: 'account', token, user: sanitizeUser(u), displayName: u.name, role: u.role } as T;
+    }
+
+    fail('نام کاربری یا رمز عبور مدرس نادرست است.');
+  }
+
+  if (p === '/api/rooms' && method === 'GET') {
+    const fresh = loadDB();
+    const isAdmin = authUser?.role === 'admin' || authUser?.role === 'operator';
+    return {
+      rooms: fresh.rooms.map((r) => sanitizeRoom(r, Boolean(isAdmin || (authUser && authUser.id === r.owner_id)))),
+      maxRooms: fresh.org.max_rooms,
+    } as T;
+  }
+
+  if (p === '/api/rooms' && method === 'POST') {
+    if (!authUser) fail('برای ساخت اتاق از پنل وارد شوید.');
+    const b = parseJsonBody(options);
+    const title = String(b.title || '').trim();
+    if (!title) fail('عنوان اتاق الزامی است.');
+    const room_type =
+      b.room_type === 'webinar' || b.room_type === 'video_conference' ? b.room_type : 'class';
+    const max_cameras = Math.max(1, Math.min(50, Number(b.max_cameras) || (room_type === 'video_conference' ? 20 : 4)));
+    const slug = makeSlug(String(b.slug || title), db.rooms);
+    const salt = randomId(12);
+    const relay_key = randomId(16);
+    const guestPass = String(b.password || '').trim();
+    const tUser = String(b.teacher_username || '').trim().toLowerCase();
+    const tPass = String(b.teacher_password || '');
+    const room: StoredRoom = {
+      id: ++db.nextId,
+      slug,
+      title,
+      description: String(b.description || ''),
+      room_type,
+      owner_id: authUser!.id,
+      owner_name: authUser!.name,
+      school_name: String(b.school_name || '').trim(),
+      teacher_name: String(b.teacher_name || '').trim(),
+      teacher_username: tUser,
+      teacher_pass_hash: tUser && tPass.length >= 4 ? hashPasswordSalted(salt, tPass) : '',
+      guest_pass_hash: guestPass ? hashPasswordSalted(salt, guestPass) : '',
+      salt,
+      relay_key,
+      allow_guest: b.allow_guest === false ? 0 : 1,
+      recording_enabled: b.recording_enabled === false ? 0 : 1,
+      chat_locked: 0,
+      max_cameras,
+      welcome_message: String(b.welcome_message || 'به کلاس آنلاین خوش آمدید!'),
+      status: 'active',
+      scheduled_at: String(b.scheduled_at || 'آماده برگزاری'),
+      created_at: nowIso(),
+    };
+    room.share_code = buildShareCodeForRoom(room);
+    db.rooms.unshift(room);
+    saveDB(db);
+    return { room: sanitizeRoom(room, true) } as T;
+  }
+
+  const roomMembersMatch = p.match(/^\/api\/rooms\/(\d+)\/members(?:\/(\d+))?$/);
+  if (roomMembersMatch) {
+    const rid = Number(roomMembersMatch[1]);
+    const mid = roomMembersMatch[2] ? Number(roomMembersMatch[2]) : null;
+    if (method === 'GET') {
+      return { members: db.members.filter((m) => m.room_id === rid) } as T;
+    }
+    if (method === 'POST') {
+      const b = parseJsonBody(options);
+      const email = String(b.email || '').trim().toLowerCase();
+      const m: StoredMember = {
+        id: ++db.nextId,
+        room_id: rid,
+        user_id: null,
+        email,
+        display_name: String(b.display_name || email.split('@')[0] || 'کاربر'),
+        room_role: String(b.room_role || 'participant'),
+      };
+      db.members.push(m);
+      saveDB(db);
+      return { member: m } as T;
+    }
+    if (method === 'DELETE' && mid) {
+      db.members = db.members.filter((m) => !(m.room_id === rid && m.id === mid));
+      saveDB(db);
+      return { ok: true } as T;
+    }
+  }
+
+  const roomAttMatch = p.match(/^\/api\/rooms\/(\d+)\/attendance$/);
+  if (roomAttMatch && method === 'GET') {
+    const rid = Number(roomAttMatch[1]);
+    return { attendance: db.attendance.filter((a) => a.room_id === rid) } as T;
+  }
+
+  const roomIdMatch = p.match(/^\/api\/rooms\/(\d+)$/);
+  if (roomIdMatch && (method === 'PUT' || method === 'DELETE')) {
+    if (!authUser) fail('دسترسی غیرمجاز.');
+    const rid = Number(roomIdMatch[1]);
+    const idx = db.rooms.findIndex((r) => r.id === rid);
+    if (idx < 0) fail('اتاق یافت نشد.');
+    if (method === 'DELETE') {
+      db.rooms.splice(idx, 1);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+    const r = db.rooms[idx];
+    const b = parseJsonBody(options);
+    if (b.title !== undefined) r.title = String(b.title).trim() || r.title;
+    if (b.description !== undefined) r.description = String(b.description);
+    if (b.room_type === 'class' || b.room_type === 'webinar' || b.room_type === 'video_conference') r.room_type = b.room_type;
+    if (b.max_cameras !== undefined) r.max_cameras = Math.max(1, Math.min(50, Number(b.max_cameras) || r.max_cameras));
+    if (b.allow_guest !== undefined) r.allow_guest = b.allow_guest ? 1 : 0;
+    if (b.recording_enabled !== undefined) r.recording_enabled = b.recording_enabled ? 1 : 0;
+    if (b.scheduled_at !== undefined) r.scheduled_at = String(b.scheduled_at);
+    if (b.welcome_message !== undefined) r.welcome_message = String(b.welcome_message);
+    if (b.school_name !== undefined) r.school_name = String(b.school_name).trim();
+    if (b.teacher_name !== undefined) r.teacher_name = String(b.teacher_name).trim();
+    if (b.teacher_username !== undefined) r.teacher_username = String(b.teacher_username).trim().toLowerCase();
+    if (typeof b.teacher_password === 'string' && b.teacher_password.length >= 4) {
+      r.teacher_pass_hash = hashPasswordSalted(r.salt, b.teacher_password);
+    }
+    if (b.password === '') {
+      r.guest_pass_hash = '';
+    } else if (typeof b.password === 'string' && b.password.length > 0) {
+      r.guest_pass_hash = hashPasswordSalted(r.salt, b.password);
+    }
+    r.share_code = buildShareCodeForRoom(r);
+    saveDB(db);
+    return { room: sanitizeRoom(r, true) } as T;
+  }
+
+  const roomSlugMatch = p.match(/^\/api\/rooms\/([^/]+)$/);
+  if (roomSlugMatch && method === 'GET') {
+    const slug = decodeURIComponent(roomSlugMatch[1]);
+    const fresh = loadDB();
+    const r = fresh.rooms.find((x) => x.slug === slug);
+    if (!r) fail('این کلاس پیدا نشد. مطمئن شوید لینک اختصاصی کامل مدرسه را باز کرده‌اید.');
+    const canPriv = Boolean(authUser && (authUser.role === 'admin' || authUser.id === r!.owner_id));
+    return { room: sanitizeRoom(r!, canPriv) } as T;
+  }
+
+  // ---- Files & Client-side Word (.docx) / Text Preview ----
+  if (p === '/api/files/preview' && method === 'GET') {
+    const fileUrl = parsed.searchParams.get('url') || '';
+    if (memoryPreviewCache.has(fileUrl)) {
+      return memoryPreviewCache.get(fileUrl) as T;
+    }
+    const entry = memoryFileBuffers.get(fileUrl);
+    if (!entry) {
+      return { error: 'فایل در این مرورگر یافت نشد. مدرس باید فایل را در همین جلسه بارگذاری کند.' } as T;
+    }
+    const lower = entry.name.toLowerCase();
+    if (lower.endsWith('.doc')) {
+      return {
+        type: 'unsupported_doc',
+        pages: [],
+        totalPages: 0,
+        message: 'فرمت قدیمی .doc پشتیبانی نمی‌شود؛ لطفاً فایل را با فرمت .docx ذخیره و آپلود کنید.',
+      } as T;
+    }
+    if (lower.endsWith('.docx')) {
+      const mammothMod = await import('mammoth/mammoth.browser.min.js');
+      const mammoth = mammothMod.default || mammothMod;
+      const result = await mammoth.convertToHtml({ arrayBuffer: entry.buffer.slice(0) });
+      const pages = paginateHtmlBlocks(result.value || '');
+      const out = { type: 'docx', pages, totalPages: pages.length };
+      memoryPreviewCache.set(fileUrl, out);
+      return out as T;
+    }
+    const text = new TextDecoder().decode(entry.buffer);
+    const lines = text.split(/\r?\n/);
+    const pages: string[] = [];
+    for (let i = 0; i < lines.length; i += 32) {
+      pages.push(`<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.8">${escapeHtml(lines.slice(i, i + 32).join('\n'))}</pre>`);
+    }
+    const out = { type: 'text', pages: pages.length ? pages : ['<p>فایل خالی است.</p>'], totalPages: Math.max(1, pages.length) };
+    memoryPreviewCache.set(fileUrl, out);
+    return out as T;
+  }
+
+  if (p === '/api/files' && method === 'GET') {
+    const ridParam = parsed.searchParams.get('room_id');
+    const list = ridParam
+      ? db.files.filter((f) => f.room_id === Number(ridParam) || f.room_id === null)
+      : db.files;
+    // Drop dead blob: URLs from previous reloads
+    const live = list.filter((f) => !f.url.startsWith('blob:') || memoryFileBuffers.has(f.url));
+    return { files: live } as T;
+  }
+
+  if (p === '/api/files/upload' && method === 'POST') {
+    const fd = options.body as FormData;
+    const file = fd?.get('file') as File | null;
+    if (!file) fail('فایلی انتخاب نشده است.');
+    const roomIdRaw = fd.get('room_id');
+    const room_id = roomIdRaw ? Number(roomIdRaw) || null : null;
+    const buf = await file!.arrayBuffer();
+    const cat = classifyFile(file!.name, file!.type || '');
+    // Use data URL for small images so they can be shared directly to remote classroom peers over WSS!
+    const url =
+      cat === 'image' && file!.size <= 420 * 1024
+        ? await readFileAsDataUrl(file!)
+        : URL.createObjectURL(file!);
+    memoryFileBuffers.set(url, { buffer: buf, mime: file!.type || 'application/octet-stream', name: file!.name });
+
+    const rec: UploadedFile = {
+      id: ++db.nextId,
+      uploader_id: authUser?.id ?? null,
+      uploader_name: authUser?.name || 'مدرس کلاس',
+      room_id,
+      original_name: file!.name,
+      stored_name: file!.name,
+      mime_type: file!.type || 'application/octet-stream',
+      size_bytes: file!.size,
+      category: cat,
+      url,
+      created_at: nowIso(),
+    };
+    db.files.unshift(rec);
+    // Avoid exceeding localStorage quota with large data URLs
+    const toPersist = { ...db, files: db.files.filter((f) => f.url.length < 180_000).slice(0, 40) };
+    saveDB(toPersist);
+    return { file: rec } as T;
+  }
+
+  const fileDel = p.match(/^\/api\/files\/(\d+)$/);
+  if (fileDel && method === 'DELETE') {
+    const id = Number(fileDel[1]);
+    db.files = db.files.filter((f) => f.id !== id);
+    saveDB(db);
+    return { ok: true } as T;
+  }
+
+  // ---- Recordings (Browser-saved session recordings w/ video + separate audio download!) ----
+  if (p === '/api/recordings' && method === 'GET') {
+    return { recordings: db.recordings } as T;
+  }
+
+  if (p === '/api/recordings/upload' && method === 'POST') {
+    const fd = options.body as FormData;
+    const roomId = Number(fd?.get('room_id') || 0);
+    const room = db.rooms.find((r) => r.id === roomId);
+    const roomTeacher = !authUser && room ? verifyLocalRoomTeacherToken(bearer, room.slug) : null;
+    if (!authUser && !roomTeacher) fail('فقط مدرس یا اپراتور مجاز به ذخیره ضبط است.');
+    const video = fd?.get('video') as Blob | null;
+    const audio = fd?.get('audio') as Blob | null;
+    const video_url = video ? URL.createObjectURL(video) : '';
+    const audio_url = audio ? URL.createObjectURL(audio) : '';
+    const dur = Number(fd?.get('duration_seconds') || 0);
+    const rec: Recording = {
+      id: ++db.nextId,
+      room_id: roomId || null,
+      room_title: room?.title || 'کلاس آنلاین',
+      title: String(fd?.get('title') || `ضبط ${room?.title || 'کلاس'}`),
+      recorded_by_name: authUser?.name || roomTeacher?.name || 'مدرس',
+      resolution: '1280x720',
+      duration_seconds: dur,
+      video_url,
+      video_size: video?.size || 0,
+      audio_url,
+      audio_size: audio?.size || 0,
+      share_token: randomId(12),
+      is_public: 1,
+      views: 0,
+      created_at: nowIso(),
+    };
+    db.recordings.unshift(rec);
+    db.org.recording_used_seconds += dur;
+    saveDB(db);
+    return { recording: rec } as T;
+  }
+
+  const recShare = p.match(/^\/api\/recordings\/share\/([^/]+)$/);
+  if (recShare && method === 'GET') {
+    const tok = recShare[1];
+    const rec = db.recordings.find((r) => r.share_token === tok && r.is_public);
+    if (!rec) fail('ویدیوی ضبط‌شده در این مرورگر در دسترس نیست.');
+    rec!.views += 1;
+    saveDB(db);
+    return { recording: rec } as T;
+  }
+
+  const recId = p.match(/^\/api\/recordings\/(\d+)$/);
+  if (recId) {
+    const id = Number(recId[1]);
+    const rec = db.recordings.find((r) => r.id === id);
+    if (!rec) fail('ضبط یافت نشد.');
+    if (method === 'DELETE') {
+      db.recordings = db.recordings.filter((r) => r.id !== id);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+    if (method === 'PATCH') {
+      const b = parseJsonBody(options);
+      if (b.title !== undefined) rec!.title = String(b.title);
+      if (b.is_public !== undefined) rec!.is_public = b.is_public ? 1 : 0;
+      saveDB(db);
+      return { recording: rec } as T;
+    }
+  }
+
+  // ---- Billing & Fanotech Plans ----
+  if (p === '/api/billing/plans' && method === 'GET') {
+    return { catalog: ALL_CATALOG, settings: db.org } as T;
+  }
+  if (p === '/api/billing/coupons' && method === 'GET') return { coupons: db.coupons } as T;
+  if (p === '/api/billing/coupons' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const c: StoredCoupon = {
+      id: ++db.nextId,
+      code: String(b.code || '').toUpperCase().trim(),
+      discount_type: b.discount_type === 'fixed' ? 'fixed' : 'percent',
+      discount_value: Number(b.discount_value) || 10,
+      applies_to: String(b.applies_to || 'all'),
+      usage_limit: Number(b.usage_limit) || 100,
+      used_count: 0,
+      active: 1,
+      expires_at: futureIso(90),
+    };
+    db.coupons.unshift(c);
+    saveDB(db);
+    return { coupon: c } as T;
+  }
+  const cDel = p.match(/^\/api\/billing\/coupons\/(\d+)$/);
+  if (cDel && method === 'DELETE') {
+    db.coupons = db.coupons.filter((c) => c.id !== Number(cDel[1]));
+    saveDB(db);
+    return { ok: true } as T;
+  }
+  if (p === '/api/billing/coupons/validate' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const code = String(b.code || '').toUpperCase().trim();
+    const amount = Number(b.amount || 0);
+    const c = db.coupons.find((x) => x.code.toUpperCase() === code && x.active);
+    if (!c) fail('کد تخفیف نامعتبر یا منقضی است.');
+    const discount =
+      c!.discount_type === 'percent' ? Math.round((amount * c!.discount_value) / 100) : Math.min(amount, c!.discount_value);
+    return { valid: true, coupon: c, discountAmount: discount, finalAmount: Math.max(0, amount - discount) } as T;
+  }
+  if (p === '/api/billing/invoices' && method === 'GET') return { invoices: db.invoices } as T;
+  if (p === '/api/billing/checkout' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const planId = String(b.planId || '');
+    const dur = Number(b.durationMonths || 1);
+    const found = findPlanForCheckout(planId, dur);
+    const subtotal = found ? found.unitPrice : Number(b.amount || 0);
+    const code = String(b.couponCode || '').toUpperCase().trim();
+    const c = code ? db.coupons.find((x) => x.code === code && x.active) : undefined;
+    const discount = c
+      ? c.discount_type === 'percent'
+        ? Math.round((subtotal * c.discount_value) / 100)
+        : Math.min(subtotal, c.discount_value)
+      : 0;
+    const after = Math.max(0, subtotal - discount);
+    const tax = Math.round(after * 0.1);
+    const inv: Invoice = {
+      id: ++db.nextId,
+      invoice_number: `NC-1405-${1000 + db.nextId}`,
+      buyer_name: String(b.buyerName || authUser?.name || 'کاربر نویدکلاس'),
+      buyer_email: String(b.buyerEmail || authUser?.email || 'user@navidclass.ir'),
+      buyer_org: String(b.buyerOrg || ''),
+      items: [{ title: found?.title || String(b.title || 'سرویس نویدکلاس'), qty: 1, price: subtotal }],
+      subtotal,
+      discount_amount: discount,
+      coupon_code: c?.code || '',
+      tax_amount: tax,
+      total_amount: after + tax,
+      payment_method: String(b.paymentMethod || 'درگاه شاپرک (شبیه‌سازی)'),
+      tracking_code: `TRK-${Math.floor(1000000 + Math.random() * 8999999)}`,
+      status: 'paid',
+      created_at: nowIso(),
+    };
+    db.invoices.unshift(inv);
+    if (found && found.users > 0) {
+      db.org.plan_id = found.id;
+      db.org.plan_name = found.title;
+      db.org.max_concurrent_users = found.users;
+      db.org.plan_expires_at = futureIso(found.durationDays || 30);
+    }
+    if (found?.quotaHours) db.org.recording_quota_hours += found.quotaHours;
+    if (c) c.used_count += 1;
+    saveDB(db);
+    return { invoice: inv, settings: db.org } as T;
+  }
+
+  // ---- Exams ----
+  if (p === '/api/exams' && method === 'GET') return { exams: db.exams } as T;
+  if (p === '/api/exams' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const ex = { id: ++db.nextId, ...b, status: 'published', attempts_count: 0, created_at: nowIso() };
+    db.exams.unshift(ex);
+    saveDB(db);
+    return { exam: ex } as T;
+  }
+  const exSub = p.match(/^\/api\/exams\/(\d+)\/submit$/);
+  if (exSub && method === 'POST') {
+    const eid = Number(exSub[1]);
+    const ex = db.exams.find((x) => x.id === eid) as { questions?: Array<{ id: string; type: string; correctIndex?: number; points: number }>; attempts_count?: number } | undefined;
+    if (!ex) fail('آزمون یافت نشد.');
+    const b = parseJsonBody(options);
+    const answers = (b.answers || {}) as Record<string, unknown>;
+    let autoScore = 0;
+    let totalPoints = 0;
+    for (const q of ex!.questions || []) {
+      totalPoints += Number(q.points || 0);
+      if (q.type === 'mcq' && Number(answers[q.id]) === q.correctIndex) autoScore += Number(q.points || 0);
+    }
+    const attempt = {
+      id: ++db.nextId,
+      exam_id: eid,
+      student_name: authUser?.name || String(b.student_name || 'شرکت‌کننده'),
+      answers,
+      score: autoScore,
+      total_points: totalPoints || 100,
+      status: (ex!.questions || []).some((q) => q.type === 'essay') ? 'pending_review' : 'graded',
+      submitted_at: nowIso(),
+    };
+    db.examAttempts.unshift(attempt);
+    ex!.attempts_count = Number(ex!.attempts_count || 0) + 1;
+    saveDB(db);
+    return { attempt } as T;
+  }
+  const exGrade = p.match(/^\/api\/exams\/attempts\/(\d+)\/grade$/);
+  if (exGrade && method === 'POST') {
+    const aid = Number(exGrade[1]);
+    const att = db.examAttempts.find((a) => a.id === aid);
+    if (att) {
+      const b = parseJsonBody(options);
+      att.score = Number(b.score ?? att.score);
+      att.status = 'graded';
+      saveDB(db);
+    }
+    return { attempt: att } as T;
+  }
+  const exOne = p.match(/^\/api\/exams\/(\d+)$/);
+  if (exOne) {
+    const eid = Number(exOne[1]);
+    if (method === 'GET') {
+      const exam = db.exams.find((x) => x.id === eid);
+      return { exam, attempts: db.examAttempts.filter((a) => a.exam_id === eid) } as T;
+    }
+    if (method === 'DELETE') {
+      db.exams = db.exams.filter((x) => x.id !== eid);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+  }
+
+  // ---- Courses ----
+  if (p === '/api/courses' && method === 'GET') return { courses: db.courses } as T;
+  if (p === '/api/courses' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const c = { id: ++db.nextId, ...b, instructor_name: authUser?.name || 'مدرس', enrolled_count: 0, lessons_count: 0, status: 'published', created_at: nowIso() };
+    db.courses.unshift(c);
+    saveDB(db);
+    return { course: c } as T;
+  }
+  const cLesson = p.match(/^\/api\/courses\/(\d+)\/lessons$/);
+  if (cLesson && method === 'POST') {
+    const cid = Number(cLesson[1]);
+    const b = parseJsonBody(options);
+    const l = { id: ++db.nextId, course_id: cid, ...b, sort_order: db.lessons.length + 1 };
+    db.lessons.push(l);
+    const course = db.courses.find((c) => c.id === cid);
+    if (course) course.lessons_count = Number(course.lessons_count || 0) + 1;
+    saveDB(db);
+    return { lesson: l } as T;
+  }
+  const cEnroll = p.match(/^\/api\/courses\/(\d+)\/enroll$/);
+  if (cEnroll && method === 'POST') {
+    const cid = Number(cEnroll[1]);
+    db.enrollments.push({ id: ++db.nextId, course_id: cid, user_id: authUser?.id || 1, enrolled_at: nowIso() });
+    const course = db.courses.find((c) => c.id === cid);
+    if (course) course.enrolled_count = Number(course.enrolled_count || 0) + 1;
+    saveDB(db);
+    return { ok: true } as T;
+  }
+  const cSub = p.match(/^\/api\/courses\/(\d+)\/lessons\/(\d+)\/submit$/);
+  if (cSub && method === 'POST') {
+    const fd = options.body as FormData;
+    const sub = {
+      id: ++db.nextId,
+      course_id: Number(cSub[1]),
+      lesson_id: Number(cSub[2]),
+      student_name: authUser?.name || 'دانشجو',
+      note: String(fd?.get?.('note') || ''),
+      status: 'submitted',
+      feedback: '',
+      score: null,
+      created_at: nowIso(),
+    };
+    db.submissions.unshift(sub);
+    saveDB(db);
+    return { submission: sub } as T;
+  }
+  const cRev = p.match(/^\/api\/courses\/submissions\/(\d+)\/review$/);
+  if (cRev && method === 'POST') {
+    const sub = db.submissions.find((s) => s.id === Number(cRev[1]));
+    if (sub) {
+      const fd = options.body as FormData;
+      sub.feedback = String(fd?.get?.('feedback') || '');
+      sub.score = Number(fd?.get?.('score') || 100);
+      sub.status = 'reviewed';
+      saveDB(db);
+    }
+    return { submission: sub } as T;
+  }
+  const cOne = p.match(/^\/api\/courses\/(\d+)$/);
+  if (cOne && method === 'GET') {
+    const cid = Number(cOne[1]);
+    const course = db.courses.find((c) => c.id === cid);
+    return {
+      course,
+      lessons: db.lessons.filter((l) => l.course_id === cid),
+      enrolled: db.enrollments.some((e) => e.course_id === cid && e.user_id === (authUser?.id || 1)),
+      submissions: db.submissions.filter((s) => s.course_id === cid),
+    } as T;
+  }
+
+  // ---- Community ----
+  if (p === '/api/community/groups' && method === 'GET') return { groups: db.groups } as T;
+  if (p === '/api/community/groups' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const g = { id: ++db.nextId, name: String(b.name || 'گروه جدید'), description: String(b.description || ''), members_count: 1, posts_count: 0 };
+    db.groups.push(g);
+    saveDB(db);
+    return { group: g } as T;
+  }
+  const gPosts = p.match(/^\/api\/community\/groups\/(\d+)\/posts$/);
+  if (gPosts) {
+    const gid = Number(gPosts[1]);
+    if (method === 'GET') {
+      const posts = db.posts
+        .filter((x) => x.group_id === gid)
+        .map((x) => ({ ...x, comments: db.comments.filter((c) => c.post_id === x.id) }));
+      return { posts } as T;
+    }
+    if (method === 'POST') {
+      const b = parseJsonBody(options);
+      const post = {
+        id: ++db.nextId,
+        group_id: gid,
+        author_id: authUser?.id || 1,
+        author_name: authUser?.name || 'کاربر',
+        author_role: authUser?.role || 'operator',
+        author_color: authUser?.avatar_color || '#06b6d4',
+        content: String(b.content || ''),
+        likes: 0,
+        pinned: 0,
+        comments: [],
+        created_at: nowIso(),
+      };
+      db.posts.unshift(post);
+      saveDB(db);
+      return { post } as T;
+    }
+  }
+  const pAction = p.match(/^\/api\/community\/posts\/(\d+)(?:\/(like|pin|comments))?$/);
+  if (pAction) {
+    const pid = Number(pAction[1]);
+    const act = pAction[2];
+    const post = db.posts.find((x) => x.id === pid);
+    if (method === 'DELETE') {
+      db.posts = db.posts.filter((x) => x.id !== pid);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+    if (post && act === 'like') {
+      post.likes = Number(post.likes || 0) + 1;
+      saveDB(db);
+      return { post } as T;
+    }
+    if (post && act === 'pin') {
+      post.pinned = post.pinned ? 0 : 1;
+      saveDB(db);
+      return { post } as T;
+    }
+    if (post && act === 'comments' && method === 'POST') {
+      const b = parseJsonBody(options);
+      const cm = { id: ++db.nextId, post_id: pid, author_name: authUser?.name || 'کاربر', content: String(b.content || ''), created_at: nowIso() };
+      db.comments.push(cm);
+      saveDB(db);
+      return { comment: cm } as T;
+    }
+  }
+
+  // ---- Tasks ----
+  if (p === '/api/tasks' && method === 'GET') return { tasks: db.tasks } as T;
+  if (p === '/api/tasks' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const t = { id: ++db.nextId, ...b, status: b.status || 'todo', priority: b.priority || 'medium', created_at: nowIso() };
+    db.tasks.unshift(t);
+    saveDB(db);
+    return { task: t } as T;
+  }
+  const tOne = p.match(/^\/api\/tasks\/(\d+)$/);
+  if (tOne) {
+    const tid = Number(tOne[1]);
+    if (method === 'DELETE') {
+      db.tasks = db.tasks.filter((t) => t.id !== tid);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const t = db.tasks.find((x) => x.id === tid);
+      if (t) Object.assign(t, parseJsonBody(options));
+      saveDB(db);
+      return { task: t } as T;
+    }
+  }
+
+  // ---- Enterprise / White-Label ----
+  if (p === '/api/enterprise/branding') {
+    if (method === 'GET') return { settings: db.org } as T;
+    if (method === 'PUT') {
+      Object.assign(db.org, parseJsonBody(options));
+      saveDB(db);
+      return { settings: db.org } as T;
+    }
+  }
+  if (p === '/api/enterprise/branding/logo' && method === 'POST') {
+    const fd = options.body as FormData;
+    const f = fd?.get('logo') as File | null;
+    if (f) {
+      db.org.logo_url = await readFileAsDataUrl(f);
+      saveDB(db);
+    }
+    return { logo_url: db.org.logo_url, settings: db.org } as T;
+  }
+  if (p === '/api/enterprise/domains' && method === 'GET') return { domains: db.domains } as T;
+  if (p === '/api/enterprise/domains' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const d = { id: ++db.nextId, domain: String(b.domain || ''), cname_target: 'edge.navidclass.ir', dns_verified: 0, ssl_status: 'pending', created_at: nowIso() };
+    db.domains.unshift(d);
+    saveDB(db);
+    return { domain: d } as T;
+  }
+  const dMatch = p.match(/^\/api\/enterprise\/domains\/(\d+)(?:\/(verify))?$/);
+  if (dMatch) {
+    const did = Number(dMatch[1]);
+    if (dMatch[2] === 'verify') {
+      const d = db.domains.find((x) => x.id === did);
+      if (d) {
+        d.dns_verified = 1;
+        d.ssl_status = 'active';
+        saveDB(db);
+      }
+      return { domain: d } as T;
+    }
+    if (method === 'DELETE') {
+      db.domains = db.domains.filter((x) => x.id !== did);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+  }
+  if (p === '/api/enterprise/api-keys' && method === 'GET') return { keys: db.apiKeys } as T;
+  if (p === '/api/enterprise/api-keys' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const val = `nc_live_${randomId(20)}`;
+    const k = { id: ++db.nextId, name: String(b.name || 'کلید API'), key_prefix: val.slice(0, 12), key_value: val, permissions: String(b.permissions || 'rooms:read,rooms:write'), active: 1, created_at: nowIso() };
+    db.apiKeys.unshift(k);
+    saveDB(db);
+    return { key: k } as T;
+  }
+  const kDel = p.match(/^\/api\/enterprise\/api-keys\/(\d+)$/);
+  if (kDel && method === 'DELETE') {
+    db.apiKeys = db.apiKeys.filter((k) => k.id !== Number(kDel[1]));
+    saveDB(db);
+    return { ok: true } as T;
+  }
+  if (p === '/api/enterprise/ip-requests' && method === 'GET') return { requests: db.ipRequests } as T;
+  if (p === '/api/enterprise/ip-requests' && method === 'POST') {
+    const fd = options.body as FormData;
+    const req = { id: ++db.nextId, org_name: String(fd?.get?.('org_name') || db.org.company_name), ip_range: String(fd?.get?.('ip_range') || ''), status: 'pending', created_at: nowIso() };
+    db.ipRequests.unshift(req);
+    saveDB(db);
+    return { request: req } as T;
+  }
+  const ipApp = p.match(/^\/api\/enterprise\/ip-requests\/(\d+)\/approve$/);
+  if (ipApp && method === 'POST') {
+    const r = db.ipRequests.find((x) => x.id === Number(ipApp[1]));
+    if (r) {
+      r.status = 'approved';
+      saveDB(db);
+    }
+    return { request: r } as T;
+  }
+  if (p === '/api/v1/status') {
+    const key = new Headers(options.headers || {}).get('x-api-key') || '';
+    if (!db.apiKeys.some((k) => k.key_value === key)) fail('کلید API نامعتبر است.');
+    return { ok: true, mode: 'static-pages', roomsCount: db.rooms.length, plan: db.org.plan_name } as T;
+  }
+
+  // ---- Support ----
+  if (p === '/api/support/contact' && method === 'POST') {
+    return { ok: true, message: 'پیام شما با موفقیت ثبت شد.' } as T;
+  }
+  if (p === '/api/support/tickets' && method === 'GET') return { tickets: db.tickets } as T;
+  if (p === '/api/support/tickets' && method === 'POST') {
+    const b = parseJsonBody(options);
+    const t = {
+      id: ++db.nextId,
+      subject: String(b.subject || 'تیکت جدید'),
+      department: String(b.department || 'پشتیبانی فنی'),
+      priority: String(b.priority || 'normal'),
+      status: 'open',
+      user_name: authUser?.name || 'کاربر',
+      created_at: nowIso(),
+      messages: [{ sender: authUser?.name || 'کاربر', role: 'user', text: String(b.message || ''), at: nowIso() }],
+    };
+    db.tickets.unshift(t);
+    saveDB(db);
+    return { ticket: t } as T;
+  }
+  const tkAct = p.match(/^\/api\/support\/tickets\/(\d+)\/(reply|status)$/);
+  if (tkAct && method === 'POST') {
+    const t = db.tickets.find((x) => x.id === Number(tkAct[1])) as { messages?: unknown[]; status?: string } | undefined;
+    if (t) {
+      const b = parseJsonBody(options);
+      if (tkAct[2] === 'reply') {
+        (t.messages = t.messages || []).push({ sender: authUser?.name || 'کاربر', role: 'user', text: String(b.message || ''), at: nowIso() });
+      } else {
+        t.status = String(b.status || 'closed');
+      }
+      saveDB(db);
+    }
+    return { ticket: t } as T;
+  }
+
+  return { ok: true } as T;
+}

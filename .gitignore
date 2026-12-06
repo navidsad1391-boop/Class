@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.pages-tmp/
+data/
+uploads/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+.env
+.DS_Store
+*.log
