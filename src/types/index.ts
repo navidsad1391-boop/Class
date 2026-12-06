@@ -131,6 +131,17 @@ export interface CheckoutSelection {
   isMainPlan?: boolean;
 }
 
+export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen';
+
+export interface PermissionRequestItem {
+  id: string;
+  socketId: string;
+  userName: string;
+  avatarColor?: string;
+  kind: PermissionKind;
+  createdAt: number;
+}
+
 export interface LiveParticipant {
   socketId: string;
   userId: number | null;

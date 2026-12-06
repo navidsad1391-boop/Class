@@ -39,20 +39,33 @@ import {
   Download,
   Loader2,
   FolderOpen,
+  Check,
+  Volume2,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { useToast } from '../context/ToastContext';
 import { apiFetch, buildRoomShareUrl, IS_STATIC_MODE, setStoredToken } from '../utils/api';
 import { formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../utils/format';
+import {
+  buildIceConfiguration,
+  captureVideoElementFrame,
+  DEFAULT_ICE_CONFIG,
+  MulawAudioJitterPlayer,
+  playGentleNotificationChime,
+  startMulawVoiceCapture,
+} from '../utils/mediaRelay';
 import { Logo } from '../components/Logo';
 import { Whiteboard } from '../components/classroom/Whiteboard';
 import { SlideViewer, BUILTIN_SLIDES } from '../components/classroom/SlideViewer';
 import { ChatPanel } from '../components/classroom/ChatPanel';
-import { ParticipantsPanel } from '../components/classroom/ParticipantsPanel';
+import { ParticipantsPanel, permKindLabel } from '../components/classroom/ParticipantsPanel';
 import type {
   ChatMessage,
   LiveParticipant,
+  PermissionKind,
+  PermissionRequestItem,
   PollItem,
   QAItem,
   Room,
@@ -62,34 +75,41 @@ import type {
   WhiteboardStroke,
 } from '../types';
 
-const ICE_SERVERS: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    { urls: 'stun:stun.relay.metered.ca:80' },
-  ],
-  iceCandidatePoolSize: 4,
-};
-
 const REACTIONS = ['👍', '👏', '❤️', '🎉', '🤔', '🔥', '✅'];
 
-// Hidden audio element for remote participants who have mic on without visible camera tile
-function RemoteAudioPlayer({ stream }: { stream: MediaStream }) {
+// Hidden audio element for remote participants (tracks autoplay blocks on iOS Safari / Android Chrome!)
+function RemoteAudioPlayer({
+  stream,
+  unlockTick,
+  onBlocked,
+  onPlaying,
+}: {
+  stream: MediaStream;
+  unlockTick: number;
+  onBlocked: () => void;
+  onPlaying: () => void;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream;
-      ref.current.play().catch(() => {});
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    el.muted = false;
+    el.volume = 1;
+    const hasAudio = stream.getAudioTracks().some((t) => t.readyState === 'live');
+    if (!hasAudio) return;
+    const p = el.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => onPlaying()).catch(() => onBlocked());
     }
-  }, [stream]);
-  return <audio ref={ref} autoPlay playsInline className="hidden" />;
+  }, [stream, unlockTick, onBlocked, onPlaying]);
+  return <audio ref={ref} autoPlay playsInline data-nc-remote-audio="1" className="sr-only" />;
 }
 
 function VideoStreamTile({
   stream,
+  fallbackFrame,
+  expectingVideo,
   muted,
   name,
   role,
@@ -99,8 +119,11 @@ function VideoStreamTile({
   accentColor,
   large,
   compact,
+  onReconnect,
 }: {
   stream: MediaStream | null;
+  fallbackFrame?: string | null;
+  expectingVideo?: boolean;
   muted?: boolean;
   name: string;
   role: string;
@@ -110,16 +133,53 @@ function VideoStreamTile({
   accentColor?: string;
   large?: boolean;
   compact?: boolean;
+  onReconnect?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  const [trackRev, setTrackRev] = useState(0);
+
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream;
-      if (stream) ref.current.play().catch(() => {});
-    }
+    if (!stream) return;
+    const bump = () => setTrackRev((n) => n + 1);
+    stream.addEventListener('addtrack', bump);
+    stream.addEventListener('removetrack', bump);
+    const tracks = stream.getVideoTracks();
+    tracks.forEach((t) => {
+      t.addEventListener('unmute', bump);
+      t.addEventListener('ended', bump);
+    });
+    return () => {
+      stream.removeEventListener('addtrack', bump);
+      stream.removeEventListener('removetrack', bump);
+      tracks.forEach((t) => {
+        t.removeEventListener('unmute', bump);
+        t.removeEventListener('ended', bump);
+      });
+    };
   }, [stream]);
 
-  const hasLiveVideo = Boolean(stream && stream.getVideoTracks().some((t) => t.readyState === 'live'));
+  const hasLiveVideo = Boolean(
+    stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)
+  );
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (stream && hasLiveVideo) {
+      if (el.srcObject !== stream) el.srcObject = stream;
+      el.play().catch(() => {
+        // On strict mobile autoplay, fall back to muted playback so video displays immediately
+        if (!el.muted) {
+          el.muted = true;
+          el.play().catch(() => {});
+        }
+      });
+    } else {
+      el.srcObject = null;
+    }
+  }, [stream, hasLiveVideo, trackRev]);
+
+  const showingFallback = !hasLiveVideo && Boolean(fallbackFrame);
 
   return (
     <div
@@ -135,14 +195,46 @@ function VideoStreamTile({
           muted={muted}
           className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
         />
+      ) : showingFallback ? (
+        <img
+          src={fallbackFrame!}
+          alt={name}
+          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
+        />
       ) : (
-        <div
-          className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white`}
-          style={{ backgroundColor: accentColor || '#06b6d4' }}
-        >
-          {name.slice(0, 1)}
+        <div className="flex flex-col items-center gap-1.5 px-2 text-center">
+          <div
+            className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white`}
+            style={{ backgroundColor: accentColor || '#06b6d4' }}
+          >
+            {name.slice(0, 1)}
+          </div>
+          {!isLocal && expectingVideo && (
+            <div className="flex items-center gap-1 text-[9px] text-cyan-300">
+              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              <span>در حال اتصال تصویر...</span>
+            </div>
+          )}
         </div>
       )}
+
+      {showingFallback && (
+        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/85 text-slate-950 font-black text-[9px] pointer-events-none">
+          حالت پایدار
+        </span>
+      )}
+
+      {!isLocal && expectingVideo && !hasLiveVideo && onReconnect && (
+        <button
+          type="button"
+          onClick={onReconnect}
+          title="تلاش مجدد اتصال تصویر و صدا"
+          className="absolute top-1.5 left-1.5 p-1 rounded-md bg-black/60 hover:bg-cyan-600 text-cyan-200 hover:text-white cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+        </button>
+      )}
+
       <div className="absolute bottom-1.5 right-1.5 left-1.5 flex items-center justify-between gap-1 text-[10px] pointer-events-none">
         <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-white font-semibold truncate flex items-center gap-1">
           {!isScreen && micOn !== undefined && (
@@ -244,14 +336,38 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [remoteScreens, setRemoteScreens] = useState<Record<string, MediaStream>>({});
+  // Strict-NAT / double-CGNAT port-443 fallback frames + audio unlock state
+  const [fallbackCamFrames, setFallbackCamFrames] = useState<Record<string, string>>({});
+  const [fallbackScreenFrames, setFallbackScreenFrames] = useState<Record<string, string>>({});
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [audioUnlockTick, setAudioUnlockTick] = useState(0);
+  // Student permission requests (teacher approval workflow)
+  const [permRequests, setPermRequests] = useState<PermissionRequestItem[]>([]);
+  const [approvedBanner, setApprovedBanner] = useState<{ kind: PermissionKind; by: string } | null>(null);
   const [isDemoCam, setIsDemoCam] = useState(false);
   const localCamRef = useRef<MediaStream | null>(null);
   const localScreenRef = useRef<MediaStream | null>(null);
+  const participantsRef = useRef<LiveParticipant[]>([]);
+  const selfRef = useRef<LiveParticipant | null>(null);
+  const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
+  const remoteScreensRef = useRef<Record<string, MediaStream>>({});
+  const iceConfigRef = useRef<RTCConfiguration>(DEFAULT_ICE_CONFIG);
   const demoAnimRef = useRef<number | null>(null);
   const demoAudioCtxRef = useRef<AudioContext | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceRestartedRef = useRef<Set<string>>(new Set());
+  // Tracks when we first expected media from a peer + who subscribed to our fallback stream
+  const missingMediaSinceRef = useRef<Map<string, number>>(new Map());
+  const lastMediaReqAtRef = useRef<Map<string, number>>(new Map());
+  const subscribedFallbackOutRef = useRef<Set<string>>(new Set());
+  const fallbackCamSubsRef = useRef<Set<string>>(new Set());
+  const fallbackScreenSubsRef = useRef<Set<string>>(new Set());
+  const fallbackFrameTimerRef = useRef<number | null>(null);
+  const stopVoiceCaptureRef = useRef<(() => void) | null>(null);
+  const mulawPlayerRef = useRef<MulawAudioJitterPlayer | null>(null);
+  const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const localScreenCaptureVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Recording state (Cloud 720p + Separate Audio Track + Client Local)
   const [isRecording, setIsRecording] = useState(false);
@@ -338,6 +454,99 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     void fetchRoomMeta();
   }, [fetchRoomMeta]);
 
+  // Pre-warm dynamic STUN + time-limited HMAC TURN ICE servers before joining
+  useEffect(() => {
+    buildIceConfiguration()
+      .then((cfg) => {
+        iceConfigRef.current = cfg;
+      })
+      .catch(() => {});
+  }, []);
+
+  // Keep live refs synced to eliminate stale React closures inside async getUserMedia/WebRTC callbacks!
+  useEffect(() => {
+    participantsRef.current = participants;
+  }, [participants]);
+  useEffect(() => {
+    selfRef.current = self;
+  }, [self]);
+  useEffect(() => {
+    remoteStreamsRef.current = remoteStreams;
+  }, [remoteStreams]);
+  useEffect(() => {
+    remoteScreensRef.current = remoteScreens;
+  }, [remoteScreens]);
+
+  // Global mobile audio unlock (called on join click or pulsing speaker banner tap)
+  const unlockRemoteAudio = useCallback(() => {
+    setAudioBlocked(false);
+    setAudioUnlockTick((n) => n + 1);
+    mulawPlayerRef.current?.unlock();
+    try {
+      document.querySelectorAll<HTMLAudioElement>('audio[data-nc-remote-audio="1"]').forEach((el) => {
+        el.muted = false;
+        el.volume = 1;
+        el.play().catch(() => {});
+      });
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleAudioBlocked = useCallback(() => setAudioBlocked(true), []);
+  const handleAudioPlaying = useCallback(() => setAudioBlocked(false), []);
+
+  // Refresh the port-443 relay-media fallback publisher (ONLY runs when >=1 remote phone genuinely failed WebRTC!)
+  const syncFallbackPublisher = useCallback(() => {
+    const socket = socketRef.current;
+    const me = selfRef.current;
+    const needCamSubs = fallbackCamSubsRef.current.size > 0;
+    const needScreenSubs = fallbackScreenSubsRef.current.size > 0;
+    const shouldSendCamVideo = Boolean(socket && me?.camOn && needCamSubs && localCamRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+    const shouldSendScreenVideo = Boolean(socket && me?.screenOn && needScreenSubs && localScreenRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+    const shouldSendAudio = Boolean(socket && me?.micOn && needCamSubs && localCamRef.current?.getAudioTracks().some((t) => t.readyState === 'live'));
+
+    // Video frame relay loop (~1.6 fps small JPEG <= 22KB, zero bandwidth when WebRTC works!)
+    if (shouldSendCamVideo || shouldSendScreenVideo) {
+      if (!fallbackFrameTimerRef.current) {
+        if (!fallbackCanvasRef.current) fallbackCanvasRef.current = document.createElement('canvas');
+        fallbackFrameTimerRef.current = window.setInterval(() => {
+          const s = socketRef.current;
+          const cur = selfRef.current;
+          const canvas = fallbackCanvasRef.current;
+          if (!s || !cur || !canvas) return;
+
+          if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
+            const data = captureVideoElementFrame(hiddenLocalVideoRef.current, canvas, 320, 0.44);
+            if (data) s.emit('media:frame', { streamType: 'cam', data });
+          }
+          if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
+            const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 640, 0.50);
+            if (data) s.emit('media:frame', { streamType: 'screen', data });
+          }
+        }, 620);
+      }
+    } else if (fallbackFrameTimerRef.current) {
+      clearInterval(fallbackFrameTimerRef.current);
+      fallbackFrameTimerRef.current = null;
+    }
+
+    // VAD-gated 8 kHz G.711 mu-law voice relay (silent frames send 0 bytes!)
+    if (shouldSendAudio && localCamRef.current) {
+      if (!stopVoiceCaptureRef.current) {
+        stopVoiceCaptureRef.current = startMulawVoiceCapture(localCamRef.current, (chunk) => {
+          const s = socketRef.current;
+          const cur = selfRef.current;
+          if (!s || !cur?.micOn || fallbackCamSubsRef.current.size === 0) return;
+          s.emit('media:audio-chunk', chunk);
+        });
+      }
+    } else if (stopVoiceCaptureRef.current) {
+      stopVoiceCaptureRef.current();
+      stopVoiceCaptureRef.current = null;
+    }
+  }, []);
+
   const loadFiles = useCallback(async (rid?: number) => {
     try {
       const q = rid ? `?room_id=${rid}` : '';
@@ -357,7 +566,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     }
   }, []);
 
-  // Cross-device hardened WebRTC helper (ICE queue, empty-streams track accumulation, single ICE restart)
+  // Cross-device hardened WebRTC helper (STUN+TURN, ICE queue, fresh MediaStream snapshots, unmute hook, single ICE restart, fallback handoff)
   const createPeer = useCallback((remoteSocketId: string, streamType: 'cam' | 'screen', initiator: boolean) => {
     const key = `${remoteSocketId}:${streamType}`;
     const existing = peersRef.current.get(key);
@@ -365,12 +574,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     pendingIceRef.current.delete(key);
     iceRestartedRef.current.delete(key);
 
-    const pc = new RTCPeerConnection(ICE_SERVERS);
+    const pc = new RTCPeerConnection(iceConfigRef.current);
     peersRef.current.set(key, pc);
 
     const localStream = streamType === 'screen' ? localScreenRef.current : localCamRef.current;
     if (localStream) {
-      localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+      const liveTracks = localStream.getTracks().filter((t) => t.readyState === 'live');
+      liveTracks.forEach((t) => pc.addTrack(t, localStream));
     }
 
     pc.onicecandidate = (e) => {
@@ -379,44 +589,80 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       }
     };
 
-    const accumulatedStream = new MediaStream();
-    pc.ontrack = (e) => {
-      let stream: MediaStream;
-      if (e.streams && e.streams[0]) {
-        stream = e.streams[0];
-      } else {
-        if (!accumulatedStream.getTracks().some((t) => t.id === e.track.id)) {
-          accumulatedStream.addTrack(e.track);
-        }
-        stream = new MediaStream(accumulatedStream.getTracks());
-      }
+    const collectedTracks = new Map<string, MediaStreamTrack>();
+    const publishRemoteSnapshot = () => {
+      const live = [...collectedTracks.values()].filter((t) => t.readyState === 'live');
+      if (!live.length) return;
+      // ALWAYS allocate a brand-new MediaStream so React detects audio->audio+video upgrades immediately!
+      const fresh = new MediaStream(live);
       if (streamType === 'screen') {
-        setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: stream }));
+        setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: fresh }));
         setHideSharedScreen(false);
+        if (fresh.getVideoTracks().length > 0) {
+          setFallbackScreenFrames((prev) => {
+            if (!prev[remoteSocketId]) return prev;
+            const n = { ...prev };
+            delete n[remoteSocketId];
+            return n;
+          });
+        }
       } else {
-        setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: stream }));
+        setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: fresh }));
+        if (fresh.getVideoTracks().length > 0) {
+          setFallbackCamFrames((prev) => {
+            if (!prev[remoteSocketId]) return prev;
+            const n = { ...prev };
+            delete n[remoteSocketId];
+            return n;
+          });
+        }
       }
     };
 
+    pc.ontrack = (e) => {
+      const addTrack = (tr: MediaStreamTrack) => {
+        collectedTracks.set(tr.id, tr);
+        tr.onunmute = () => publishRemoteSnapshot();
+        tr.onended = () => {
+          collectedTracks.delete(tr.id);
+          publishRemoteSnapshot();
+        };
+      };
+      if (e.streams && e.streams[0]) {
+        e.streams[0].getTracks().forEach(addTrack);
+      }
+      addTrack(e.track);
+      publishRemoteSnapshot();
+    };
+
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      const st = pc.iceConnectionState;
+      if (st === 'connected' || st === 'completed') {
         iceRestartedRef.current.delete(key);
-      } else if (
-        pc.iceConnectionState === 'failed' &&
-        !iceRestartedRef.current.has(key) &&
-        peersRef.current.get(key) === pc
-      ) {
-        // Attempt one automatic ICE restart across mobile/NAT hiccups
-        const myId = socketRef.current?.id || '';
-        const shouldInitiateRestart = initiator || myId < remoteSocketId;
-        if (shouldInitiateRestart) {
-          iceRestartedRef.current.add(key);
-          pc.createOffer({ iceRestart: true })
-            .then((offer) => pc.setLocalDescription(offer))
-            .then(() => {
-              socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
-            })
-            .catch(() => {});
+        missingMediaSinceRef.current.delete(key);
+        // Native WebRTC succeeded -> turn off port-443 relay fallback cleanly!
+        if (subscribedFallbackOutRef.current.has(key)) {
+          subscribedFallbackOutRef.current.delete(key);
+          socketRef.current?.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: false });
+        }
+      } else if (st === 'failed' && peersRef.current.get(key) === pc) {
+        if (!iceRestartedRef.current.has(key)) {
+          // Attempt one automatic ICE restart across mobile/NAT hiccups
+          const myId = socketRef.current?.id || '';
+          const shouldInitiateRestart = initiator || myId < remoteSocketId;
+          if (shouldInitiateRestart) {
+            iceRestartedRef.current.add(key);
+            pc.createOffer({ iceRestart: true })
+              .then((offer) => pc.setLocalDescription(offer))
+              .then(() => {
+                socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
+              })
+              .catch(() => {});
+          }
+        } else if (!subscribedFallbackOutRef.current.has(key)) {
+          // Double Symmetric NAT blocked even after ICE restart -> switch seamlessly to port-443 relay fallback!
+          subscribedFallbackOutRef.current.add(key);
+          socketRef.current?.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: true });
         }
       }
     };
@@ -434,18 +680,55 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
   const broadcastStreamToPeers = useCallback(
     (streamType: 'cam' | 'screen', list: LiveParticipant[], myId: string) => {
-      list.forEach((p) => {
-        if (p.socketId !== myId) {
+      // Prefer participantsRef.current to avoid stale closures after OS camera/mic permission dialog!
+      const activeList = participantsRef.current.length > 0 ? participantsRef.current : list;
+      const effectiveMyId = socketRef.current?.id || myId;
+      activeList.forEach((p) => {
+        if (p.socketId !== effectiveMyId) {
           createPeer(p.socketId, streamType, true);
         }
       });
+      syncFallbackPublisher();
     },
-    [createPeer]
+    [createPeer, syncFallbackPublisher]
   );
+
+  // Pull-request media from a single remote peer (or force all remote active cams/mics/screens)
+  const requestRemotePeerMedia = useCallback((remoteSocketId: string, streamType: 'cam' | 'screen', withFallback = false) => {
+    const s = socketRef.current;
+    if (!s) return;
+    lastMediaReqAtRef.current.set(`${remoteSocketId}:${streamType}`, Date.now());
+    s.emit('webrtc:request-media', { to: remoteSocketId, streamType });
+    if (withFallback) {
+      subscribedFallbackOutRef.current.add(`${remoteSocketId}:${streamType}`);
+      s.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: true });
+    }
+  }, []);
+
+  const reconnectAllRemoteMedia = useCallback(() => {
+    unlockRemoteAudio();
+    const myId = socketRef.current?.id || selfRef.current?.socketId;
+    let nudged = 0;
+    for (const p of participantsRef.current) {
+      if (p.socketId === myId) continue;
+      if (p.camOn || p.micOn) {
+        requestRemotePeerMedia(p.socketId, 'cam', true);
+        nudged++;
+      }
+      if (p.screenOn) {
+        requestRemotePeerMedia(p.socketId, 'screen', true);
+        nudged++;
+      }
+    }
+    // Also re-offer our own active streams if we have any
+    if (localCamRef.current && myId) broadcastStreamToPeers('cam', participantsRef.current, myId);
+    if (localScreenRef.current && myId) broadcastStreamToPeers('screen', participantsRef.current, myId);
+    toast(nudged > 0 ? 'درخواست اتصال مجدد صدا و تصویر ارسال شد.' : 'اتصال رسانه بروزرسانی شد.', 'info');
+  }, [broadcastStreamToPeers, requestRemotePeerMedia, toast, unlockRemoteAudio]);
 
   // Join room handler — supports explicit guest mode (no token) or teacher/auth token override
   const joinRoom = useCallback(
-    (opts?: { asGuest?: boolean; authToken?: string; displayGuestName?: string; roomPassword?: string }) => {
+    async (opts?: { asGuest?: boolean; authToken?: string; displayGuestName?: string; roomPassword?: string }) => {
       if (joining || joined) return;
       setLobbyError('');
       const asGuest = opts?.asGuest ?? entryMode === 'guest';
@@ -469,6 +752,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       joinedAsGuestRef.current = asGuest;
       roomAuthTokenRef.current = activeToken;
       setJoining(true);
+
+      // Unlock mobile audio inside the user's join tap gesture & prepare fallback jitter player
+      if (!mulawPlayerRef.current) {
+        mulawPlayerRef.current = new MulawAudioJitterPlayer(() => setAudioBlocked(true));
+      }
+      mulawPlayerRef.current.unlock();
+      // Ensure HMAC-SHA1 TURN servers are initialized before any peer connection runs
+      await buildIceConfiguration()
+        .then((cfg) => {
+          iceConfigRef.current = cfg;
+        })
+        .catch(() => {});
 
       const socket: Socket | RoomSocketLike = IS_STATIC_MODE
         ? createStaticRoomSocket()
@@ -535,6 +830,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setSlide(sl);
             if (sl.mode === 'whiteboard') setStageTab('whiteboard');
             setParticipants((r.participants as LiveParticipant[]) || []);
+            setPermRequests((r.permRequests as PermissionRequestItem[]) || []);
+            setApprovedBanner(null);
             setMessages((r.messages as ChatMessage[]) || []);
             setQa((r.qa as QAItem[]) || []);
             setPolls((r.polls as PollItem[]) || []);
@@ -569,7 +866,26 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           }
           pendingIceRef.current.delete(k);
           iceRestartedRef.current.delete(k);
+          missingMediaSinceRef.current.delete(k);
+          lastMediaReqAtRef.current.delete(k);
+          subscribedFallbackOutRef.current.delete(k);
         }
+        fallbackCamSubsRef.current.delete(data.socketId);
+        fallbackScreenSubsRef.current.delete(data.socketId);
+        mulawPlayerRef.current?.clearPeer(data.socketId);
+        syncFallbackPublisher();
+        setFallbackCamFrames((prev) => {
+          if (!prev[data.socketId]) return prev;
+          const next = { ...prev };
+          delete next[data.socketId];
+          return next;
+        });
+        setFallbackScreenFrames((prev) => {
+          if (!prev[data.socketId]) return prev;
+          const next = { ...prev };
+          delete next[data.socketId];
+          return next;
+        });
         setRemoteStreams((prev) => {
           const next = { ...prev };
           delete next[data.socketId];
@@ -602,6 +918,34 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 pc.close();
                 peersRef.current.delete(`${sid}:screen`);
               }
+              missingMediaSinceRef.current.delete(`${sid}:screen`);
+              subscribedFallbackOutRef.current.delete(`${sid}:screen`);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+
+        setFallbackScreenFrames((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const sid of Object.keys(next)) {
+            const p = byId.get(sid);
+            if (!p || !p.screenOn) {
+              delete next[sid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+
+        setFallbackCamFrames((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const sid of Object.keys(next)) {
+            const p = byId.get(sid);
+            if (!p || !p.camOn) {
+              delete next[sid];
               changed = true;
             }
           }
@@ -630,6 +974,30 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       socket.on('user:hand-raised', (d: { socketId: string; name: string }) => {
         if (isModeratorRef.current) {
           toast(`✋ ${d.name} دست خود را برای اجازه صحبت بالا برد.`, 'info');
+        }
+      });
+
+      // Student Permission Request & Teacher Approval listeners
+      socket.on('perm:requests-updated', (d: { requests: PermissionRequestItem[] }) => {
+        setPermRequests(Array.isArray(d?.requests) ? d.requests : []);
+      });
+
+      socket.on('perm:requested', (item: PermissionRequestItem) => {
+        if (isModeratorRef.current && item?.userName) {
+          playGentleNotificationChime();
+          toast(`✋ ${item.userName} درخواست اجازه ${permKindLabel(item.kind)} دارد.`, 'info');
+        }
+      });
+
+      socket.on('perm:result', (d: { approve: boolean; kind: PermissionKind; by?: string }) => {
+        const label = permKindLabel(d.kind);
+        if (d.approve) {
+          setApprovedBanner({ kind: d.kind, by: d.by || 'مدرس' });
+          playGentleNotificationChime();
+          toast(`✅ ${d.by || 'مدرس'} اجازه ${label} شما را تأیید کرد! اکنون می‌توانید روشن کنید.`, 'success');
+        } else {
+          setApprovedBanner((prev) => (prev && prev.kind === d.kind ? null : prev));
+          toast(`درخواست اجازه ${label} شما توسط ${d.by || 'مدرس'} رد شد.`, 'error');
         }
       });
 
@@ -680,6 +1048,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
 
       socket.on('mod:force-media', (d: { kind: 'mic' | 'cam' | 'screen' }) => {
+        setApprovedBanner(null);
         if (d.kind === 'mic' && localCamRef.current) {
           localCamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
           toast('میکروفون شما توسط مدرس/اپراتور قطع شد.', 'info');
@@ -706,6 +1075,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           });
           toast('اشتراک صفحه شما توسط مدرس/اپراتور متوقف شد.', 'info');
         }
+        syncFallbackPublisher();
       });
 
       socket.on('mod:kicked', (d: { reason: string }) => {
@@ -781,8 +1151,53 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           }
         }
       });
+
+      // Pull-based media retry: when another phone hasn't received our cam/mic/screen offer yet, re-send immediately!
+      socket.on('webrtc:request-media', (d: { from: string; streamType?: 'cam' | 'screen' }) => {
+        if (!d?.from || d.from === socket.id) return;
+        const st = d.streamType || 'cam';
+        if (st === 'screen' && localScreenRef.current?.getTracks().some((t) => t.readyState === 'live')) {
+          createPeer(d.from, 'screen', true);
+        } else if (st === 'cam' && localCamRef.current?.getTracks().some((t) => t.readyState === 'live')) {
+          createPeer(d.from, 'cam', true);
+        }
+      });
+
+      // Strict-NAT / double-CGNAT port-443 media fallback listeners
+      socket.on('media:fallback-sub', (d: { from: string; streamType?: 'cam' | 'screen'; enabled: boolean }) => {
+        if (!d?.from) return;
+        const set = d.streamType === 'screen' ? fallbackScreenSubsRef.current : fallbackCamSubsRef.current;
+        if (d.enabled) set.add(d.from);
+        else set.delete(d.from);
+        syncFallbackPublisher();
+      });
+
+      socket.on('media:frame', (d: { from: string; streamType?: 'cam' | 'screen'; data: string }) => {
+        if (!d?.from || typeof d.data !== 'string' || !d.data.startsWith('data:image/')) return;
+        if (d.streamType === 'screen') {
+          // Skip overwriting if live WebRTC screen track is already playing cleanly
+          const live = remoteScreensRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
+          if (live) return;
+          setFallbackScreenFrames((prev) => ({ ...prev, [d.from]: d.data }));
+          setHideSharedScreen(false);
+        } else {
+          const live = remoteStreamsRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
+          if (live) return;
+          setFallbackCamFrames((prev) => ({ ...prev, [d.from]: d.data }));
+        }
+      });
+
+      socket.on('media:audio-chunk', (d: { from: string; pcm: string; sampleRate?: number }) => {
+        if (!d?.from || typeof d.pcm !== 'string') return;
+        // Don't double-play voice if native WebRTC audio track is already connected!
+        const pc = peersRef.current.get(`${d.from}:cam`);
+        const webrtcConnected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+        const hasLiveAudio = remoteStreamsRef.current[d.from]?.getAudioTracks().some((t) => t.readyState === 'live');
+        if (webrtcConnected && hasLiveAudio) return;
+        mulawPlayerRef.current?.play(d.from, d.pcm, d.sampleRate || 8000);
+      });
     },
-    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, toast, token]
+    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, syncFallbackPublisher, toast, token]
   );
 
   // Teacher inline login + instant room join on the SAME dedicated class link
@@ -906,6 +1321,26 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     localScreenRef.current = null;
     setLocalCamStream(null);
     setLocalScreenStream(null);
+    if (fallbackFrameTimerRef.current) {
+      clearInterval(fallbackFrameTimerRef.current);
+      fallbackFrameTimerRef.current = null;
+    }
+    if (stopVoiceCaptureRef.current) {
+      stopVoiceCaptureRef.current();
+      stopVoiceCaptureRef.current = null;
+    }
+    fallbackCamSubsRef.current.clear();
+    fallbackScreenSubsRef.current.clear();
+    subscribedFallbackOutRef.current.clear();
+    missingMediaSinceRef.current.clear();
+    lastMediaReqAtRef.current.clear();
+    mulawPlayerRef.current?.dispose();
+    mulawPlayerRef.current = null;
+    setFallbackCamFrames({});
+    setFallbackScreenFrames({});
+    setAudioBlocked(false);
+    setPermRequests([]);
+    setApprovedBanner(null);
     setRemoteStreams({});
     setRemoteScreens({});
     peersRef.current.forEach((pc) => pc.close());
@@ -936,12 +1371,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     };
   }, [cleanupMedia]);
 
-  // Attach local cam & screen streams to hidden video elements for 720p recording compositor
+  // Attach local cam & screen streams to offscreen playing video elements (for 720p compositor & fallback relay)
   useEffect(() => {
-    if (hiddenLocalVideoRef.current) {
-      hiddenLocalVideoRef.current.srcObject = localCamStream;
+    const el = hiddenLocalVideoRef.current;
+    if (el) {
+      el.srcObject = localCamStream;
+      if (localCamStream) el.play().catch(() => {});
     }
-  }, [localCamStream]);
+    syncFallbackPublisher();
+  }, [localCamStream, syncFallbackPublisher]);
+
+  useEffect(() => {
+    const el = localScreenCaptureVideoRef.current;
+    if (el) {
+      el.srcObject = localScreenStream;
+      if (localScreenStream) el.play().catch(() => {});
+    }
+    syncFallbackPublisher();
+  }, [localScreenStream, syncFallbackPublisher]);
 
   useEffect(() => {
     if (hiddenScreenVideoRef.current) {
@@ -950,6 +1397,145 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (activeScreen) hiddenScreenVideoRef.current.play().catch(() => {});
     }
   }, [localScreenStream, remoteScreens]);
+
+  // Keep fallback publisher synced whenever micOn/camOn/screenOn flags change
+  useEffect(() => {
+    syncFallbackPublisher();
+  }, [self?.micOn, self?.camOn, self?.screenOn, syncFallbackPublisher]);
+
+  // Automatic Cross-Device Media Watchdog:
+  // If a remote phone has mic/cam/screen ON but WebRTC hasn't delivered a live track yet:
+  //  - After 2.5s (and every 6s): emit `webrtc:request-media` so the sender re-offers cleanly.
+  //  - After 7.5s without connected WebRTC: automatically subscribe to port-443 relay fallback (`media:fallback-sub`)
+  //    so two phones behind double Symmetric NAT / 4G CGNAT STILL see video/screen & hear voice!
+  useEffect(() => {
+    if (!joined) return;
+    const timer = window.setInterval(() => {
+      const s = socketRef.current;
+      const myId = s?.id || selfRef.current?.socketId;
+      if (!s || !myId) return;
+      const now = Date.now();
+
+      for (const p of participantsRef.current) {
+        if (p.socketId === myId) continue;
+
+        // 1. Camera / Microphone channel
+        const camKey = `${p.socketId}:cam`;
+        if (p.camOn || p.micOn) {
+          const rs = remoteStreamsRef.current[p.socketId];
+          const pc = peersRef.current.get(camKey);
+          const connected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+          const hasVid = Boolean(rs?.getVideoTracks().some((t) => t.readyState === 'live'));
+          const hasAud = Boolean(rs?.getAudioTracks().some((t) => t.readyState === 'live'));
+          const satisfied = connected && (!p.camOn || hasVid) && (!p.micOn || hasAud);
+
+          if (satisfied) {
+            missingMediaSinceRef.current.delete(camKey);
+            if (subscribedFallbackOutRef.current.has(camKey)) {
+              subscribedFallbackOutRef.current.delete(camKey);
+              s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: false });
+            }
+          } else {
+            const since = missingMediaSinceRef.current.get(camKey) ?? now;
+            if (!missingMediaSinceRef.current.has(camKey)) missingMediaSinceRef.current.set(camKey, since);
+            const waitMs = now - since;
+            const lastReq = lastMediaReqAtRef.current.get(camKey) ?? 0;
+            if (waitMs >= 2200 && now - lastReq >= 6500 && (!pc || pc.iceConnectionState !== 'checking')) {
+              lastMediaReqAtRef.current.set(camKey, now);
+              s.emit('webrtc:request-media', { to: p.socketId, streamType: 'cam' });
+            }
+            if (waitMs >= 7500 && !subscribedFallbackOutRef.current.has(camKey)) {
+              subscribedFallbackOutRef.current.add(camKey);
+              s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: true });
+            }
+          }
+        } else {
+          missingMediaSinceRef.current.delete(camKey);
+          if (subscribedFallbackOutRef.current.has(camKey)) {
+            subscribedFallbackOutRef.current.delete(camKey);
+            s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: false });
+          }
+        }
+
+        // 2. Screen Share channel
+        const scrKey = `${p.socketId}:screen`;
+        if (p.screenOn) {
+          const rs = remoteScreensRef.current[p.socketId];
+          const pc = peersRef.current.get(scrKey);
+          const connected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+          const hasVid = Boolean(rs?.getVideoTracks().some((t) => t.readyState === 'live'));
+          if (connected && hasVid) {
+            missingMediaSinceRef.current.delete(scrKey);
+            if (subscribedFallbackOutRef.current.has(scrKey)) {
+              subscribedFallbackOutRef.current.delete(scrKey);
+              s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: false });
+            }
+          } else {
+            const since = missingMediaSinceRef.current.get(scrKey) ?? now;
+            if (!missingMediaSinceRef.current.has(scrKey)) missingMediaSinceRef.current.set(scrKey, since);
+            const waitMs = now - since;
+            const lastReq = lastMediaReqAtRef.current.get(scrKey) ?? 0;
+            if (waitMs >= 2200 && now - lastReq >= 6500 && (!pc || pc.iceConnectionState !== 'checking')) {
+              lastMediaReqAtRef.current.set(scrKey, now);
+              s.emit('webrtc:request-media', { to: p.socketId, streamType: 'screen' });
+            }
+            if (waitMs >= 7500 && !subscribedFallbackOutRef.current.has(scrKey)) {
+              subscribedFallbackOutRef.current.add(scrKey);
+              s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: true });
+            }
+          }
+        } else {
+          missingMediaSinceRef.current.delete(scrKey);
+          if (subscribedFallbackOutRef.current.has(scrKey)) {
+            subscribedFallbackOutRef.current.delete(scrKey);
+            s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: false });
+          }
+        }
+      }
+    }, 2800);
+    return () => clearInterval(timer);
+  }, [joined]);
+
+  // Student Permission Request helpers
+  const requestPermission = useCallback(
+    (kind: PermissionKind) => {
+      const s = socketRef.current;
+      const cur = selfRef.current;
+      if (!s || !cur) return;
+      const hasPending = permRequests.some(
+        (r) =>
+          r.socketId === cur.socketId &&
+          (r.kind === kind || ((kind === 'mic' || kind === 'cam') && r.kind === 'both'))
+      );
+      if (hasPending) {
+        s.emit('perm:cancel', { kind: kind === 'both' ? undefined : kind });
+        toast(`درخواست اجازه ${permKindLabel(kind)} لغو شد.`, 'info');
+        return;
+      }
+      s.emit('perm:request', { kind }, (res?: { ok: boolean; error?: string }) => {
+        if (res && !res.ok) {
+          toast(res.error || 'ارسال درخواست ناموفق بود.', 'error');
+          return;
+        }
+        toast(`✋ درخواست اجازه ${permKindLabel(kind)} برای مدرس ارسال شد. منتظر تأیید بمانید.`, 'info');
+      });
+    },
+    [permRequests, toast]
+  );
+
+  const respondPermission = useCallback(
+    (payload: { targetSocketId: string; kind: PermissionKind; approve: boolean; grantBoth?: boolean }) => {
+      socketRef.current?.emit('perm:respond', payload, (res?: { ok: boolean; error?: string }) => {
+        if (res && !res.ok) {
+          toast(res.error || 'خطا در ثبت پاسخ.', 'error');
+          return;
+        }
+        const label = permKindLabel(payload.grantBoth ? 'both' : payload.kind);
+        toast(payload.approve ? `✅ اجازه ${label} تأیید شد.` : `درخواست ${label} رد شد.`, payload.approve ? 'success' : 'info');
+      });
+    },
+    [toast]
+  );
 
   // Start animated virtual demo camera + subtle audio stream (works even without hardware webcam!)
   const startVirtualDemoStream = () => {
@@ -1037,9 +1623,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   };
 
   const toggleCam = async () => {
+    unlockRemoteAudio();
     const socket = socketRef.current;
-    if (!socket || !self) return;
-    if (self.camOn) {
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+    const mod = cur.role === 'host' || cur.role === 'operator';
+    if (cur.camOn) {
       stopDemoResources();
       localCamRef.current?.getVideoTracks().forEach((t) => t.stop());
       if (localCamRef.current && localCamRef.current.getAudioTracks().length === 0) {
@@ -1049,31 +1638,56 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         const audioOnly = new MediaStream(localCamRef.current.getAudioTracks());
         localCamRef.current = audioOnly;
         setLocalCamStream(null);
+        // Re-offer audio-only stream so remote peers drop the stopped video track cleanly
+        broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
       }
       socket.emit('media:toggle', { kind: 'cam', enabled: false });
+      syncFallbackPublisher();
       return;
     }
 
-    socket.emit('media:toggle', { kind: 'cam', enabled: true }, async (res: { ok: boolean; error?: string }) => {
+    // Strict student permission gate: clicking Camera requests teacher approval!
+    if (!cur.canCam && !mod) {
+      requestPermission('cam');
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      toast('مرورگر این دستگاه دسترسی دوربین ندارد (باز کردن با HTTPS لازم است).', 'info');
+      return;
+    }
+
+    // Call getUserMedia DIRECTLY inside user click gesture (critical for mobile iOS Safari / Android Chrome!)
+    let stream: MediaStream;
+    try {
+      const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+      const needAudio = Boolean(cur.micOn && existingAudio.length === 0);
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640, max: 1280 }, height: { ideal: 360, max: 720 }, facingMode },
+          audio: needAudio,
+        });
+      } catch (e) {
+        if ((e as DOMException)?.name === 'NotAllowedError') throw e;
+        // Fallback for older phones that reject resolution constraints
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: needAudio });
+      }
+      existingAudio.forEach((t) => stream.addTrack(t));
+    } catch {
+      toast('دوربین در دسترس نیست یا مجوز مرورگر داده نشد؛ می‌توانید «دوربین دمو» را بزنید.', 'info');
+      return;
+    }
+
+    socket.emit('media:toggle', { kind: 'cam', enabled: true }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok) {
+        stream.getVideoTracks().forEach((t) => t.stop());
         toast(res.error || 'امکان فعال‌سازی دوربین نیست.', 'error');
         return;
       }
-      try {
-        const existingAudio = localCamRef.current?.getAudioTracks() || [];
-        const needAudio = Boolean(self.micOn && existingAudio.length === 0);
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode },
-          audio: needAudio,
-        });
-        existingAudio.forEach((t) => stream.addTrack(t));
-        localCamRef.current = stream;
-        setLocalCamStream(stream);
-        broadcastStreamToPeers('cam', participants, self.socketId);
-      } catch {
-        socket.emit('media:toggle', { kind: 'cam', enabled: false });
-        toast('دوربین واقعی در دسترس نیست؛ می‌توانید «دوربین دمو» را فعال کنید.', 'info');
-      }
+      setApprovedBanner((b) => (b && (b.kind === 'cam' || (b.kind === 'both' && cur.micOn)) ? null : b));
+      localCamRef.current = stream;
+      setLocalCamStream(stream);
+      broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
     });
   };
 
@@ -1082,10 +1696,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     if (!self?.camOn || isDemoCam) return;
     const nextMode: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
     try {
-      const existingAudio = localCamRef.current?.getAudioTracks() || [];
+      const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
       localCamRef.current?.getVideoTracks().forEach((t) => t.stop());
       const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: { ideal: nextMode } },
+        video: { width: { ideal: 640, max: 1280 }, height: { ideal: 360, max: 720 }, facingMode: { ideal: nextMode } },
         audio: false,
       });
       existingAudio.forEach((t) => newStream.addTrack(t));
@@ -1105,41 +1719,93 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   };
 
   const toggleMic = async () => {
+    unlockRemoteAudio();
     const socket = socketRef.current;
-    if (!socket || !self) return;
-    const next = !self.micOn;
-    socket.emit('media:toggle', { kind: 'mic', enabled: next }, async (res: { ok: boolean; error?: string }) => {
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+    const mod = cur.role === 'host' || cur.role === 'operator';
+    const next = !cur.micOn;
+
+    // Strict student permission gate: clicking Mic requests teacher approval!
+    if (next && !cur.canMic && !mod) {
+      requestPermission('mic');
+      return;
+    }
+
+    if (!next) {
+      localCamRef.current?.getAudioTracks().forEach((t) => (t.enabled = false));
+      socket.emit('media:toggle', { kind: 'mic', enabled: false });
+      syncFallbackPublisher();
+      return;
+    }
+
+    // Existing live audio track -> simply re-enable & ensure all current peers have a connection
+    const liveAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    if (liveAudio.length > 0) {
+      socket.emit('media:toggle', { kind: 'mic', enabled: true }, (res: { ok: boolean; error?: string }) => {
+        if (!res.ok) {
+          toast(res.error || 'دسترسی میکروفون ندارید.', 'error');
+          return;
+        }
+        liveAudio.forEach((t) => (t.enabled = true));
+        setApprovedBanner((b) => (b && (b.kind === 'mic' || (b.kind === 'both' && cur.camOn)) ? null : b));
+        // If any remote participant doesn't have an active peer yet, send offers now!
+        const myId = socket.id || cur.socketId;
+        const missingPeer = participantsRef.current.some(
+          (p) => p.socketId !== myId && !peersRef.current.has(`${p.socketId}:cam`)
+        );
+        if (missingPeer) broadcastStreamToPeers('cam', participantsRef.current, myId);
+        syncFallbackPublisher();
+      });
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      toast('مرورگر این دستگاه دسترسی میکروفون ندارد.', 'info');
+      return;
+    }
+
+    // Call getUserMedia DIRECTLY inside the touch gesture for iOS Safari / Android Chrome!
+    let aStream: MediaStream;
+    try {
+      aStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch {
+      toast('میکروفون در دسترس نیست یا مجوز مرورگر داده نشد.', 'info');
+      return;
+    }
+
+    socket.emit('media:toggle', { kind: 'mic', enabled: true }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok) {
+        aStream.getTracks().forEach((t) => t.stop());
         toast(res.error || 'دسترسی میکروفون ندارید.', 'error');
         return;
       }
-      if (localCamRef.current && localCamRef.current.getAudioTracks().length > 0) {
-        localCamRef.current.getAudioTracks().forEach((t) => (t.enabled = next));
-        return;
+      const track = aStream.getAudioTracks()[0];
+      if (localCamRef.current) {
+        // Combine into a fresh MediaStream keeping existing live video tracks
+        const merged = new MediaStream([
+          ...localCamRef.current.getVideoTracks().filter((t) => t.readyState === 'live'),
+          track,
+        ]);
+        localCamRef.current = merged;
+        if (merged.getVideoTracks().length > 0) setLocalCamStream(merged);
+      } else {
+        localCamRef.current = aStream;
       }
-      if (next) {
-        try {
-          const a = await navigator.mediaDevices.getUserMedia({ audio: true });
-          const track = a.getAudioTracks()[0];
-          if (localCamRef.current) {
-            localCamRef.current.addTrack(track);
-          } else {
-            localCamRef.current = a;
-          }
-          broadcastStreamToPeers('cam', participants, self.socketId);
-        } catch {
-          // Keep visual mic flag off if unavailable
-          socket.emit('media:toggle', { kind: 'mic', enabled: false });
-          toast('میکروفون در دسترس نیست یا مجوز داده نشد.', 'info');
-        }
-      }
+      setApprovedBanner((b) => (b && (b.kind === 'mic' || (b.kind === 'both' && cur.camOn)) ? null : b));
+      broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
     });
   };
 
   const toggleScreen = async () => {
+    unlockRemoteAudio();
     const socket = socketRef.current;
-    if (!socket || !self) return;
-    if (self.screenOn) {
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+    const mod = cur.role === 'host' || cur.role === 'operator';
+    if (cur.screenOn) {
       localScreenRef.current?.getTracks().forEach((t) => t.stop());
       localScreenRef.current = null;
       setLocalScreenStream(null);
@@ -1150,6 +1816,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
       });
       socket.emit('media:toggle', { kind: 'screen', enabled: false });
+      syncFallbackPublisher();
+      return;
+    }
+
+    // Strict student permission gate: clicking Screen Share requests teacher approval!
+    if (!cur.canScreen && !mod) {
+      requestPermission('screen');
       return;
     }
 
@@ -1161,39 +1834,85 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
-    socket.emit('media:toggle', { kind: 'screen', enabled: true }, async (res: { ok: boolean; error?: string }) => {
+    // Call getDisplayMedia DIRECTLY inside user click gesture (mobile Chrome requires direct activation!)
+    let stream: MediaStream;
+    try {
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      } catch (err) {
+        if ((err as DOMException)?.name === 'NotAllowedError') throw err;
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      }
+    } catch {
+      return;
+    }
+
+    socket.emit('media:toggle', { kind: 'screen', enabled: true }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok) {
+        stream.getTracks().forEach((t) => t.stop());
         toast(res.error || 'سقف ویدیوی همزمان پر است.', 'error');
         return;
       }
+      setApprovedBanner((b) => (b && b.kind === 'screen' ? null : b));
+      localScreenRef.current = stream;
+      setLocalScreenStream(stream);
+      setHideSharedScreen(false);
+      broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      stream.getVideoTracks()[0].onended = () => {
+        localScreenRef.current = null;
+        setLocalScreenStream(null);
+        peersRef.current.forEach((pc, key) => {
+          if (key.endsWith(':screen')) {
+            pc.close();
+            peersRef.current.delete(key);
+          }
+        });
+        socket.emit('media:toggle', { kind: 'screen', enabled: false });
+        syncFallbackPublisher();
+      };
+    });
+  };
+
+  // One-tap activation from the student's "Teacher approved!" banner (preserves mobile touch gesture!)
+  const activateApprovedMedia = async (kind: PermissionKind) => {
+    setApprovedBanner(null);
+    if (kind === 'mic') {
+      if (!selfRef.current?.micOn) await toggleMic();
+    } else if (kind === 'cam') {
+      if (!selfRef.current?.camOn) await toggleCam();
+    } else if (kind === 'screen') {
+      if (!selfRef.current?.screenOn) await toggleScreen();
+    } else if (kind === 'both') {
+      unlockRemoteAudio();
+      const socket = socketRef.current;
+      const cur = selfRef.current;
+      if (!socket || !cur || !navigator.mediaDevices?.getUserMedia) return;
       try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-        } catch (err) {
-          if ((err as DOMException)?.name === 'NotAllowedError') throw err;
-          // Mobile browsers often reject audio:true in getDisplayMedia; retry video-only
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        }
-        localScreenRef.current = stream;
-        setLocalScreenStream(stream);
-        setHideSharedScreen(false);
-        broadcastStreamToPeers('screen', participants, self.socketId);
-        stream.getVideoTracks()[0].onended = () => {
-          localScreenRef.current = null;
-          setLocalScreenStream(null);
-          peersRef.current.forEach((pc, key) => {
-            if (key.endsWith(':screen')) {
-              pc.close();
-              peersRef.current.delete(key);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640, max: 1280 }, height: { ideal: 360, max: 720 }, facingMode },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        socket.emit('media:toggle', { kind: 'cam', enabled: true }, (rCam: { ok: boolean; error?: string }) => {
+          if (!rCam.ok) {
+            stream.getVideoTracks().forEach((t) => t.stop());
+            toast(rCam.error || 'سقف دوربین پر است.', 'error');
+          }
+          socket.emit('media:toggle', { kind: 'mic', enabled: true }, (rMic: { ok: boolean }) => {
+            if (!rMic.ok) stream.getAudioTracks().forEach((t) => t.stop());
+            const live = stream.getTracks().filter((t) => t.readyState === 'live');
+            if (live.length > 0) {
+              const s = new MediaStream(live);
+              localCamRef.current = s;
+              if (s.getVideoTracks().length > 0) setLocalCamStream(s);
+              broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
             }
           });
-          socket.emit('media:toggle', { kind: 'screen', enabled: false });
-        };
+        });
       } catch {
-        socket.emit('media:toggle', { kind: 'screen', enabled: false });
+        // Fallback: try mic alone if camera unavailable
+        if (!cur.micOn) await toggleMic();
       }
-    });
+    }
   };
 
   // REAL 720p COMPOSITOR CLOUD & LOCAL RECORDER (Video + Separate Audio!)
@@ -1753,25 +2472,61 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const canDraw = Boolean(self?.canBoard || boardAllowAll || canPresent);
   const hostUser = participants.find((p) => p.role === 'host') || participants[0];
 
+  const remoteScreenSharers = participants.filter((p) => p.socketId !== self?.socketId && p.screenOn);
+  const firstRemoteScreenSid = Object.keys(remoteScreens)[0] || Object.keys(fallbackScreenFrames)[0] || remoteScreenSharers[0]?.socketId;
   const activeScreenEntry = localScreenStream
-    ? { name: self?.name || 'شما', stream: localScreenStream, isLocal: true }
-    : Object.entries(remoteScreens)[0]
     ? {
-        name: participants.find((p) => p.socketId === Object.entries(remoteScreens)[0][0])?.name || 'ارائه‌دهنده',
-        stream: Object.entries(remoteScreens)[0][1],
-        isLocal: false,
+        socketId: self?.socketId || '',
+        name: self?.name || 'شما',
+        stream: localScreenStream,
+        fallbackFrame: null as string | null,
+        isLocal: true,
       }
-    : null;
+    : firstRemoteScreenSid
+      ? {
+          socketId: firstRemoteScreenSid,
+          name: participants.find((p) => p.socketId === firstRemoteScreenSid)?.name || 'ارائه‌دهنده',
+          stream: remoteScreens[firstRemoteScreenSid] || null,
+          fallbackFrame: fallbackScreenFrames[firstRemoteScreenSid] || null,
+          isLocal: false,
+        }
+      : null;
+
+  const hasRemoteActiveMedia = participants.some(
+    (p) => p.socketId !== self?.socketId && (p.camOn || p.micOn || p.screenOn)
+  );
+  const myPendingMic = permRequests.some(
+    (r) => r.socketId === self?.socketId && (r.kind === 'mic' || r.kind === 'both')
+  );
+  const myPendingCam = permRequests.some(
+    (r) => r.socketId === self?.socketId && (r.kind === 'cam' || r.kind === 'both')
+  );
+  const myPendingScreen = permRequests.some(
+    (r) => r.socketId === self?.socketId && r.kind === 'screen'
+  );
+  const myPendingBoth = permRequests.some(
+    (r) => r.socketId === self?.socketId && r.kind === 'both'
+  );
+  const canUseMic = Boolean(isModerator || self?.canMic);
+  const canUseCam = Boolean(isModerator || self?.canCam);
+  const canUseScreen = Boolean(isModerator || self?.canScreen);
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#050a14] text-slate-100 flex flex-col select-none">
-      {/* Hidden video refs used by 720p recording compositor */}
-      <video ref={hiddenLocalVideoRef} autoPlay playsInline muted className="hidden" />
-      <video ref={hiddenScreenVideoRef} autoPlay playsInline muted className="hidden" />
+      {/* Offscreen playing video refs (not display:none so mobile Chrome/Safari keep decoding frames!) */}
+      <video ref={hiddenLocalVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
+      <video ref={hiddenScreenVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
+      <video ref={localScreenCaptureVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
 
       {/* Always-on remote audio playback so voice-only mic users & mobile/tablet listeners always hear audio */}
       {Object.entries(remoteStreams).map(([sid, stream]) => (
-        <RemoteAudioPlayer key={`aud-${sid}`} stream={stream} />
+        <RemoteAudioPlayer
+          key={`aud-${sid}`}
+          stream={stream}
+          unlockTick={audioUnlockTick}
+          onBlocked={handleAudioBlocked}
+          onPlaying={handleAudioPlaying}
+        />
       ))}
 
       {/* Top Room Bar */}
@@ -1853,6 +2608,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <span>{toFaDigits(activeVideos)} / {toFaDigits(maxCameras)} دوربین</span>
           </div>
 
+          {hasRemoteActiveMedia && (
+            <button
+              type="button"
+              onClick={reconnectAllRemoteMedia}
+              title="اتصال مجدد صدا، دوربین و اشتراک صفحه سایر دستگاه‌ها"
+              className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 cursor-pointer flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline text-[10px] font-bold">بروزرسانی صدا/تصویر</span>
+            </button>
+          )}
+
           <button
             onClick={() => setLayout((l) => (l === 'stage' ? 'gallery' : 'stage'))}
             title="تغییر چیدمان (تخته / گالری ویدیو)"
@@ -1888,6 +2655,102 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         </div>
       </header>
 
+      {/* Global Mobile Autoplay Audio Unlock Banner */}
+      {audioBlocked && (
+        <button
+          type="button"
+          onClick={unlockRemoteAudio}
+          className="shrink-0 w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer animate-pulse"
+        >
+          <Volume2 className="w-4 h-4 shrink-0" />
+          <span>صدای کلاس توسط مرورگر گوشی بی‌صدا شده — برای شنیدن اینجا لمس کنید</span>
+        </button>
+      )}
+
+      {/* Teacher / Operator Floating Permission Approval Bar (always visible even on phones!) */}
+      {isModerator && permRequests.length > 0 && (
+        <div className="shrink-0 px-3 py-2 bg-amber-500/15 border-b border-amber-400/40 flex flex-wrap items-center gap-2 text-xs">
+          <div className="font-extrabold text-amber-300 flex items-center gap-1.5 shrink-0">
+            <Hand className="w-4 h-4 animate-bounce" />
+            <span>درخواست اجازه ({toFaDigits(permRequests.length)}):</span>
+          </div>
+          <div className="flex-1 flex flex-wrap items-center gap-2 min-w-0">
+            {permRequests.slice(0, 3).map((req) => (
+              <div
+                key={req.id}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/85 border border-amber-400/40"
+              >
+                <span className="font-bold text-white truncate max-w-[120px]">{req.userName}</span>
+                <span className="text-[10px] text-amber-200">({permKindLabel(req.kind)})</span>
+                <button
+                  type="button"
+                  onClick={() => respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })}
+                  className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Check className="w-3 h-3" /> تأیید
+                </button>
+                {(req.kind === 'mic' || req.kind === 'cam') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true, grantBoth: true })
+                    }
+                    className="px-2 py-0.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[10px] cursor-pointer"
+                    title="تأیید همزمان میکروفون و دوربین"
+                  >
+                    هر دو
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: false })}
+                  className="p-0.5 rounded-lg bg-rose-600/30 hover:bg-rose-600 text-rose-200 hover:text-white cursor-pointer"
+                  title="رد درخواست"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            {permRequests.length > 3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarOpen(true);
+                  setSideTab('users');
+                }}
+                className="text-[11px] font-bold text-amber-200 underline cursor-pointer"
+              >
+                +{toFaDigits(permRequests.length - 3)} درخواست دیگر
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Student Permission Approved Banner (1-tap activation keeps mobile touch gesture!) */}
+      {!isModerator && approvedBanner && (
+        <div className="shrink-0 px-3 py-2 bg-emerald-500/20 border-b border-emerald-400/40 flex flex-wrap items-center justify-center gap-2.5 text-xs">
+          <span className="font-bold text-emerald-200">
+            ✅ {approvedBanner.by} اجازه <b>{permKindLabel(approvedBanner.kind)}</b> شما را تأیید کرد!
+          </span>
+          <button
+            type="button"
+            onClick={() => void activateApprovedMedia(approvedBanner.kind)}
+            className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] cursor-pointer shadow"
+          >
+            روشن کردن الان
+          </button>
+          <button
+            type="button"
+            onClick={() => setApprovedBanner(null)}
+            className="p-1 rounded hover:bg-white/10 text-emerald-200 cursor-pointer"
+            title="بستن"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Room Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* Right Column: Instructor Spotlight & Multi-Cam Strip (desktop) */}
@@ -1904,12 +2767,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     ? localCamStream
                     : remoteStreams[hostUser.socketId] || null
                 }
+                fallbackFrame={hostUser.socketId === self?.socketId ? null : fallbackCamFrames[hostUser.socketId] || null}
+                expectingVideo={hostUser.camOn}
                 muted
                 name={hostUser.name}
                 role={hostUser.role}
                 micOn={hostUser.micOn}
                 isLocal={hostUser.socketId === self?.socketId}
                 accentColor={hostUser.avatarColor}
+                onReconnect={
+                  hostUser.socketId === self?.socketId
+                    ? undefined
+                    : () => requestRemotePeerMedia(hostUser.socketId, 'cam', true)
+                }
               />
             )}
 
@@ -1923,12 +2793,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <VideoStreamTile
                   key={p.socketId}
                   stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                  fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                  expectingVideo={p.camOn}
                   muted
                   name={p.name}
                   role={p.role}
                   micOn={p.micOn}
                   isLocal={p.socketId === self?.socketId}
                   accentColor={p.avatarColor}
+                  onReconnect={
+                    p.socketId === self?.socketId
+                      ? undefined
+                      : () => requestRemotePeerMedia(p.socketId, 'cam', true)
+                  }
                 />
               ))}
 
@@ -1992,16 +2869,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 )}
               </div>
 
-              {/* Compact Mobile / Tablet / Laptop (<1280px) Live Camera Strip */}
-              {participants.some((p) => p.camOn) && (
+              {/* Compact Mobile / Tablet / Laptop (<1280px) Live Camera & Active Mic Strip */}
+              {participants.some((p) => p.camOn || p.micOn) && (
                 <div className="xl:hidden flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
                   {participants
-                    .filter((p) => p.camOn)
-                    .slice(0, maxCameras)
+                    .filter((p) => p.camOn || p.micOn)
+                    .slice(0, Math.max(maxCameras, 6))
                     .map((p) => (
                       <VideoStreamTile
                         key={`mob-${p.socketId}`}
                         stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                        fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                        expectingVideo={p.camOn}
                         muted
                         name={p.name}
                         role={p.role}
@@ -2009,6 +2888,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         isLocal={p.socketId === self?.socketId}
                         accentColor={p.avatarColor}
                         compact
+                        onReconnect={
+                          p.socketId === self?.socketId
+                            ? undefined
+                            : () => requestRemotePeerMedia(p.socketId, 'cam', true)
+                        }
                       />
                     ))}
                 </div>
@@ -2019,11 +2903,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 {activeScreenEntry && !hideSharedScreen ? (
                   <VideoStreamTile
                     stream={activeScreenEntry.stream}
+                    fallbackFrame={activeScreenEntry.fallbackFrame}
+                    expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
                     role="presenter"
                     isScreen
                     large
+                    onReconnect={
+                      activeScreenEntry.isLocal
+                        ? undefined
+                        : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
+                    }
                   />
                 ) : stageTab === 'whiteboard' ? (
                   <Whiteboard
@@ -2092,11 +2983,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <div className="sm:col-span-2 lg:col-span-3 aspect-video max-h-[420px]">
                   <VideoStreamTile
                     stream={activeScreenEntry.stream}
+                    fallbackFrame={activeScreenEntry.fallbackFrame}
+                    expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
                     role="presenter"
                     isScreen
                     large
+                    onReconnect={
+                      activeScreenEntry.isLocal
+                        ? undefined
+                        : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
+                    }
                   />
                 </div>
               )}
@@ -2104,12 +3002,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <VideoStreamTile
                   key={p.socketId}
                   stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                  fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                  expectingVideo={p.camOn}
                   muted
                   name={p.name}
                   role={p.role}
                   micOn={p.micOn}
                   isLocal={p.socketId === self?.socketId}
                   accentColor={p.avatarColor}
+                  onReconnect={
+                    p.socketId === self?.socketId
+                      ? undefined
+                      : () => requestRemotePeerMedia(p.socketId, 'cam', true)
+                  }
                 />
               ))}
             </div>
@@ -2143,11 +3048,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               </button>
               <button
                 onClick={() => setSideTab('users')}
-                className={`py-2.5 flex items-center justify-center gap-1 border-b-2 transition cursor-pointer ${
+                className={`relative py-2.5 flex items-center justify-center gap-1 border-b-2 transition cursor-pointer ${
                   sideTab === 'users' ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5' : 'border-transparent text-slate-400'
                 }`}
               >
                 <Users className="w-3.5 h-3.5" /> کاربران ({toFaDigits(participants.length)})
+                {isModerator && permRequests.length > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black flex items-center justify-center animate-pulse">
+                    {toFaDigits(permRequests.length)}
+                  </span>
+                )}
               </button>
               <button
                 onClick={() => setSideTab('files')}
@@ -2193,6 +3103,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   participants={participants}
                   selfSocketId={self?.socketId || ''}
                   isModerator={isModerator}
+                  permRequests={permRequests}
+                  onRespondPermission={respondPermission}
                   onUpdateUser={(payload) =>
                     socketRef.current?.emit('mod:update-user', payload, (res: { ok: boolean; error?: string }) => {
                       if (!res.ok && res.error) toast(res.error, 'error');
@@ -2277,28 +3189,92 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10">{roleLabel(self?.role || '')}</span>
         </div>
 
-        <div className="flex items-center gap-2 mx-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 mx-auto">
           <button
             onClick={toggleMic}
-            title="میکروفون"
-            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
-              self?.micOn ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            title={
+              canUseMic
+                ? 'میکروفون'
+                : myPendingMic
+                  ? 'در انتظار تأیید مدرس (برای لغو کلیک کنید)'
+                  : 'درخواست اجازه میکروفون از مدرس'
+            }
+            className={`relative px-2.5 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.micOn
+                ? 'bg-emerald-600 text-white'
+                : !canUseMic && myPendingMic
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 animate-pulse'
+                  : !canUseMic
+                    ? 'bg-white/5 hover:bg-amber-500/15 text-slate-300 border border-white/15'
+                    : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
           >
-            {self?.micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-rose-400" />}
-            <span className="hidden md:inline">{self?.micOn ? 'صدا باز' : 'میکروفون'}</span>
+            {self?.micOn ? <Mic className="w-4 h-4" /> : <MicOff className={`w-4 h-4 ${!canUseMic && myPendingMic ? 'text-amber-300' : 'text-rose-400'}`} />}
+            {!canUseMic && !self?.micOn && (
+              <Lock className="w-2.5 h-2.5 absolute top-1 left-1 text-amber-300" />
+            )}
+            <span className="hidden md:inline">
+              {self?.micOn
+                ? 'صدا باز'
+                : !canUseMic
+                  ? myPendingMic
+                    ? 'در انتظار اجازه...'
+                    : 'اجازه صدا'
+                  : 'میکروفون'}
+            </span>
           </button>
 
           <button
             onClick={toggleCam}
-            title="وبکم / دوربین گوشی"
-            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
-              self?.camOn ? 'bg-cyan-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            title={
+              canUseCam
+                ? 'وبکم / دوربین گوشی'
+                : myPendingCam
+                  ? 'در انتظار تأیید مدرس (برای لغو کلیک کنید)'
+                  : 'درخواست اجازه دوربین از مدرس'
+            }
+            className={`relative px-2.5 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.camOn
+                ? 'bg-cyan-600 text-white'
+                : !canUseCam && myPendingCam
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 animate-pulse'
+                  : !canUseCam
+                    ? 'bg-white/5 hover:bg-amber-500/15 text-slate-300 border border-white/15'
+                    : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
           >
-            {self?.camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4 text-rose-400" />}
-            <span className="hidden md:inline">{self?.camOn ? (isDemoCam ? 'دمو فعال' : 'تصویر باز') : 'دوربین'}</span>
+            {self?.camOn ? <Video className="w-4 h-4" /> : <VideoOff className={`w-4 h-4 ${!canUseCam && myPendingCam ? 'text-amber-300' : 'text-rose-400'}`} />}
+            {!canUseCam && !self?.camOn && (
+              <Lock className="w-2.5 h-2.5 absolute top-1 left-1 text-amber-300" />
+            )}
+            <span className="hidden md:inline">
+              {self?.camOn
+                ? isDemoCam
+                  ? 'دمو فعال'
+                  : 'تصویر باز'
+                : !canUseCam
+                  ? myPendingCam
+                    ? 'در انتظار اجازه...'
+                    : 'اجازه تصویر'
+                  : 'دوربین'}
+            </span>
           </button>
+
+          {!isModerator && !canUseMic && !canUseCam && (
+            <button
+              type="button"
+              onClick={() => requestPermission('both')}
+              title={myPendingBoth ? 'لغو درخواست صدا و تصویر' : 'درخواست همزمان اجازه صدا و تصویر از مدرس'}
+              className={`hidden sm:flex px-2.5 py-2.5 rounded-xl font-bold text-[11px] items-center gap-1 border transition cursor-pointer ${
+                myPendingBoth
+                  ? 'bg-amber-500/25 border-amber-400/60 text-amber-200 animate-pulse'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/35 text-amber-200'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{myPendingBoth ? 'در انتظار تأیید...' : 'درخواست صدا و تصویر'}</span>
+            </button>
+          )}
 
           {self?.camOn && !isDemoCam && (
             <button
@@ -2323,13 +3299,30 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
           <button
             onClick={toggleScreen}
-            title="اشتراک‌گذاری دسکتاپ"
-            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
-              self?.screenOn ? 'bg-violet-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            title={
+              canUseScreen
+                ? 'اشتراک‌گذاری صفحه نمایش'
+                : myPendingScreen
+                  ? 'در انتظار تأیید مدرس (برای لغو کلیک کنید)'
+                  : 'درخواست اجازه اشتراک صفحه از مدرس'
+            }
+            className={`relative px-2.5 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.screenOn
+                ? 'bg-violet-600 text-white'
+                : !canUseScreen && myPendingScreen
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 animate-pulse'
+                  : !canUseScreen
+                    ? 'bg-white/5 hover:bg-amber-500/15 text-slate-300 border border-white/15'
+                    : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
           >
             {self?.screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-            <span className="hidden md:inline">{self?.screenOn ? 'توقف صفحه' : 'اشتراک صفحه'}</span>
+            {!canUseScreen && !self?.screenOn && (
+              <Lock className="w-2.5 h-2.5 absolute top-1 left-1 text-amber-300" />
+            )}
+            <span className="hidden md:inline">
+              {self?.screenOn ? 'توقف صفحه' : !canUseScreen ? (myPendingScreen ? 'در انتظار...' : 'اجازه صفحه') : 'اشتراک صفحه'}
+            </span>
           </button>
 
           <button
@@ -2427,9 +3420,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         >
           <MessageSquare className="w-4 h-4" />
           <span className="hidden sm:inline">پنل کناری</span>
-          {!sidebarOpen && unreadChat > 0 && (
-            <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">
-              {toFaDigits(unreadChat)}
+          {!sidebarOpen && (unreadChat > 0 || (isModerator && permRequests.length > 0)) && (
+            <span
+              className={`absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black flex items-center justify-center ${
+                isModerator && permRequests.length > 0 ? 'bg-amber-400 text-slate-950 animate-pulse' : 'bg-rose-500 text-white'
+              }`}
+            >
+              {toFaDigits(unreadChat + (isModerator ? permRequests.length : 0))}
             </span>
           )}
         </button>

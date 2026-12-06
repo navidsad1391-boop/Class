@@ -10,14 +10,25 @@ import {
   MessageSquare,
   Download,
   VolumeX,
+  Check,
+  X,
+  ShieldCheck,
+  Lock,
 } from 'lucide-react';
-import type { LiveParticipant, RoomRole } from '../../types';
+import type { LiveParticipant, PermissionKind, PermissionRequestItem, RoomRole } from '../../types';
 import { roleLabel, toFaDigits } from '../../utils/format';
 
 interface Props {
   participants: LiveParticipant[];
   selfSocketId: string;
   isModerator: boolean;
+  permRequests?: PermissionRequestItem[];
+  onRespondPermission?: (payload: {
+    targetSocketId: string;
+    kind: PermissionKind;
+    approve: boolean;
+    grantBoth?: boolean;
+  }) => void;
   onUpdateUser: (payload: {
     targetSocketId: string;
     role?: RoomRole;
@@ -26,6 +37,7 @@ interface Props {
     canBoard?: boolean;
     canScreen?: boolean;
     forceMute?: boolean;
+    forceCamOff?: boolean;
     lowerHand?: boolean;
   }) => void;
   onMuteAll: () => void;
@@ -34,17 +46,36 @@ interface Props {
   onExportAttendance: () => void;
 }
 
+export function permKindLabel(kind: PermissionKind): string {
+  switch (kind) {
+    case 'mic':
+      return 'میکروفون (صدا)';
+    case 'cam':
+      return 'دوربین (تصویر)';
+    case 'both':
+      return 'صدا و تصویر';
+    case 'screen':
+      return 'اشتراک صفحه';
+  }
+}
+
 export function ParticipantsPanel({
   participants,
   selfSocketId,
   isModerator,
+  permRequests = [],
+  onRespondPermission,
   onUpdateUser,
   onMuteAll,
   onKick,
   onStartPrivateChat,
   onExportAttendance,
 }: Props) {
+  const pendingSet = new Set(permRequests.map((r) => r.socketId));
   const sorted = [...participants].sort((a, b) => {
+    const aPend = pendingSet.has(a.socketId);
+    const bPend = pendingSet.has(b.socketId);
+    if (aPend !== bPend) return aPend ? -1 : 1;
     if (a.handRaised !== b.handRaised) return a.handRaised ? -1 : 1;
     const rank: Record<RoomRole, number> = { host: 0, operator: 1, presenter: 2, participant: 3, guest: 4 };
     return rank[a.role] - rank[b.role];
@@ -70,16 +101,84 @@ export function ParticipantsPanel({
         </div>
       )}
 
+      {/* Pending Student Permission Requests (pinned for Teacher / Operator) */}
+      {isModerator && permRequests.length > 0 && onRespondPermission && (
+        <div className="p-2.5 border-b border-amber-500/30 bg-amber-500/10 space-y-2 max-h-56 overflow-y-auto shrink-0">
+          <div className="text-[11px] font-extrabold text-amber-300 flex items-center justify-between">
+            <span className="flex items-center gap-1">
+              <Hand className="w-3.5 h-3.5 animate-bounce" />
+              درخواست‌های اجازه ({toFaDigits(permRequests.length)})
+            </span>
+          </div>
+          {permRequests.map((req) => (
+            <div
+              key={req.id}
+              className="p-2 rounded-xl bg-slate-950/80 border border-amber-400/30 space-y-1.5 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-white truncate">{req.userName}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold shrink-0">
+                  {permKindLabel(req.kind)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })
+                  }
+                  className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1 cursor-pointer text-[10px]"
+                >
+                  <Check className="w-3 h-3" /> تأیید
+                </button>
+                {(req.kind === 'mic' || req.kind === 'cam') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRespondPermission({
+                        targetSocketId: req.socketId,
+                        kind: req.kind,
+                        approve: true,
+                        grantBoth: true,
+                      })
+                    }
+                    className="py-1 px-2 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white font-bold cursor-pointer text-[10px] shrink-0"
+                    title="تأیید همزمان میکروفون و دوربین"
+                  >
+                    صدا+تصویر
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRespondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: false })
+                  }
+                  className="py-1 px-2 rounded-lg bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white font-bold flex items-center justify-center cursor-pointer text-[10px]"
+                  title="رد درخواست"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs min-h-0">
         {sorted.map((p) => {
           const isMe = p.socketId === selfSocketId;
+          const isPending = pendingSet.has(p.socketId);
+          const isStudentRole = p.role === 'guest' || p.role === 'participant';
+          const hasAnyMediaPerm = p.canMic || p.canCam || p.canScreen;
           return (
             <div
               key={p.socketId}
               className={`p-2.5 rounded-xl border transition ${
-                p.handRaised
-                  ? 'border-amber-400/50 bg-amber-500/10'
-                  : 'border-white/10 bg-white/[0.03]'
+                isPending
+                  ? 'border-amber-400/70 bg-amber-500/15'
+                  : p.handRaised
+                    ? 'border-amber-400/50 bg-amber-500/10'
+                    : 'border-white/10 bg-white/[0.03]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -95,7 +194,19 @@ export function ParticipantsPanel({
                       <span>{p.name}</span>
                       {isMe && <span className="text-[9px] text-cyan-400">(شما)</span>}
                     </div>
-                    <div className="text-[10px] text-slate-400">{roleLabel(p.role)}</div>
+                    <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">
+                      <span>{roleLabel(p.role)}</span>
+                      {isStudentRole && hasAnyMediaPerm && (
+                        <span className="text-[9px] px-1.5 py-0 rounded bg-emerald-500/20 text-emerald-300 flex items-center gap-0.5">
+                          <ShieldCheck className="w-2.5 h-2.5" /> مجاز
+                        </span>
+                      )}
+                      {isStudentRole && !hasAnyMediaPerm && (
+                        <span className="text-[9px] text-slate-500 flex items-center gap-0.5">
+                          <Lock className="w-2.5 h-2.5" /> نیاز به اجازه
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -135,33 +246,51 @@ export function ParticipantsPanel({
                 <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1">
                     <button
-                      title={p.canMic ? 'گرفتن دسترسی میکروفون' : 'دادن دسترسی میکروفون'}
+                      title={p.canMic ? 'لغو اجازه میکروفون' : 'اجازه میکروفون'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canMic: !p.canMic, forceMute: p.canMic })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canMic ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-slate-500'}`}
+                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canMic ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-white/5 text-slate-500'}`}
                     >
                       <Mic className="w-3 h-3" />
                     </button>
                     <button
-                      title={p.canCam ? 'گرفتن دسترسی دوربین' : 'دادن دسترسی دوربین'}
-                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canCam: !p.canCam })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canCam ? 'bg-cyan-500/20 text-cyan-300' : 'bg-white/5 text-slate-500'}`}
+                      title={p.canCam ? 'لغو اجازه دوربین' : 'اجازه دوربین'}
+                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canCam: !p.canCam, forceCamOff: p.canCam })}
+                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canCam ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35' : 'bg-white/5 text-slate-500'}`}
                     >
                       <Video className="w-3 h-3" />
                     </button>
                     <button
-                      title={p.canScreen ? 'گرفتن اشتراک صفحه' : 'دادن اشتراک صفحه'}
+                      title={p.canScreen ? 'لغو اجازه اشتراک صفحه' : 'اجازه اشتراک صفحه'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canScreen: !p.canScreen })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canScreen ? 'bg-violet-500/20 text-violet-300' : 'bg-white/5 text-slate-500'}`}
+                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canScreen ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35' : 'bg-white/5 text-slate-500'}`}
                     >
                       <Monitor className="w-3 h-3" />
                     </button>
                     <button
-                      title={p.canBoard ? 'گرفتن دسترسی تخته' : 'دادن دسترسی تخته'}
+                      title={p.canBoard ? 'لغو اجازه تخته' : 'اجازه تخته'}
                       onClick={() => onUpdateUser({ targetSocketId: p.socketId, canBoard: !p.canBoard })}
-                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canBoard ? 'bg-amber-500/20 text-amber-300' : 'bg-white/5 text-slate-500'}`}
+                      className={`p-1 rounded text-[10px] cursor-pointer ${p.canBoard ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35' : 'bg-white/5 text-slate-500'}`}
                     >
                       <PenTool className="w-3 h-3" />
                     </button>
+                    {isStudentRole && hasAnyMediaPerm && (
+                      <button
+                        title="لغو همه مجوزهای صدا و تصویر این دانش‌آموز"
+                        onClick={() =>
+                          onUpdateUser({
+                            targetSocketId: p.socketId,
+                            canMic: false,
+                            canCam: false,
+                            canScreen: false,
+                            forceMute: true,
+                            forceCamOff: true,
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[9px] font-bold cursor-pointer"
+                      >
+                        قطع
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
