@@ -109,6 +109,9 @@ export interface LiveRoomState {
   slide: SlideState;
   participants: Map<string, LiveParticipant>;
   permRequests: PermissionRequestItem[];
+  classStarted: boolean;
+  classStartedAt: number | null;
+  waitingGuests: Map<string, { name: string; since: number }>;
   messages: ChatMessage[];
   qa: QAItem[];
   polls: PollItem[];
@@ -186,6 +189,9 @@ function getOrCreateLiveRoom(row: {
       },
       participants: new Map(),
       permRequests: [],
+      classStarted: false,
+      classStartedAt: null,
+      waitingGuests: new Map(),
       messages: [],
       qa: [],
       polls: [],
@@ -201,9 +207,97 @@ function getOrCreateLiveRoom(row: {
   return state;
 }
 
+function buildWaitStatus(room: LiveRoomState) {
+  let teacherPresent = false;
+  let teacherName = '';
+  for (const p of room.participants.values()) {
+    if (isModerator(p.role)) {
+      teacherPresent = true;
+      if (!teacherName) teacherName = p.name;
+    }
+  }
+  const waitingNames = [...room.waitingGuests.values()].map((w) => w.name).slice(0, 20);
+  return {
+    classStarted: room.classStarted,
+    classStartedAt: room.classStartedAt,
+    teacherPresent,
+    teacherName,
+    waitingCount: room.waitingGuests.size,
+    waitingNames,
+  };
+}
+
+function broadcastWaitStatus(io: Server, slug: string, room: LiveRoomState) {
+  const status = buildWaitStatus(room);
+  io.to(`wait:${slug}`).emit('room:status', {
+    classStarted: status.classStarted,
+    classStartedAt: status.classStartedAt,
+    teacherPresent: status.teacherPresent,
+    teacherName: status.teacherName,
+    waitingCount: status.waitingCount,
+  });
+  io.to(slug).emit('room:waiting-updated', {
+    waitingCount: status.waitingCount,
+    waitingNames: status.waitingNames,
+  });
+}
+
 export function setupSocketIO(io: Server) {
   io.on('connection', (socket: Socket) => {
     let currentSlug: string | null = null;
+    let watchingSlug: string | null = null;
+
+    const leaveWaiting = () => {
+      if (!watchingSlug) return;
+      const wRoom = liveRooms.get(watchingSlug);
+      socket.leave(`wait:${watchingSlug}`);
+      if (wRoom && wRoom.waitingGuests.delete(socket.id)) {
+        broadcastWaitStatus(io, watchingSlug, wRoom);
+      }
+      watchingSlug = null;
+    };
+
+    // Lightweight read-only waiting room subscription (leaks ZERO chat/whiteboard/slides/media/participants!)
+    socket.on(
+      'room:watch-status',
+      (
+        payload: { slug: string; guestName?: string },
+        ack?: (res: Record<string, unknown>) => void
+      ) => {
+        const slug = String(payload?.slug || '').trim();
+        const roomRow = db
+          .prepare('SELECT id, slug, max_cameras, recording_enabled, chat_locked FROM rooms WHERE slug = ?')
+          .get(slug) as
+          | { id: number; slug: string; max_cameras: number; recording_enabled: number; chat_locked: number }
+          | undefined;
+        if (!roomRow) {
+          ack?.({ ok: false, error: 'اتاق پیدا نشد.' });
+          return;
+        }
+        leaveWaiting();
+        const room = getOrCreateLiveRoom(roomRow);
+        watchingSlug = slug;
+        socket.join(`wait:${slug}`);
+        const cleanName = String(payload?.guestName || '').trim().slice(0, 60);
+        if (cleanName) {
+          room.waitingGuests.set(socket.id, { name: cleanName, since: Date.now() });
+          broadcastWaitStatus(io, slug, room);
+        }
+        const st = buildWaitStatus(room);
+        ack?.({
+          ok: true,
+          classStarted: st.classStarted,
+          classStartedAt: st.classStartedAt,
+          teacherPresent: st.teacherPresent,
+          teacherName: st.teacherName,
+          waitingCount: st.waitingCount,
+        });
+      }
+    );
+
+    socket.on('room:unwatch-status', () => {
+      leaveWaiting();
+    });
 
     socket.on(
       'room:join',
@@ -315,6 +409,24 @@ export function setupSocketIO(io: Server) {
           }
 
           const room = getOrCreateLiveRoom(roomRow);
+
+          // Strict Waiting-Room Gate: guests & students CANNOT enter until teacher/moderator starts the class!
+          if (!isModerator(role) && !room.classStarted) {
+            const st = buildWaitStatus(room);
+            ack?.({
+              ok: false,
+              code: 'CLASS_NOT_STARTED',
+              waiting: true,
+              classStarted: false,
+              teacherPresent: st.teacherPresent,
+              teacherName: st.teacherName,
+              waitingCount: st.waitingCount,
+              error: 'کلاس هنوز توسط مدرس شروع نشده است. لطفاً تا شروع کلاس منتظر بمانید.',
+            });
+            return;
+          }
+
+          leaveWaiting();
           const attId = Number(
             db
               .prepare(
@@ -367,7 +479,11 @@ export function setupSocketIO(io: Server) {
             activeVideos: countActiveVideos(room),
             globalOnline: newGlobalOnline,
           });
+          if (isModerator(role)) {
+            broadcastWaitStatus(io, roomRow.slug, room);
+          }
 
+          const waitSt = buildWaitStatus(room);
           ack?.({
             ok: true,
             self: participant,
@@ -380,6 +496,10 @@ export function setupSocketIO(io: Server) {
               recordingEnabled: room.recordingEnabled,
               chatLocked: room.chatLocked,
               boardAllowAll: room.boardAllowAll,
+              classStarted: room.classStarted,
+              classStartedAt: room.classStartedAt,
+              waitingCount: waitSt.waitingCount,
+              waitingNames: waitSt.waitingNames,
               wbPage: room.wbPage,
               wbTotalPages: room.wbTotalPages,
               wbBg: room.wbBg,
@@ -488,17 +608,29 @@ export function setupSocketIO(io: Server) {
       if (!room || !room.participants.has(payload.to)) return;
       io.to(payload.to).emit('webrtc:answer', { from: socket.id, sdp: payload.sdp, streamType: payload.streamType || 'cam' });
     });
-    socket.on('webrtc:ice', (payload: { to: string; candidate: unknown; streamType?: 'cam' | 'screen' }) => {
+    socket.on(
+      'webrtc:ice',
+      (payload: { to: string; candidate?: unknown; candidates?: unknown[]; streamType?: 'cam' | 'screen' }) => {
+        if (!currentSlug || !payload?.to) return;
+        const room = liveRooms.get(currentSlug);
+        if (!room || !room.participants.has(payload.to)) return;
+        io.to(payload.to).emit('webrtc:ice', {
+          from: socket.id,
+          candidate: payload.candidate,
+          candidates: Array.isArray(payload.candidates) ? payload.candidates.slice(0, 40) : undefined,
+          streamType: payload.streamType || 'cam',
+        });
+      }
+    );
+    socket.on('webrtc:request-media', (payload: { to: string; streamType?: 'cam' | 'screen'; force?: boolean }) => {
       if (!currentSlug || !payload?.to) return;
       const room = liveRooms.get(currentSlug);
       if (!room || !room.participants.has(payload.to)) return;
-      io.to(payload.to).emit('webrtc:ice', { from: socket.id, candidate: payload.candidate, streamType: payload.streamType || 'cam' });
-    });
-    socket.on('webrtc:request-media', (payload: { to: string; streamType?: 'cam' | 'screen' }) => {
-      if (!currentSlug || !payload?.to) return;
-      const room = liveRooms.get(currentSlug);
-      if (!room || !room.participants.has(payload.to)) return;
-      io.to(payload.to).emit('webrtc:request-media', { from: socket.id, streamType: payload.streamType || 'cam' });
+      io.to(payload.to).emit('webrtc:request-media', {
+        from: socket.id,
+        streamType: payload.streamType || 'cam',
+        force: Boolean(payload.force),
+      });
     });
 
     // Strict-NAT Relay Media Fallback (scoped to same room + strictly permission-gated)
@@ -512,7 +644,7 @@ export function setupSocketIO(io: Server) {
         enabled: Boolean(payload.enabled),
       });
     });
-    socket.on('media:frame', (payload: { to?: string; streamType?: 'cam' | 'screen'; data: string }) => {
+    socket.on('media:frame', (payload: { to?: string; streamType?: 'cam' | 'screen'; data: string; seq?: number }) => {
       if (!currentSlug || typeof payload?.data !== 'string' || payload.data.length > 36_000) return;
       const room = liveRooms.get(currentSlug);
       const sender = room?.participants.get(socket.id);
@@ -522,19 +654,27 @@ export function setupSocketIO(io: Server) {
         if (st === 'screen' && !sender.canScreen) return;
         if (st === 'cam' && !sender.canCam) return;
       }
+      const pkt = { from: socket.id, streamType: st, data: payload.data, seq: payload.seq };
+      // Use volatile emit so congested sockets drop stale video frames instead of building lag!
       if (payload.to && room.participants.has(payload.to)) {
-        io.to(payload.to).emit('media:frame', { from: socket.id, streamType: st, data: payload.data });
+        io.to(payload.to).volatile.emit('media:frame', pkt);
       } else {
-        socket.to(currentSlug).emit('media:frame', { from: socket.id, streamType: st, data: payload.data });
+        socket.to(currentSlug).volatile.emit('media:frame', pkt);
       }
     });
-    socket.on('media:audio-chunk', (payload: { to?: string; pcm: string; sampleRate?: number }) => {
+    socket.on('media:audio-chunk', (payload: { to?: string; pcm: string; sampleRate?: number; seq?: number }) => {
       if (!currentSlug || typeof payload?.pcm !== 'string' || payload.pcm.length > 16_000) return;
       const room = liveRooms.get(currentSlug);
       const sender = room?.participants.get(socket.id);
       if (!room || !sender) return;
       if (!isModerator(sender.role) && !sender.canMic) return;
-      const pkt = { from: socket.id, pcm: payload.pcm, sampleRate: Number(payload.sampleRate) || 8000 };
+      const pkt = {
+        from: socket.id,
+        pcm: payload.pcm,
+        sampleRate: Number(payload.sampleRate) || 8000,
+        seq: payload.seq,
+      };
+      // Voice is small & critical — never use .volatile on audio so a video frame in flight never drops speech!
       if (payload.to && room.participants.has(payload.to)) {
         io.to(payload.to).emit('media:audio-chunk', pkt);
       } else {
@@ -1102,7 +1242,73 @@ export function setupSocketIO(io: Server) {
       }
     );
 
+    // Teacher Start / Pause-End Class Control (gates guest entry strictly!)
+    socket.on(
+      'mod:class-state',
+      (
+        payload: { started: boolean; kickGuests?: boolean },
+        ack?: (res: Record<string, unknown>) => void
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const mod = room?.participants.get(socket.id);
+        if (!room || !mod || !isModerator(mod.role)) {
+          ack?.({ ok: false, error: 'فقط مدرس یا اپراتور می‌تواند کلاس را شروع یا متوقف کند.' });
+          return;
+        }
+        const nextStarted = Boolean(payload?.started);
+        room.classStarted = nextStarted;
+        room.classStartedAt = nextStarted ? room.classStartedAt || Date.now() : null;
+
+        io.to(currentSlug).emit('room:class-state', {
+          started: room.classStarted,
+          startedAt: room.classStartedAt,
+          by: mod.name,
+        });
+
+        // If teacher ends/pauses class with kickGuests !== false, move all non-moderators back to waiting screen
+        if (!nextStarted && payload?.kickGuests !== false) {
+          const toReturn: LiveParticipant[] = [];
+          for (const p of room.participants.values()) {
+            if (!isModerator(p.role)) toReturn.push(p);
+          }
+          for (const g of toReturn) {
+            const gSock = io.sockets.sockets.get(g.socketId);
+            room.participants.delete(g.socketId);
+            room.permRequests = room.permRequests.filter((r) => r.socketId !== g.socketId);
+            const dur = Math.max(1, Math.round((Date.now() - g.joinedAt) / 1000));
+            try {
+              db.prepare(`UPDATE room_attendance SET left_at = datetime('now'), duration_seconds = ? WHERE id = ?`).run(
+                dur,
+                g.attendanceId
+              );
+            } catch {
+              // ignore
+            }
+            if (gSock) {
+              gSock.leave(currentSlug);
+              gSock.emit('room:class-ended', {
+                by: mod.name,
+                reason: `کلاس توسط ${mod.name} متوقف شد. تا شروع مجدد در اتاق انتظار خواهید ماند.`,
+              });
+            }
+          }
+          if (toReturn.length > 0) {
+            io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+            io.to(currentSlug).emit('room:participants-updated', {
+              participants: serializeParticipants(room),
+              activeVideos: countActiveVideos(room),
+            });
+          }
+        }
+
+        broadcastWaitStatus(io, currentSlug, room);
+        ack?.({ ok: true, started: room.classStarted, startedAt: room.classStartedAt });
+      }
+    );
+
     socket.on('room:leave', () => {
+      leaveWaiting();
       if (currentSlug) {
         leaveCurrentRoom(socket, currentSlug, io);
         currentSlug = null;
@@ -1110,6 +1316,7 @@ export function setupSocketIO(io: Server) {
     });
 
     socket.on('disconnect', () => {
+      leaveWaiting();
       if (currentSlug) {
         leaveCurrentRoom(socket, currentSlug, io);
         currentSlug = null;
@@ -1155,4 +1362,7 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
     activeVideos: countActiveVideos(room),
     globalOnline: getLiveStats().totalOnline,
   });
+  if (isModerator(p.role)) {
+    broadcastWaitStatus(io, slug, room);
+  }
 }
