@@ -53,7 +53,7 @@ import { CheckoutModal } from '../components/CheckoutModal';
 import { useBranding } from '../context/BrandingContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { apiFetch, assetUrl, buildAppUrl, buildRoomSharePath, buildRoomShareUrl } from '../utils/api';
+import { apiFetch, assetUrl, buildAppUrl, buildRoomSharePath, buildRoomShareUrl, IS_STATIC_MODE } from '../utils/api';
 import { formatToman, roleLabel, roomTypeLabel, toFaDigits } from '../utils/format';
 import type { CheckoutSelection, Room } from '../types';
 
@@ -242,7 +242,7 @@ export function LandingPage() {
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState('');
 
-  // Step 2: Created class result (ONE dedicated link for the whole school!)
+  // Step 2: Created class result (ONE short dedicated link for the whole school!)
   const [createdClass, setCreatedClass] = useState<{
     room: Room;
     shareUrl: string;
@@ -252,7 +252,12 @@ export function LandingPage() {
     teacherName: string;
     guestPassword: string;
     teacherToken: string;
+    cloudSync?: { saved: boolean; channels: string[] };
   } | null>(null);
+  const [resyncing, setResyncing] = useState(false);
+
+  // Quick join by 6-char class code (or pasted link)
+  const [joinCodeInput, setJoinCodeInput] = useState('');
 
   // Existing classes quick-entry state
   const [selectedSlug, setSelectedSlug] = useState('cyber-security');
@@ -334,6 +339,7 @@ export function LandingPage() {
       const res = await apiFetch<{
         room: Room;
         sharePath: string;
+        cloudSync?: { saved: boolean; channels: string[] };
         teacherToken: string;
         teacher: { name: string; username: string };
       }>('/api/rooms/quick-create', {
@@ -354,7 +360,7 @@ export function LandingPage() {
 
       const shareUrl = buildAppUrl(res.sharePath);
       const qrDataUrl = await QRCode.toDataURL(shareUrl, {
-        width: 240,
+        width: 220,
         margin: 1,
         color: { dark: '#0f172a', light: '#ffffff' },
       }).catch(() => '');
@@ -368,10 +374,11 @@ export function LandingPage() {
         teacherName: res.teacher.name,
         guestPassword: newGuestPass.trim(),
         teacherToken: res.teacherToken,
+        cloudSync: res.cloudSync,
       });
       setSelectedSlug(res.room.slug);
       loadRoomsList();
-      toast('کلاس ساخته شد و لینک اختصاصی مدرسه آماده ارسال است!', 'success');
+      toast('کلاس ساخته شد و لینک کوتاه اختصاصی مدرسه آماده ارسال است!', 'success');
     } catch (err) {
       const msg = (err as Error).message || 'خطا در ساخت کلاس.';
       setCreateErr(msg);
@@ -391,14 +398,47 @@ export function LandingPage() {
     setCreateErr('');
   };
 
+  const handleOpenByCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = joinCodeInput.trim();
+    if (!raw) return;
+    // Accept either a 6-char code (`k7m2p9`) OR a pasted full URL (`.../#/c/k7m2p9` or `.../room/slug`)
+    const m = raw.match(/\/(?:c|room)\/([a-zA-Z0-9-]+)/);
+    const code = (m ? m[1] : raw).replace(/[^a-zA-Z0-9-]/g, '').toLowerCase();
+    if (code.length < 3) {
+      toast('کد کلاس معتبر وارد کنید (مثلاً k7m2p9).', 'error');
+      return;
+    }
+    navigate(`/c/${encodeURIComponent(code)}`);
+  };
+
+  const handleRetryCloudSync = async () => {
+    if (!createdClass || resyncing) return;
+    setResyncing(true);
+    try {
+      const r = await apiFetch<{ cloudSync: { saved: boolean; channels: string[] } }>(
+        `/api/rooms/${encodeURIComponent(createdClass.room.slug)}/sync`,
+        { method: 'POST' }
+      );
+      setCreatedClass((prev) => (prev ? { ...prev, cloudSync: r.cloudSync } : prev));
+      if (r.cloudSync.saved) toast('کلاس با موفقیت روی شبکه ابری ثبت شد!', 'success');
+      else toast('هنوز ارتباط با شبکه ابری برقرار نشد؛ اتصال اینترنت را بررسی کنید.', 'info');
+    } catch {
+      toast('خطا در همگام‌سازی ابری.', 'error');
+    } finally {
+      setResyncing(false);
+    }
+  };
+
   const buildSchoolMessage = () => {
     if (!createdClass) return '';
     const lines = [
       `📚 کلاس آنلاین: ${createdClass.room.title}`,
       createdClass.room.school_name ? `🏫 ${createdClass.room.school_name}` : '',
       createdClass.teacherName ? `👨‍🏫 مدرس: ${createdClass.teacherName}` : '',
+      `🔑 کد کوتاه کلاس: ${createdClass.room.slug}`,
       '',
-      `🔗 لینک اختصاصی ورود به کلاس (مشترک برای مهمان و مدرس):`,
+      `🔗 لینک اختصاصی کوتاه ورود (مشترک برای مهمان و مدرس):`,
       createdClass.shareUrl,
       '',
       `👤 ورود دانش‌آموز / مهمان: تب «ورود مهمان» ← فقط نام خود را وارد کنید${
@@ -564,26 +604,61 @@ export function LandingPage() {
                         </button>
                       </div>
 
-                      {/* ONE Dedicated Share Link */}
-                      <div className="space-y-1.5">
-                        <label className="block text-[11px] text-cyan-300 font-bold">
-                          🔗 لینک اختصاصی واحد (برای ارسال به مدرسه — هم مدرس و هم مهمان):
-                        </label>
+                      {/* ONE Short Dedicated Share Link + 6-char Code */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] text-cyan-300 font-bold">
+                            🔗 لینک کوتاه اختصاصی (هم مدرس و هم مهمان):
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => copyClipboard(createdClass.room.slug, `کد کلاس (${createdClass.room.slug}) کپی شد!`)}
+                            className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-mono font-black text-amber-300 flex items-center gap-1 cursor-pointer"
+                            title="کپی کد کوتاه کلاس"
+                          >
+                            کد: <span dir="ltr">{createdClass.room.slug}</span> <Copy className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           <input
                             readOnly
                             dir="ltr"
                             value={createdClass.shareUrl}
-                            className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-cyan-500/40 font-mono text-[11px] text-cyan-300"
+                            className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-cyan-500/40 font-mono text-xs text-cyan-300"
                           />
                           <button
                             type="button"
-                            onClick={() => copyClipboard(createdClass.shareUrl, 'لینک اختصاصی کلاس کپی شد!')}
+                            onClick={() => copyClipboard(createdClass.shareUrl, 'لینک کوتاه اختصاصی کلاس کپی شد!')}
                             className="px-3.5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
                           >
                             <Copy className="w-3.5 h-3.5" /> کپی لینک
                           </button>
                         </div>
+                        {IS_STATIC_MODE && createdClass.cloudSync && (
+                          <div
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[10px] border ${
+                              createdClass.cloudSync.saved
+                                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                                : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                            }`}
+                          >
+                            <span>
+                              {createdClass.cloudSync.saved
+                                ? `✓ ثبت ابری انجام شد (${toFaDigits(createdClass.cloudSync.channels.length)} سرور) — آماده ورود از هر گوشی و کامپیوتر`
+                                : '⚠ ثبت ابری در حال تکمیل است (برای ورود از دستگاه دیگر روی دکمه بزنید)'}
+                            </span>
+                            {!createdClass.cloudSync.saved && (
+                              <button
+                                type="button"
+                                disabled={resyncing}
+                                onClick={handleRetryCloudSync}
+                                className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 font-bold cursor-pointer shrink-0"
+                              >
+                                {resyncing ? '...' : 'تلاش مجدد'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* QR Code + Credentials */}
@@ -783,10 +858,29 @@ export function LandingPage() {
                     </form>
                   )
                 ) : (
-                  /* TAB 2: EXISTING CLASSES + TEACHER/ADMIN PANEL ACCESS */
+                  /* TAB 2: JOIN BY 6-CHAR CODE + EXISTING CLASSES + TEACHER/ADMIN PANEL ACCESS */
                   <div className="space-y-3.5 text-xs">
+                    <form onSubmit={handleOpenByCode} className="p-2.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 space-y-1.5">
+                      <label className="block text-[11px] text-cyan-300 font-bold">🔑 ورود با کد کوتاه کلاس (یا لینک مدرسه)</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          dir="ltr"
+                          value={joinCodeInput}
+                          onChange={(e) => setJoinCodeInput(e.target.value)}
+                          placeholder="مثلاً: k7m2p9"
+                          className="flex-1 px-3 py-2 rounded-xl bg-slate-950/90 border border-white/15 font-mono text-xs text-white outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-extrabold cursor-pointer shrink-0"
+                        >
+                          باز کردن
+                        </button>
+                      </div>
+                    </form>
+
                     <div>
-                      <label className="block text-[11px] text-slate-300 font-semibold mb-1.5">انتخاب از کلاس‌های ساخته‌شده</label>
+                      <label className="block text-[11px] text-slate-300 font-semibold mb-1.5">یا انتخاب از کلاس‌های این دستگاه</label>
                       <select
                         value={selectedSlug}
                         onChange={(e) => {

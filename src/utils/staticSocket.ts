@@ -1,11 +1,12 @@
 /**
- * Serverless Real-Time Classroom Socket for GitHub Pages static deployment.
- * Mirrors the exact Socket.IO contract of `server/socket.ts` using:
- *  1. BroadcastChannel (0ms same-browser multi-tab sync, works offline)
- *  2. Minimal zero-dependency MQTT v3.1.1 over WSS with automatic failover across public relays
- *     on a private SHA-256 topic derived from the room's dedicated secret relay key (`rk`).
- * Supports real cross-device WebRTC (cam/mic/screen), whiteboard, magic board, slides/Word/image,
- * chat (public & private), Q&A, polls, reactions, hand raises, moderation, and attendance!
+ * Multi-Transport Serverless Real-Time Classroom Socket for GitHub Pages.
+ * Connects to ALL transports SIMULTANEOUSLY (zero split-brain between devices!):
+ *  1. BroadcastChannel (0ms same-browser multi-tab)
+ *  2. Port-443 Nostr Ephemeral WSS Relay Pool (kind 25419 across 5+ relays simultaneously)
+ *  3. Port-443 Trystero Encrypted WebRTC DataChannel Mesh (direct P2P low-latency turbo layer)
+ *  4. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched plain HTTPS POST
+ *  5. Parallel MQTT-over-WSS Pool (EMQX, HiveMQ, Mosquitto, ConnectMQ simultaneously)
+ * All duplicates are filtered cleanly by `mid`!
  */
 import type {
   ChatMessage,
@@ -16,16 +17,33 @@ import type {
   SlideState,
   WhiteboardStroke,
 } from '../types';
-import { hashPasswordSalted, randomId, sha256Hex } from './hash';
+import { hashPasswordSalted, randomId } from './hash';
 import {
+  createNostrSigner,
+  MQTT_BROKERS,
+  mqttDecodePackets,
+  mqttEncodeConnect,
+  mqttEncodePublish,
+  mqttEncodeSubscribe,
+  NOSTR_LIVE_RELAYS,
+  NTFY_BASE,
+  publishRoomMetaToCloud,
+  roomLiveTag,
+  signNostrEvent,
+  type NostrSigner,
+} from './cloudRoomStore';
+import {
+  buildRoomConfigObject,
   closeStaticAttendance,
   getOrgSettingsStatic,
   getStoredRoomBySlug,
   recordStaticAttendance,
+  registerRoomConfigObject,
   verifyLocalRoomTeacherToken,
   verifyLocalUserToken,
   type StoredRoom,
 } from './staticBackend';
+import type { EncodedRoomConfig } from './roomLink';
 
 export interface RoomSocketLike {
   id: string;
@@ -35,248 +53,15 @@ export interface RoomSocketLike {
   disconnect(): void;
 }
 
-const WSS_BROKERS = [
-  { name: 'EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },
-  { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
-  { name: 'Mosquitto', url: 'wss://test.mosquitto.org:8081/mqtt' },
-];
-
-const CHUNK_SIZE = 38_000;
-
-// ---- Minimal OASIS MQTT v3.1.1 binary packet helpers ----
-const te = new TextEncoder();
-const td = new TextDecoder();
-
-function encodeVarLen(len: number): number[] {
-  const out: number[] = [];
-  let x = len;
-  do {
-    let b = x % 128;
-    x = Math.floor(x / 128);
-    if (x > 0) b |= 0x80;
-    out.push(b);
-  } while (x > 0);
-  return out;
+export interface RelayStatusPayload {
+  state: 'connecting' | 'connected' | 'local';
+  count: number;
+  p2pPeers: number;
+  channels: string[];
 }
 
-function encodeMqttStr(s: string): Uint8Array {
-  const bytes = te.encode(s);
-  const out = new Uint8Array(2 + bytes.length);
-  out[0] = (bytes.length >> 8) & 0xff;
-  out[1] = bytes.length & 0xff;
-  out.set(bytes, 2);
-  return out;
-}
-
-function buildPacket(headerByte: number, bodyParts: Uint8Array[]): Uint8Array {
-  let remLen = 0;
-  for (const part of bodyParts) remLen += part.length;
-  const vl = encodeVarLen(remLen);
-  const pkt = new Uint8Array(1 + vl.length + remLen);
-  pkt[0] = headerByte;
-  for (let i = 0; i < vl.length; i++) pkt[1 + i] = vl[i];
-  let off = 1 + vl.length;
-  for (const part of bodyParts) {
-    pkt.set(part, off);
-    off += part.length;
-  }
-  return pkt;
-}
-
-export function mqttEncodeConnect(clientId: string, keepAliveSec = 30): Uint8Array {
-  const proto = encodeMqttStr('MQTT');
-  const flags = new Uint8Array([4, 0x02, (keepAliveSec >> 8) & 0xff, keepAliveSec & 0xff]); // v3.1.1, CleanSession=1
-  const cid = encodeMqttStr(clientId);
-  return buildPacket(0x10, [proto, flags, cid]);
-}
-
-export function mqttEncodeSubscribe(packetId: number, topic: string): Uint8Array {
-  const pid = new Uint8Array([(packetId >> 8) & 0xff, packetId & 0xff]);
-  const t = encodeMqttStr(topic);
-  const qos = new Uint8Array([0]);
-  return buildPacket(0x82, [pid, t, qos]);
-}
-
-export function mqttEncodePublish(topic: string, payload: string): Uint8Array {
-  return buildPacket(0x30, [encodeMqttStr(topic), te.encode(payload)]);
-}
-
-export function mqttDecodePackets(
-  buf: Uint8Array
-): { packets: Array<{ type: number; topic?: string; payload?: string }>; rest: Uint8Array } {
-  const packets: Array<{ type: number; topic?: string; payload?: string }> = [];
-  let off = 0;
-  while (off + 2 <= buf.length) {
-    const header = buf[off];
-    const type = (header >> 4) & 0x0f;
-    let mult = 1;
-    let remLen = 0;
-    let pos = off + 1;
-    let complete = false;
-    while (pos < buf.length && mult <= 128 * 128 * 128) {
-      const b = buf[pos++];
-      remLen += (b & 0x7f) * mult;
-      if ((b & 0x80) === 0) {
-        complete = true;
-        break;
-      }
-      mult *= 128;
-    }
-    if (!complete || pos + remLen > buf.length) break;
-    if (type === 3) {
-      // PUBLISH
-      const qos = (header >> 1) & 0x03;
-      if (remLen >= 2) {
-        const tLen = (buf[pos] << 8) | buf[pos + 1];
-        const tStart = pos + 2;
-        const pStart = tStart + tLen + (qos > 0 ? 2 : 0);
-        if (pStart <= pos + remLen) {
-          packets.push({
-            type,
-            topic: td.decode(buf.subarray(tStart, tStart + tLen)),
-            payload: td.decode(buf.subarray(pStart, pos + remLen)),
-          });
-        }
-      }
-    } else {
-      packets.push({ type });
-    }
-    off = pos + remLen;
-  }
-  return { packets, rest: off === 0 ? buf : buf.slice(off) };
-}
-
-class MiniMqttRelay {
-  private topic: string;
-  private onMsg: (payload: string) => void;
-  private onStatus: (state: 'connecting' | 'connected' | 'local', broker?: string) => void;
-  private ws: WebSocket | null = null;
-  private closed = false;
-  private brokerIdx = 0;
-  private connected = false;
-  private rxBuf: Uint8Array = new Uint8Array(0);
-  private pingTimer: number | null = null;
-  private retryTimer: number | null = null;
-  private connectTimeout: number | null = null;
-  private queue: string[] = [];
-
-  constructor(
-    topic: string,
-    onMsg: (payload: string) => void,
-    onStatus: (state: 'connecting' | 'connected' | 'local', broker?: string) => void
-  ) {
-    this.topic = topic;
-    this.onMsg = onMsg;
-    this.onStatus = onStatus;
-    this.dial();
-  }
-
-  private dial() {
-    if (this.closed) return;
-    const broker = WSS_BROKERS[this.brokerIdx % WSS_BROKERS.length];
-    this.onStatus('connecting', broker.name);
-    try {
-      const ws = new WebSocket(broker.url, 'mqtt');
-      ws.binaryType = 'arraybuffer';
-      this.ws = ws;
-      this.rxBuf = new Uint8Array(0);
-
-      this.connectTimeout = window.setTimeout(() => {
-        if (!this.connected && this.ws === ws) {
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
-        }
-      }, 6500);
-
-      ws.onopen = () => {
-        if (this.closed || this.ws !== ws) return;
-        ws.send(mqttEncodeConnect(`nc_${randomId(14)}`, 28));
-      };
-
-      ws.onmessage = (ev) => {
-        if (this.closed || this.ws !== ws) return;
-        const incoming = new Uint8Array(ev.data as ArrayBuffer);
-        const merged = new Uint8Array(this.rxBuf.length + incoming.length);
-        merged.set(this.rxBuf);
-        merged.set(incoming, this.rxBuf.length);
-        const { packets, rest } = mqttDecodePackets(merged);
-        this.rxBuf = rest;
-
-        for (const pkt of packets) {
-          if (pkt.type === 2) {
-            // CONNACK
-            if (this.connectTimeout) clearTimeout(this.connectTimeout);
-            this.connected = true;
-            ws.send(mqttEncodeSubscribe(1, this.topic));
-            this.onStatus('connected', broker.name);
-            while (this.queue.length > 0) {
-              const raw = this.queue.shift()!;
-              ws.send(mqttEncodePublish(this.topic, raw));
-            }
-            if (this.pingTimer) clearInterval(this.pingTimer);
-            this.pingTimer = window.setInterval(() => {
-              if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-                this.ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
-              }
-            }, 22000);
-          } else if (pkt.type === 3 && pkt.payload) {
-            this.onMsg(pkt.payload);
-          }
-        }
-      };
-
-      ws.onerror = () => {
-        // handled in onclose
-      };
-
-      ws.onclose = () => {
-        if (this.connectTimeout) clearTimeout(this.connectTimeout);
-        if (this.pingTimer) clearInterval(this.pingTimer);
-        this.connected = false;
-        if (this.closed) return;
-        this.brokerIdx += 1;
-        this.onStatus('local');
-        this.retryTimer = window.setTimeout(() => this.dial(), 1800);
-      };
-    } catch {
-      this.brokerIdx += 1;
-      this.onStatus('local');
-      this.retryTimer = window.setTimeout(() => this.dial(), 2500);
-    }
-  }
-
-  publish(payload: string) {
-    if (this.closed) return;
-    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try {
-        this.ws.send(mqttEncodePublish(this.topic, payload));
-      } catch {
-        // ignore transient send error
-      }
-    } else if (this.queue.length < 30) {
-      this.queue.push(payload);
-    }
-  }
-
-  close() {
-    this.closed = true;
-    if (this.connectTimeout) clearTimeout(this.connectTimeout);
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN) this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-  }
-}
+const CHUNK_SIZE = 28_000;
+const NOSTR_LIVE_KIND = 25419;
 
 interface WireEnvelope {
   mid: string;
@@ -288,20 +73,554 @@ interface WireEnvelope {
 
 const AVATAR_COLORS = ['#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#3b82f6'];
 
+// ---- 1. Parallel Nostr Port-443 Ephemeral Relay Pool ----
+class NostrRelayPool {
+  private tag: string;
+  private onMsg: (payload: string) => void;
+  private onChanged: () => void;
+  private onPeerChannelOpen: () => void;
+  private signer: NostrSigner;
+  private closed = false;
+  private openMap = new Map<string, WebSocket>();
+  private allSockets = new Set<WebSocket>();
+  private timers: number[] = [];
+  private targetUrls: string[];
+  private seenEventIds = new Set<string>();
+  private lastLaserAt = 0;
+
+  constructor(
+    tag: string,
+    onMsg: (payload: string) => void,
+    onChanged: () => void,
+    onPeerChannelOpen: () => void
+  ) {
+    this.tag = tag;
+    this.onMsg = onMsg;
+    this.onChanged = onChanged;
+    this.onPeerChannelOpen = onPeerChannelOpen;
+    this.signer = createNostrSigner();
+    // Connect to 6 independent port-443 relays simultaneously so ANY two devices overlap!
+    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 6);
+    for (const url of this.targetUrls) this.connectOne(url, 0);
+  }
+
+  getConnectedNames(): string[] {
+    return [...this.openMap.keys()].map((u) => {
+      try {
+        return new URL(u).hostname;
+      } catch {
+        return u;
+      }
+    });
+  }
+
+  private connectOne(url: string, attempt: number) {
+    if (this.closed) return;
+    try {
+      const ws = new WebSocket(url);
+      this.allSockets.add(ws);
+      let announced = false;
+      const subId = `r_${randomId(6)}`;
+
+      const dialTimeout = window.setTimeout(() => {
+        if (ws.readyState === WebSocket.CONNECTING) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, 7000);
+      this.timers.push(dialTimeout);
+
+      ws.onopen = () => {
+        clearTimeout(dialTimeout);
+        if (this.closed) {
+          ws.close();
+          return;
+        }
+        this.openMap.set(url, ws);
+        const since = Math.max(0, Math.floor(Date.now() / 1000) - 90);
+        try {
+          ws.send(JSON.stringify(['REQ', subId, { kinds: [NOSTR_LIVE_KIND], '#x': [this.tag], since }]));
+        } catch {
+          // ignore
+        }
+        this.onChanged();
+        const t = window.setTimeout(() => {
+          if (!announced && !this.closed && ws.readyState === WebSocket.OPEN) {
+            announced = true;
+            this.onPeerChannelOpen();
+          }
+        }, 450);
+        this.timers.push(t);
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.closed) return;
+        try {
+          const arr = JSON.parse(String(ev.data));
+          if (!Array.isArray(arr)) return;
+          if (arr[0] === 'EVENT' && arr[2]?.id && typeof arr[2].content === 'string') {
+            if (this.seenEventIds.has(arr[2].id)) return;
+            this.seenEventIds.add(arr[2].id);
+            if (this.seenEventIds.size > 1000) {
+              const first = this.seenEventIds.values().next().value;
+              if (first) this.seenEventIds.delete(first);
+            }
+            this.onMsg(arr[2].content);
+          } else if (arr[0] === 'EOSE' && !announced) {
+            announced = true;
+            this.onPeerChannelOpen();
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onerror = () => {
+        clearTimeout(dialTimeout);
+      };
+
+      ws.onclose = () => {
+        clearTimeout(dialTimeout);
+        this.allSockets.delete(ws);
+        if (this.openMap.get(url) === ws) {
+          this.openMap.delete(url);
+          this.onChanged();
+        }
+        if (this.closed) return;
+        // Rotate failed relay across backup list after 2 failures
+        const nextUrl =
+          attempt >= 2
+            ? NOSTR_LIVE_RELAYS[(NOSTR_LIVE_RELAYS.indexOf(url) + 1) % NOSTR_LIVE_RELAYS.length]
+            : url;
+        const delay = Math.min(18_000, 2200 * (attempt + 1));
+        const rt = window.setTimeout(() => this.connectOne(nextUrl, attempt + 1), delay);
+        this.timers.push(rt);
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  publish(raw: string, eventName: string) {
+    if (this.closed || this.openMap.size === 0) return;
+    if (eventName === 'wb:laser') {
+      const now = Date.now();
+      if (now - this.lastLaserAt < 280) return;
+      this.lastLaserAt = now;
+    }
+    // Keep Nostr ephemeral event content under ~48KB (chunking already runs at 28KB)
+    signNostrEvent(NOSTR_LIVE_KIND, [['x', this.tag]], raw, this.signer)
+      .then((signed) => {
+        if (this.closed) return;
+        this.seenEventIds.add(signed.id);
+        const frame = JSON.stringify(['EVENT', signed]);
+        for (const ws of this.openMap.values()) {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(frame);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  close() {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    for (const ws of this.allSockets) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.allSockets.clear();
+    this.openMap.clear();
+  }
+}
+
+// ---- 2. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST ----
+class NtfyPort443Channel {
+  private topic: string;
+  private onMsg: (payload: string) => void;
+  private onChanged: () => void;
+  private onOpenAnnounce: () => void;
+  private ws: WebSocket | null = null;
+  private es: EventSource | null = null;
+  private closed = false;
+  private connected = false;
+  private mode: 'ws' | 'sse' | '' = '';
+  private batchQueue: string[] = [];
+  private flushTimer: number | null = null;
+  private retryTimer: number | null = null;
+  private rateLimitedUntil = 0;
+
+  constructor(
+    topic: string,
+    onMsg: (payload: string) => void,
+    onChanged: () => void,
+    onOpenAnnounce: () => void
+  ) {
+    this.topic = topic;
+    this.onMsg = onMsg;
+    this.onChanged = onChanged;
+    this.onOpenAnnounce = onOpenAnnounce;
+    this.connectWs();
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  label(): string {
+    return this.mode === 'sse' ? 'ntfy-HTTPS' : 'ntfy-443';
+  }
+
+  private handleIncomingJson(raw: string) {
+    try {
+      const obj = JSON.parse(raw) as { event?: string; message?: string };
+      if (obj.event === 'open') {
+        if (!this.connected) {
+          this.connected = true;
+          this.onChanged();
+          this.onOpenAnnounce();
+        }
+      } else if (obj.event === 'message' && typeof obj.message === 'string') {
+        const body = obj.message;
+        try {
+          const maybeBatch = JSON.parse(body);
+          if (maybeBatch && Array.isArray(maybeBatch.__b)) {
+            for (const item of maybeBatch.__b) {
+              if (typeof item === 'string') this.onMsg(item);
+            }
+            return;
+          }
+        } catch {
+          // single message
+        }
+        this.onMsg(body);
+      }
+    } catch {
+      // ignore keepalive / non-json
+    }
+  }
+
+  private connectWs() {
+    if (this.closed) return;
+    try {
+      const ws = new WebSocket(`wss://ntfy.sh/${this.topic}/ws?since=30s`);
+      this.ws = ws;
+      const fallbackTimer = window.setTimeout(() => {
+        if (!this.connected && this.ws === ws && !this.closed) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          this.connectSse();
+        }
+      }, 4500);
+
+      ws.onopen = () => {
+        clearTimeout(fallbackTimer);
+        if (this.closed) return;
+        this.mode = 'ws';
+        this.connected = true;
+        this.onChanged();
+        this.onOpenAnnounce();
+      };
+      ws.onmessage = (ev) => this.handleIncomingJson(String(ev.data));
+      ws.onclose = () => {
+        clearTimeout(fallbackTimer);
+        if (this.ws === ws) this.ws = null;
+        if (this.connected && this.mode === 'ws') {
+          this.connected = false;
+          this.mode = '';
+          this.onChanged();
+        }
+        if (!this.closed && !this.es) {
+          this.retryTimer = window.setTimeout(() => this.connectSse(), 2000);
+        }
+      };
+    } catch {
+      this.connectSse();
+    }
+  }
+
+  private connectSse() {
+    if (this.closed || typeof EventSource === 'undefined') return;
+    try {
+      const es = new EventSource(`${NTFY_BASE}/${this.topic}/sse?since=30s`);
+      this.es = es;
+      es.onopen = () => {
+        if (this.closed) return;
+        this.mode = 'sse';
+        this.connected = true;
+        this.onChanged();
+        this.onOpenAnnounce();
+      };
+      es.onmessage = (ev) => this.handleIncomingJson(String(ev.data));
+      es.onerror = () => {
+        es.close();
+        if (this.es === es) this.es = null;
+        if (this.connected && this.mode === 'sse') {
+          this.connected = false;
+          this.mode = '';
+          this.onChanged();
+        }
+        if (!this.closed) {
+          this.retryTimer = window.setTimeout(() => this.connectWs(), 6000);
+        }
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  enqueue(raw: string, eventName: string, hasOtherOnlineRelay: boolean) {
+    if (this.closed || Date.now() < this.rateLimitedUntil) return;
+    // Never waste ntfy rate quota on high-frequency laser pointers or redundant heartbeats
+    if (eventName === 'wb:laser') return;
+    if (eventName === 'hb' && hasOtherOnlineRelay) return;
+    // ntfy message body cap is ~4KB inline (larger turns into attachment) — skip oversized chunks when other relays exist
+    if (raw.length > 3600) return;
+
+    if (this.batchQueue.length < 40) this.batchQueue.push(raw);
+    if (!this.flushTimer) {
+      this.flushTimer = window.setTimeout(() => this.flush(), 550);
+    }
+  }
+
+  private flush() {
+    this.flushTimer = null;
+    if (this.closed || this.batchQueue.length === 0 || Date.now() < this.rateLimitedUntil) return;
+
+    // Pack as many queued messages as fit cleanly under 3800 bytes in ONE HTTPS POST
+    const batch: string[] = [];
+    let size = 10;
+    while (this.batchQueue.length > 0) {
+      const next = this.batchQueue[0];
+      if (batch.length > 0 && size + next.length + 12 > 3800) break;
+      batch.push(this.batchQueue.shift()!);
+      size += next.length + 12;
+    }
+
+    const body = batch.length === 1 ? batch[0] : JSON.stringify({ __b: batch });
+    fetch(`${NTFY_BASE}/${this.topic}`, {
+      method: 'POST',
+      body,
+    })
+      .then((res) => {
+        if (res.status === 429) {
+          this.rateLimitedUntil = Date.now() + 25_000;
+          this.batchQueue = [];
+        }
+      })
+      .catch(() => {});
+
+    if (this.batchQueue.length > 0 && !this.closed) {
+      this.flushTimer = window.setTimeout(() => this.flush(), 900);
+    }
+  }
+
+  close() {
+    this.closed = true;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    try {
+      this.ws?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      this.es?.close();
+    } catch {
+      // ignore
+    }
+    this.ws = null;
+    this.es = null;
+  }
+}
+
+// ---- 3. Parallel MQTT-over-WSS Pool (ALL reachable brokers simultaneously!) ----
+class ParallelMqttPool {
+  private topic: string;
+  private onMsg: (payload: string) => void;
+  private onChanged: () => void;
+  private onSubscribed: () => void;
+  private closed = false;
+  private openMap = new Map<string, WebSocket>();
+  private allSockets = new Set<WebSocket>();
+  private timers: number[] = [];
+
+  constructor(
+    topic: string,
+    onMsg: (payload: string) => void,
+    onChanged: () => void,
+    onSubscribed: () => void
+  ) {
+    this.topic = topic;
+    this.onMsg = onMsg;
+    this.onChanged = onChanged;
+    this.onSubscribed = onSubscribed;
+    for (const broker of MQTT_BROKERS) this.dial(broker.name, broker.url, true, 0);
+  }
+
+  getConnectedNames(): string[] {
+    return [...this.openMap.keys()];
+  }
+
+  private dial(name: string, url: string, withProto: boolean, attempt: number) {
+    if (this.closed) return;
+    try {
+      const ws = withProto ? new WebSocket(url, 'mqtt') : new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      this.allSockets.add(ws);
+      let rx: Uint8Array = new Uint8Array(0);
+      let pingTimer: number | null = null;
+      let subscribed = false;
+
+      const dialTimeout = window.setTimeout(() => {
+        if (!subscribed && ws.readyState === WebSocket.CONNECTING) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, 6500);
+      this.timers.push(dialTimeout);
+
+      ws.onopen = () => {
+        clearTimeout(dialTimeout);
+        if (this.closed) {
+          ws.close();
+          return;
+        }
+        ws.send(mqttEncodeConnect(`nc_${randomId(14)}`, 28));
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.closed) return;
+        const inc = new Uint8Array(ev.data as ArrayBuffer);
+        const merged = new Uint8Array(rx.length + inc.length);
+        merged.set(rx);
+        merged.set(inc, rx.length);
+        const { packets, rest } = mqttDecodePackets(merged);
+        rx = rest;
+
+        for (const pkt of packets) {
+          if (pkt.type === 2) {
+            // CONNACK -> subscribe to room topic
+            ws.send(mqttEncodeSubscribe(1, this.topic));
+            pingTimer = window.setInterval(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(new Uint8Array([0xc0, 0x00]));
+              }
+            }, 22_000);
+            // Fallback in case SUBACK is delayed
+            const st = window.setTimeout(() => {
+              if (!subscribed && !this.closed && ws.readyState === WebSocket.OPEN) {
+                subscribed = true;
+                this.openMap.set(name, ws);
+                this.onChanged();
+                this.onSubscribed();
+              }
+            }, 400);
+            this.timers.push(st);
+          } else if (pkt.type === 9) {
+            // SUBACK -> guaranteed subscribed!
+            if (!subscribed) {
+              subscribed = true;
+              this.openMap.set(name, ws);
+              this.onChanged();
+              this.onSubscribed();
+            }
+          } else if (pkt.type === 3 && pkt.payload) {
+            this.onMsg(pkt.payload);
+          }
+        }
+      };
+
+      ws.onerror = () => clearTimeout(dialTimeout);
+      ws.onclose = () => {
+        clearTimeout(dialTimeout);
+        if (pingTimer) clearInterval(pingTimer);
+        this.allSockets.delete(ws);
+        if (this.openMap.get(name) === ws) {
+          this.openMap.delete(name);
+          this.onChanged();
+        }
+        if (this.closed) return;
+        const delay = Math.min(30_000, 3500 * (attempt + 1));
+        const rt = window.setTimeout(() => this.dial(name, url, attempt === 0 ? !withProto : true, attempt + 1), delay);
+        this.timers.push(rt);
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  publish(raw: string) {
+    if (this.closed || this.openMap.size === 0) return;
+    const pkt = mqttEncodePublish(this.topic, raw, false);
+    for (const ws of this.openMap.values()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(pkt);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  close() {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    for (const ws of this.allSockets) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array([0xe0, 0x00]));
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.allSockets.clear();
+    this.openMap.clear();
+  }
+}
+
 export function createStaticRoomSocket(): RoomSocketLike {
   const id = `peer_${randomId(10)}`;
   const listeners = new Map<string, Set<(...args: any[]) => void>>();
   const seenMids = new Set<string>();
-  const chunkBuckets = new Map<string, { total: number; parts: string[]; ts: number }>();
+  const chunkBuckets = new Map<string, { total: number; parts: Array<string | undefined>; ts: number }>();
 
   let disconnected = false;
   let roomRow: StoredRoom | null = null;
   let self: LiveParticipant | null = null;
+
   let bc: BroadcastChannel | null = null;
-  let relay: MiniMqttRelay | null = null;
+  let nostrPool: NostrRelayPool | null = null;
+  let ntfyChan: NtfyPort443Channel | null = null;
+  let mqttPool: ParallelMqttPool | null = null;
+  let trysteroSend: ((data: string) => Promise<void>) | null = null;
+  let trysteroLeave: (() => Promise<void>) | null = null;
+  let trysteroPeerCount = 0;
+
   let heartbeatTimer: number | null = null;
   let pruneTimer: number | null = null;
   let syncedOnce = false;
+  let lastAnnounceAt = 0;
 
   const peers = new Map<string, { p: LiveParticipant; lastSeen: number }>();
   let strokes: WhiteboardStroke[] = [];
@@ -340,6 +659,35 @@ export function createStaticRoomSocket(): RoomSocketLike {
     }
   };
 
+  const emitRelayStatus = () => {
+    const channels: string[] = [];
+    const nList = nostrPool?.getConnectedNames() || [];
+    const mList = mqttPool?.getConnectedNames() || [];
+    if (nList.length > 0) channels.push(`Nostr (${nList.length})`);
+    if (ntfyChan?.isConnected()) channels.push(ntfyChan.label());
+    if (mList.length > 0) channels.push(`MQTT: ${mList.join(', ')}`);
+    if (trysteroPeerCount > 0) channels.push(`P2P (${trysteroPeerCount})`);
+    const count = nList.length + mList.length + (ntfyChan?.isConnected() ? 1 : 0) + (trysteroPeerCount > 0 ? 1 : 0);
+    const payload: RelayStatusPayload = {
+      state: count > 0 ? 'connected' : 'connecting',
+      count,
+      p2pPeers: trysteroPeerCount,
+      channels,
+    };
+    trigger('relay:status', payload);
+  };
+
+  const announcePresence = (force = false) => {
+    if (!self || disconnected) return;
+    const now = Date.now();
+    if (!force && now - lastAnnounceAt < 900) return;
+    lastAnnounceAt = now;
+    sendWire('hello', { participant: self });
+    if (roomRow && roomRow.title.startsWith('کلاس آنلاین (')) {
+      sendWire('meta-req', {});
+    }
+  };
+
   const isMod = (p: LiveParticipant | null) => Boolean(p && (p.role === 'host' || p.role === 'operator'));
   const canPresent = (p: LiveParticipant | null) =>
     Boolean(p && (p.role === 'host' || p.role === 'operator' || p.role === 'presenter'));
@@ -363,42 +711,51 @@ export function createStaticRoomSocket(): RoomSocketLike {
     return n;
   };
 
+  const fanOutFrame = (frame: string, evName: string) => {
+    // 1. Same-browser multi-tab
+    try {
+      bc?.postMessage(frame);
+    } catch {
+      // ignore
+    }
+    // 2. Direct P2P WebRTC DataChannel (Trystero) — fastest when peers are already linked!
+    if (trysteroSend && trysteroPeerCount > 0) {
+      trysteroSend(frame).catch(() => {});
+    }
+    // 3. Port-443 Nostr ephemeral WSS relays (all connected simultaneously!)
+    nostrPool?.publish(frame, evName);
+    // 4. Parallel MQTT WSS pool (all connected simultaneously!)
+    mqttPool?.publish(frame);
+    // 5. Port-443 ntfy.sh HTTPS batched fallback
+    const hasOther = (nostrPool?.getConnectedNames().length || 0) > 0 || (mqttPool?.getConnectedNames().length || 0) > 0 || trysteroPeerCount > 0;
+    ntfyChan?.enqueue(frame, evName, hasOther);
+  };
+
   const sendWire = (ev: string, d: any, to?: string) => {
     if (disconnected) return;
     const env: WireEnvelope = { mid: `${id}_${randomId(8)}`, from: id, ev, d };
     if (to) env.to = to;
     seenMids.add(env.mid);
-    if (seenMids.size > 800) {
+    if (seenMids.size > 1200) {
       const first = seenMids.values().next().value;
       if (first) seenMids.delete(first);
     }
     const raw = JSON.stringify(env);
 
-    // Local cross-tab channel
-    try {
-      bc?.postMessage(raw);
-    } catch {
-      // ignore
-    }
-
-    // Remote WSS MQTT broker (auto-chunk payloads > 38KB so images/Word docs flow cleanly)
-    if (relay) {
-      if (raw.length <= CHUNK_SIZE) {
-        relay.publish(raw);
-      } else {
-        const cid = randomId(10);
-        const total = Math.ceil(raw.length / CHUNK_SIZE);
-        for (let i = 0; i < total; i++) {
-          relay.publish(
-            JSON.stringify({
-              __c: cid,
-              i,
-              n: total,
-              f: id,
-              p: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
-            })
-          );
-        }
+    if (raw.length <= CHUNK_SIZE) {
+      fanOutFrame(raw, ev);
+    } else {
+      const cid = randomId(10);
+      const total = Math.ceil(raw.length / CHUNK_SIZE);
+      for (let i = 0; i < total; i++) {
+        const chunkFrame = JSON.stringify({
+          __c: cid,
+          i,
+          n: total,
+          f: id,
+          p: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        });
+        fanOutFrame(chunkFrame, ev);
       }
     }
   };
@@ -412,16 +769,26 @@ export function createStaticRoomSocket(): RoomSocketLike {
       return;
     }
 
-    // Reassemble chunked message
+    // Reassemble chunked large message (slides / Word docs / images)
     if (parsed && typeof parsed.__c === 'string') {
       if (parsed.f === id) return;
+      const total = Number(parsed.n);
+      const idx = Number(parsed.i);
+      if (!Number.isFinite(total) || total <= 0 || total > 64 || idx < 0 || idx >= total) return;
       let b = chunkBuckets.get(parsed.__c);
       if (!b) {
-        b = { total: Number(parsed.n), parts: new Array(Number(parsed.n)), ts: Date.now() };
+        b = { total, parts: new Array<string | undefined>(total).fill(undefined), ts: Date.now() };
         chunkBuckets.set(parsed.__c, b);
       }
-      b.parts[Number(parsed.i)] = String(parsed.p || '');
-      if (b.parts.every((x) => typeof x === 'string')) {
+      b.parts[idx] = String(parsed.p ?? '');
+      let complete = true;
+      for (let k = 0; k < total; k++) {
+        if (typeof b.parts[k] !== 'string') {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) {
         chunkBuckets.delete(parsed.__c);
         handleRaw(b.parts.join(''));
       }
@@ -438,24 +805,51 @@ export function createStaticRoomSocket(): RoomSocketLike {
     if (existingPeer) existingPeer.lastSeen = Date.now();
 
     switch (env.ev) {
+      case 'meta-req': {
+        if (roomRow && !roomRow.title.startsWith('کلاس آنلاین (')) {
+          sendWire('meta-res', { cfg: buildRoomConfigObject(roomRow) }, env.from);
+        }
+        break;
+      }
+      case 'meta-res': {
+        const cfg = env.d?.cfg as EncodedRoomConfig | undefined;
+        if (cfg && roomRow && cfg.s.toLowerCase() === roomRow.slug.toLowerCase()) {
+          roomRow = registerRoomConfigObject(cfg);
+          trigger('room:meta-updated', { title: roomRow.title, maxCameras: roomRow.max_cameras, roomType: roomRow.room_type });
+        }
+        break;
+      }
       case 'hello': {
         const p = env.d?.participant as LiveParticipant | undefined;
         if (!p || p.socketId === id) return;
         const isNew = !peers.has(p.socketId);
         peers.set(p.socketId, { p, lastSeen: Date.now() });
         const list = getParticipantsList();
+        // Always answer hello with our latest state so late-joining devices on ANY transport see us!
+        sendWire('here', { participant: self }, p.socketId);
+        const oldest = list[0];
+        if (self.role === 'host' || (oldest && oldest.socketId === id)) {
+          sendWire(
+            'sync-res',
+            {
+              strokes,
+              wbPage,
+              wbTotalPages,
+              wbBg,
+              boardAllowAll,
+              chatLocked,
+              slide,
+              messages: messages.slice(-60),
+              qa,
+              polls,
+              isRecording,
+              recordingBy,
+              cfg: roomRow && !roomRow.title.startsWith('کلاس آنلاین (') ? buildRoomConfigObject(roomRow) : undefined,
+            },
+            p.socketId
+          );
+        }
         if (isNew) {
-          // Introduce ourselves back right away
-          sendWire('here', { participant: self }, p.socketId);
-          // Respond with state snapshot if we're host or earliest joiner
-          const oldest = list[0];
-          if (self.role === 'host' || (oldest && oldest.socketId === id)) {
-            sendWire(
-              'sync-res',
-              { strokes, wbPage, wbTotalPages, wbBg, boardAllowAll, chatLocked, slide, messages: messages.slice(-60), qa, polls, isRecording, recordingBy },
-              p.socketId
-            );
-          }
           trigger('room:user-joined', {
             participant: p,
             participants: list,
@@ -475,6 +869,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
         peers.set(p.socketId, { p, lastSeen: Date.now() });
         const list = getParticipantsList();
         if (isNew) {
+          // Reply once on discovering via heartbeat so both sides have each other right away!
+          if (env.ev === 'hb') sendWire('here', { participant: self }, p.socketId);
           trigger('room:user-joined', {
             participant: p,
             participants: list,
@@ -499,10 +895,14 @@ export function createStaticRoomSocket(): RoomSocketLike {
         break;
       }
       case 'sync-res': {
+        if (env.d?.cfg && roomRow && roomRow.title.startsWith('کلاس آنلاین (')) {
+          roomRow = registerRoomConfigObject(env.d.cfg as EncodedRoomConfig);
+          trigger('room:meta-updated', { title: roomRow.title, maxCameras: roomRow.max_cameras, roomType: roomRow.room_type });
+        }
         if (syncedOnce) return;
         syncedOnce = true;
         const s = env.d;
-        if (Array.isArray(s.strokes)) {
+        if (Array.isArray(s.strokes) && s.strokes.length > 0) {
           strokes = s.strokes;
           trigger('wb:sync', { strokes });
         }
@@ -543,66 +943,72 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'p:update': {
         const p = env.d?.participant as LiveParticipant | undefined;
         if (!p || p.socketId === id) return;
+        const isNew = !peers.has(p.socketId);
         peers.set(p.socketId, { p, lastSeen: Date.now() });
-        trigger('room:participants-updated', {
-          participants: getParticipantsList(),
-          activeVideos: countActiveVideos(),
-        });
+        const list = getParticipantsList();
+        if (isNew) {
+          trigger('room:user-joined', {
+            participant: p,
+            participants: list,
+            activeVideos: countActiveVideos(),
+            globalOnline: list.length,
+          });
+        } else {
+          trigger('room:participants-updated', { participants: list, activeVideos: countActiveVideos() });
+        }
         break;
       }
-      case 'user:hand-raised': {
+      case 'user:hand-raised':
         trigger('user:hand-raised', env.d);
         break;
-      }
-      case 'room:reaction': {
+      case 'room:reaction':
         trigger('room:reaction', env.d);
         break;
-      }
       case 'chat:message': {
         const msg = env.d as ChatMessage;
-        messages = [...messages.slice(-149), msg];
-        trigger('chat:message', msg);
+        if (!messages.some((m) => m.id === msg.id)) {
+          messages = [...messages.slice(-149), msg];
+          trigger('chat:message', msg);
+        }
         break;
       }
-      case 'qa:updated': {
+      case 'qa:updated':
         qa = env.d as QAItem[];
         trigger('qa:updated', qa);
         break;
-      }
-      case 'poll:updated': {
+      case 'poll:updated':
         polls = env.d as PollItem[];
         trigger('poll:updated', polls);
         break;
-      }
       case 'wb:stroke': {
         const st = env.d as WhiteboardStroke;
-        strokes = [...strokes, st];
-        trigger('wb:stroke', st);
+        if (!strokes.some((x) => x.id === st.id)) {
+          strokes = [...strokes, st];
+          trigger('wb:stroke', st);
+        }
         break;
       }
-      case 'wb:sync': {
+      case 'wb:sync':
         strokes = (env.d?.strokes || []) as WhiteboardStroke[];
         trigger('wb:sync', { strokes });
         break;
-      }
-      case 'wb:config': {
+      case 'wb:config':
         wbPage = env.d.wbPage ?? wbPage;
         wbTotalPages = env.d.wbTotalPages ?? wbTotalPages;
         wbBg = env.d.wbBg ?? wbBg;
         boardAllowAll = Boolean(env.d.boardAllowAll);
         trigger('wb:config', { wbPage, wbTotalPages, wbBg, boardAllowAll });
         break;
-      }
       case 'wb:laser': {
         const sender = peers.get(env.from)?.p;
-        if (sender && (canPresent(sender) || boardAllowAll)) {
+        if (!sender || canPresent(sender) || boardAllowAll) {
           trigger('wb:laser', { ...env.d, socketId: env.from });
         }
         break;
       }
       case 'slide:update': {
         const sender = peers.get(env.from)?.p;
-        if (sender && canPresent(sender)) {
+        if (!sender || canPresent(sender)) {
           slide = { ...slide, ...env.d };
           trigger('slide:update', slide);
         }
@@ -616,12 +1022,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
         break;
       }
-      case 'rec:status': {
+      case 'rec:status':
         isRecording = Boolean(env.d.isRecording);
         recordingBy = String(env.d.recordingBy || '');
         trigger('rec:status', { isRecording, recordingBy });
         break;
-      }
       case 'mod:apply': {
         const sender = peers.get(env.from)?.p;
         if (!sender || !isMod(sender)) return;
@@ -672,10 +1077,9 @@ export function createStaticRoomSocket(): RoomSocketLike {
       }
       case 'webrtc:offer':
       case 'webrtc:answer':
-      case 'webrtc:ice': {
+      case 'webrtc:ice':
         trigger(env.ev, { ...env.d, from: env.from });
         break;
-      }
     }
   };
 
@@ -691,9 +1095,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
     disconnected = true;
     window.removeEventListener('beforeunload', onUnload);
     if (self) {
+      const byeFrame = JSON.stringify({ mid: `${id}_bye`, from: id, ev: 'bye', d: {} });
       try {
-        bc?.postMessage(JSON.stringify({ mid: `${id}_bye`, from: id, ev: 'bye', d: {} }));
-        relay?.publish(JSON.stringify({ mid: `${id}_bye`, from: id, ev: 'bye', d: {} }));
+        bc?.postMessage(byeFrame);
+        nostrPool?.publish(byeFrame, 'bye');
+        mqttPool?.publish(byeFrame);
+        trysteroSend?.(byeFrame).catch(() => {});
       } catch {
         // ignore
       }
@@ -702,9 +1109,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (pruneTimer) clearInterval(pruneTimer);
     bc?.close();
-    relay?.close();
+    nostrPool?.close();
+    ntfyChan?.close();
+    mqttPool?.close();
+    trysteroLeave?.().catch(() => {});
     bc = null;
-    relay = null;
+    nostrPool = null;
+    ntfyChan = null;
+    mqttPool = null;
+    trysteroSend = null;
+    trysteroLeave = null;
   };
 
   const socket: RoomSocketLike = {
@@ -721,7 +1135,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     },
     emit(event, ...args) {
       const ack = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
-      const payload = ack ? args[0] : args[0];
+      const payload = args[0];
 
       if (event === 'room:join') {
         const { slug, token, guestName, password } = (payload || {}) as {
@@ -732,7 +1146,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
         };
         const r = getStoredRoomBySlug(slug);
         if (!r) {
-          ack?.({ ok: false, error: 'این کلاس پیدا نشد. لطفاً لینک اختصاصی کامل مدرسه را باز کنید.' });
+          ack?.({ ok: false, error: 'اطلاعات این کلاس هنوز بارگذاری نشده است. یک لحظه صبر کرده و دوباره بزنید.' });
           return;
         }
         const roomTeacher = verifyLocalRoomTeacherToken(token, r.slug);
@@ -752,7 +1166,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
           avatarColor = '#8b5cf6';
           isGuest = false;
         } else if (authUser) {
-          role = authUser.role === 'admin' || authUser.id === r.owner_id ? 'host' : authUser.role === 'operator' ? 'operator' : 'participant';
+          role =
+            authUser.role === 'admin' || authUser.id === r.owner_id
+              ? 'host'
+              : authUser.role === 'operator'
+                ? 'operator'
+                : 'participant';
           name = authUser.name;
           email = authUser.email;
           userId = authUser.id;
@@ -798,38 +1217,88 @@ export function createStaticRoomSocket(): RoomSocketLike {
           joinedAt: Date.now(),
         };
 
-        const org = getOrgSettingsStatic();
-        const topicHash = sha256Hex(`nc_room_v1:${r.slug}:${r.relay_key}`).slice(0, 32);
-        const topic = `navidclass/v1/r/${topicHash}`;
+        // Re-heal cloud metadata quietly whenever host enters so the 6-char short link stays fresh everywhere!
+        if (role === 'host' && !r.title.startsWith('کلاس آنلاین (')) {
+          void publishRoomMetaToCloud(buildRoomConfigObject(r), 4000);
+        }
 
-        // 1. Instant local BroadcastChannel
+        const org = getOrgSettingsStatic();
+        const liveTag = roomLiveTag(r.slug, r.relay_key);
+        const mqttTopic = `navidclass/v2/r/${liveTag}`;
+
+        // 1. Instant same-browser BroadcastChannel
         if (typeof BroadcastChannel !== 'undefined') {
-          bc = new BroadcastChannel(topic);
+          bc = new BroadcastChannel(mqttTopic);
           bc.onmessage = (e) => {
             if (typeof e.data === 'string') handleRaw(e.data);
           };
         }
 
-        // 2. Cross-device WSS MQTT signaling relay (automatic failover across 3 public brokers)
-        relay = new MiniMqttRelay(topic, handleRaw, (state, broker) => {
-          trigger('relay:status', { state, broker });
-          if (state === 'connected' && self) {
-            sendWire('hello', { participant: self });
-          }
-        });
+        // 2. Port-443 Nostr Ephemeral Relay Pool (6 independent port-443 relays simultaneously!)
+        nostrPool = new NostrRelayPool(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+        // 3. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST
+        ntfyChan = new NtfyPort443Channel(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+        // 4. Parallel MQTT WSS Pool (EMQX + HiveMQ + Mosquitto + ConnectMQ simultaneously!)
+        mqttPool = new ParallelMqttPool(mqttTopic, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+        // 5. Lazy-loaded Trystero direct encrypted WebRTC DataChannel turbo layer (port-443 Nostr matchmaking!)
+        import('trystero')
+          .then(({ joinRoom }) => {
+            if (disconnected) return;
+            try {
+              const tRoom = joinRoom(
+                {
+                  appId: 'navidclass_p2p_v2',
+                  rtcConfig: {
+                    iceServers: [
+                      { urls: 'stun:stun.l.google.com:19302' },
+                      { urls: 'stun:stun1.l.google.com:19302' },
+                      { urls: 'stun:stun.cloudflare.com:3478' },
+                      { urls: 'stun:global.stun.twilio.com:3478' },
+                    ],
+                  },
+                },
+                liveTag
+              );
+              const bus = tRoom.makeAction<string>('ncbus');
+              bus.onMessage((data) => {
+                if (typeof data === 'string') handleRaw(data);
+              });
+              trysteroSend = (data: string) => bus.send(data);
+              trysteroLeave = () => tRoom.leave();
+              tRoom.onPeerJoin(() => {
+                trysteroPeerCount = Object.keys(tRoom.getPeers()).length || trysteroPeerCount + 1;
+                emitRelayStatus();
+                announcePresence(true);
+              });
+              tRoom.onPeerLeave(() => {
+                trysteroPeerCount = Object.keys(tRoom.getPeers()).length;
+                emitRelayStatus();
+              });
+              tRoom.onError(() => {});
+            } catch {
+              // Trystero is an optional turbo layer; WSS relays continue independently
+            }
+          })
+          .catch(() => {});
 
         window.addEventListener('beforeunload', onUnload);
-        sendWire('hello', { participant: self });
+        emitRelayStatus();
+        announcePresence(true);
 
+        // Heartbeat every 7s across active WSS/P2P channels so cross-device peers stay synced & recover automatically
         heartbeatTimer = window.setInterval(() => {
           if (self) sendWire('hb', { participant: self });
-        }, 6000);
+        }, 7000);
 
+        // Auto-prune disconnected peers after 26s of silence (generous for mobile 4G switching)
         pruneTimer = window.setInterval(() => {
           const now = Date.now();
           let changed = false;
           for (const [sid, entry] of peers.entries()) {
-            if (now - entry.lastSeen > 19000) {
+            if (now - entry.lastSeen > 26_000) {
               peers.delete(sid);
               changed = true;
               trigger('room:user-left', {
@@ -840,9 +1309,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
               });
             }
           }
-          // Clean stale partial chunks
           for (const [cid, b] of chunkBuckets.entries()) {
-            if (now - b.ts > 20000) chunkBuckets.delete(cid);
+            if (now - b.ts > 25_000) chunkBuckets.delete(cid);
           }
           if (changed) {
             trigger('room:participants-updated', {
@@ -850,7 +1318,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
               activeVideos: countActiveVideos(),
             });
           }
-        }, 5000);
+        }, 6000);
 
         ack?.({
           ok: true,
@@ -928,9 +1396,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'user:hand': {
           self.handRaised = Boolean(payload);
           sendWire('p:update', { participant: self });
-          if (self.handRaised) {
-            sendWire('user:hand-raised', { socketId: id, name: self.name });
-          }
+          if (self.handRaised) sendWire('user:hand-raised', { socketId: id, name: self.name });
           trigger('room:participants-updated', {
             participants: getParticipantsList(),
             activeVideos: countActiveVideos(),
@@ -1137,7 +1603,17 @@ export function createStaticRoomSocket(): RoomSocketLike {
             ack?.({ ok: false, error: 'فقط مدرس/اپراتور مجاز است.' });
             return;
           }
-          const d = payload as { socketId: string; role?: RoomRole; canMic?: boolean; canCam?: boolean; canBoard?: boolean; canScreen?: boolean; micOn?: boolean; camOn?: boolean; screenOn?: boolean };
+          const d = payload as {
+            socketId: string;
+            role?: RoomRole;
+            canMic?: boolean;
+            canCam?: boolean;
+            canBoard?: boolean;
+            canScreen?: boolean;
+            micOn?: boolean;
+            camOn?: boolean;
+            screenOn?: boolean;
+          };
           const target = peers.get(d.socketId)?.p;
           if (!target) {
             ack?.({ ok: false, error: 'کاربر یافت نشد.' });
@@ -1163,7 +1639,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
             target.camOn = false;
             target.screenOn = false;
           }
-          sendWire('mod:apply', { ...patch, canMic: target.canMic, canCam: target.canCam, canBoard: target.canBoard, canScreen: target.canScreen }, d.socketId);
+          sendWire(
+            'mod:apply',
+            { ...patch, canMic: target.canMic, canCam: target.canCam, canBoard: target.canBoard, canScreen: target.canScreen },
+            d.socketId
+          );
           trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
           ack?.({ ok: true });
           break;
@@ -1211,7 +1691,6 @@ export function createStaticRoomSocket(): RoomSocketLike {
     },
   };
 
-  // Emit synthetic 'connect' on next microtask to match Socket.IO lifecycle
   setTimeout(() => {
     if (!disconnected) trigger('connect');
   }, 10);

@@ -36,6 +36,7 @@ export function App() {
               <Route path="/services" element={<ServicesPage />} />
               <Route path="/contact" element={<ContactPage />} />
               <Route path="/auth" element={<AuthPage />} />
+              <Route path="/c/:slug" element={<ClassroomPage />} />
               <Route path="/room/:slug" element={<ClassroomPage />} />
               <Route path="/embed/:slug" element={<ClassroomPage embed />} />
               <Route path="/r/:token" element={<ShareRecordingPage />} />
