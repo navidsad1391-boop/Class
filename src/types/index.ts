@@ -169,16 +169,40 @@ export interface LiveParticipant {
   joinedAt: number;
 }
 
+export type WhiteboardBg = 'white' | 'dark' | 'chalk' | 'grid' | 'dots' | 'lined' | 'coord' | 'music';
+
+export type WhiteboardTool =
+  | 'pen'
+  | 'highlighter'
+  | 'eraser'
+  | 'line'
+  | 'rect'
+  | 'circle'
+  | 'arrow'
+  | 'triangle'
+  | 'diamond'
+  | 'star'
+  | 'axes'
+  | 'text'
+  | 'sticky'
+  | 'image';
+
 export interface WhiteboardStroke {
   id: string;
   page: number;
   layer: 'simple' | 'magic';
-  tool: 'pen' | 'highlighter' | 'eraser' | 'line' | 'rect' | 'circle' | 'arrow' | 'text';
+  tool: WhiteboardTool;
   color: string;
   width: number;
   points: Array<{ x: number; y: number }>;
   text?: string;
+  filled?: boolean;
+  dashed?: boolean;
+  opacity?: number;
+  stickyBg?: string;
+  imageData?: string;
   author: string;
+  authorSocketId?: string;
 }
 
 export interface ChatMessage {

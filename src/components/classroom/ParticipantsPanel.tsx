@@ -14,6 +14,8 @@ import {
   X,
   ShieldCheck,
   Lock,
+  BellRing,
+  Sparkles,
 } from 'lucide-react';
 import type { LiveParticipant, PermissionKind, PermissionRequestItem, RoomRole } from '../../types';
 import { roleLabel, toFaDigits } from '../../utils/format';
@@ -40,6 +42,7 @@ interface Props {
     forceMute?: boolean;
     forceCamOff?: boolean;
     lowerHand?: boolean;
+    notify?: boolean;
   }) => void;
   onMuteAll: () => void;
   onKick: (socketId: string) => void;
@@ -270,94 +273,208 @@ export function ParticipantsPanel({
               </div>
 
               {isModerator && !isMe && p.role !== 'host' && (
-                <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="mt-2 pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="text-[9px] text-slate-400 font-bold flex items-center justify-between">
+                    <span>اعطای مستقیم اجازه (پیام روی صفحه دانش‌آموز):</span>
+                    {((p.canMic && !p.micOn) || (p.canCam && !p.camOn)) && (
+                      <button
+                        type="button"
+                        title="ارسال مجدد پنجره اعلان روشن کردن روی صفحه این دانش‌آموز"
+                        onClick={() =>
+                          onUpdateUser({
+                            targetSocketId: p.socketId,
+                            canMic: p.canMic || undefined,
+                            canCam: p.canCam || undefined,
+                            canBoard: p.canBoard || undefined,
+                            canScreen: p.canScreen || undefined,
+                            notify: true,
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/35 flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <BellRing className="w-2.5 h-2.5" /> یادآوری
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Row 1: Proactive quick-grant for Sound / Camera / Both / Board / Screen */}
                   <div className="flex flex-wrap items-center gap-1">
                     <button
-                      title={p.canMic ? 'لغو اجازه میکروفون' : 'اجازه میکروفون'}
-                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canMic: !p.canMic, forceMute: p.canMic })}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canMic ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
+                      type="button"
+                      title={p.canMic ? 'لغو اجازه میکروفون' : 'اجازه فقط صدا (میکروفون)'}
+                      onClick={() =>
+                        onUpdateUser({
+                          targetSocketId: p.socketId,
+                          canMic: !p.canMic,
+                          forceMute: p.canMic,
+                          notify: !p.canMic,
+                        })
+                      }
+                      className={`px-1.5 py-1 rounded-lg text-[9.5px] font-bold flex items-center gap-0.5 cursor-pointer transition ${
+                        p.canMic
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                          : 'bg-white/5 hover:bg-emerald-500/15 text-slate-300 border border-white/10'
+                      }`}
                     >
-                      <Mic className="w-2.5 h-2.5" /> صدا
+                      <Mic className="w-2.5 h-2.5" /> {p.canMic ? 'صدا ✓' : 'صدا'}
                     </button>
                     <button
-                      title={p.canCam ? 'لغو اجازه دوربین' : 'اجازه دوربین'}
-                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canCam: !p.canCam, forceCamOff: p.canCam })}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canCam ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
+                      type="button"
+                      title={p.canCam ? 'لغو اجازه دوربین' : 'اجازه فقط دوربین (تصویر)'}
+                      onClick={() =>
+                        onUpdateUser({
+                          targetSocketId: p.socketId,
+                          canCam: !p.canCam,
+                          forceCamOff: p.canCam,
+                          notify: !p.canCam,
+                        })
+                      }
+                      className={`px-1.5 py-1 rounded-lg text-[9.5px] font-bold flex items-center gap-0.5 cursor-pointer transition ${
+                        p.canCam
+                          ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                          : 'bg-white/5 hover:bg-cyan-500/15 text-slate-300 border border-white/10'
+                      }`}
                     >
-                      <Video className="w-2.5 h-2.5" /> تصویر
+                      <Video className="w-2.5 h-2.5" /> {p.canCam ? 'دوربین ✓' : 'دوربین'}
                     </button>
                     <button
+                      type="button"
+                      title="اجازه همزمان صدا و دوربین (ارسال اعلان فوری به دانش‌آموز)"
+                      onClick={() =>
+                        onUpdateUser({
+                          targetSocketId: p.socketId,
+                          canMic: true,
+                          canCam: true,
+                          notify: true,
+                        })
+                      }
+                      className={`px-1.5 py-1 rounded-lg text-[9.5px] font-black flex items-center gap-0.5 cursor-pointer transition ${
+                        p.canMic && p.canCam
+                          ? 'bg-gradient-to-l from-emerald-500/35 to-cyan-500/35 text-white border border-cyan-300/55'
+                          : 'bg-gradient-to-l from-emerald-600/80 to-cyan-600/80 hover:brightness-110 text-white shadow'
+                      }`}
+                    >
+                      صدا+دوربین
+                    </button>
+                    <button
+                      type="button"
+                      title={p.canBoard ? 'لغو اجازه نوشتن روی تخته' : 'اجازه نوشتن روی تخته سفید'}
+                      onClick={() =>
+                        onUpdateUser({
+                          targetSocketId: p.socketId,
+                          canBoard: !p.canBoard,
+                          notify: !p.canBoard,
+                        })
+                      }
+                      className={`px-1.5 py-1 rounded-lg text-[9.5px] font-bold flex items-center gap-0.5 cursor-pointer transition ${
+                        p.canBoard
+                          ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                          : 'bg-white/5 hover:bg-amber-500/15 text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      <PenTool className="w-2.5 h-2.5" /> {p.canBoard ? 'تخته ✓' : 'تخته'}
+                    </button>
+                    <button
+                      type="button"
                       title={p.canScreen ? 'لغو اجازه اشتراک صفحه' : 'اجازه اشتراک صفحه'}
-                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canScreen: !p.canScreen })}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canScreen ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
+                      onClick={() =>
+                        onUpdateUser({
+                          targetSocketId: p.socketId,
+                          canScreen: !p.canScreen,
+                          notify: !p.canScreen,
+                        })
+                      }
+                      className={`px-1.5 py-1 rounded-lg text-[9.5px] font-bold flex items-center gap-0.5 cursor-pointer transition ${
+                        p.canScreen
+                          ? 'bg-violet-500/25 text-violet-200 border border-violet-400/50'
+                          : 'bg-white/5 hover:bg-violet-500/15 text-slate-300 border border-white/10'
+                      }`}
                     >
-                      <Monitor className="w-2.5 h-2.5" /> صفحه
+                      <Monitor className="w-2.5 h-2.5" /> {p.canScreen ? 'صفحه ✓' : 'صفحه'}
                     </button>
-                    <button
-                      title={p.canBoard ? 'لغو اجازه تخته' : 'اجازه تخته'}
-                      onClick={() => onUpdateUser({ targetSocketId: p.socketId, canBoard: !p.canBoard })}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer ${p.canBoard ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35' : 'bg-white/5 text-slate-400 border border-white/10'}`}
-                    >
-                      <PenTool className="w-2.5 h-2.5" /> تخته
-                    </button>
-                    {!(p.canMic && p.canCam && p.canScreen && p.canBoard) && (
+                  </div>
+
+                  {/* Row 2: One-tap simultaneous combos + Role selector + Kick */}
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
-                        title="دادن اجازه کامل (صدا + تصویر + صفحه + تخته) با اعلان روی صفحه کاربر"
+                        type="button"
+                        title="اجازه همزمان صدا + دوربین + نوشتن روی تخته سفید"
                         onClick={() =>
                           onUpdateUser({
                             targetSocketId: p.socketId,
                             canMic: true,
                             canCam: true,
-                            canScreen: true,
                             canBoard: true,
+                            notify: true,
                           })
                         }
-                        className="px-1.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-white text-[9px] font-black cursor-pointer"
+                        className="px-1.5 py-0.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/40 text-amber-200 text-[9px] font-black flex items-center gap-0.5 cursor-pointer"
                       >
-                        همه ✓
+                        <Sparkles className="w-2.5 h-2.5" /> صدا+تصویر+تخته
                       </button>
-                    )}
-                    {isStudentRole && (hasAnyMediaPerm || p.canBoard) && (
-                      <button
-                        title="لغو همه مجوزهای این دانش‌آموز"
-                        onClick={() =>
-                          onUpdateUser({
-                            targetSocketId: p.socketId,
-                            canMic: false,
-                            canCam: false,
-                            canScreen: false,
-                            canBoard: false,
-                            forceMute: true,
-                            forceCamOff: true,
-                          })
-                        }
-                        className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[9px] font-bold cursor-pointer"
-                      >
-                        قطع
-                      </button>
-                    )}
-                  </div>
+                      {!(p.canMic && p.canCam && p.canScreen && p.canBoard) && (
+                        <button
+                          type="button"
+                          title="دادن همه مجوزها (صدا + تصویر + صفحه + تخته)"
+                          onClick={() =>
+                            onUpdateUser({
+                              targetSocketId: p.socketId,
+                              canMic: true,
+                              canCam: true,
+                              canScreen: true,
+                              canBoard: true,
+                              notify: true,
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-[9px] font-black cursor-pointer"
+                        >
+                          همه ✓
+                        </button>
+                      )}
+                      {isStudentRole && (hasAnyMediaPerm || p.canBoard) && (
+                        <button
+                          type="button"
+                          title="لغو همه مجوزها و بستن صدا/تصویر این دانش‌آموز"
+                          onClick={() =>
+                            onUpdateUser({
+                              targetSocketId: p.socketId,
+                              canMic: false,
+                              canCam: false,
+                              canScreen: false,
+                              canBoard: false,
+                              forceMute: true,
+                              forceCamOff: true,
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 border border-rose-400/35 text-rose-200 text-[9px] font-bold cursor-pointer"
+                        >
+                          قطع همه
+                        </button>
+                      )}
+                    </div>
 
-                  <div className="flex items-center gap-1">
-                    <select
-                      value={p.role}
-                      onChange={(e) => onUpdateUser({ targetSocketId: p.socketId, role: e.target.value as RoomRole })}
-                      className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-white/10 text-slate-200 outline-none"
-                    >
-                      <option value="operator" disabled={p.isGuest}>
-                        اپراتور {p.isGuest ? '(غیرمجاز برای میهمان)' : '(دسترسی ضبط)'}
-                      </option>
-                      <option value="presenter">ارائه‌دهنده</option>
-                      <option value="participant">کاربر عادی</option>
-                      {p.isGuest && <option value="guest">میهمان</option>}
-                    </select>
-                    <button
-                      title="اخراج از اتاق"
-                      onClick={() => onKick(p.socketId)}
-                      className="p-1 rounded hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                    >
-                      <UserX className="w-3 h-3" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={p.role}
+                        onChange={(e) => onUpdateUser({ targetSocketId: p.socketId, role: e.target.value as RoomRole })}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-white/10 text-slate-200 outline-none"
+                      >
+                        <option value="operator" disabled={p.isGuest}>
+                          اپراتور {p.isGuest ? '(غیرمجاز برای میهمان)' : '(دسترسی ضبط)'}
+                        </option>
+                        <option value="presenter">ارائه‌دهنده</option>
+                        <option value="participant">کاربر عادی</option>
+                        {p.isGuest && <option value="guest">میهمان</option>}
+                      </select>
+                      <button
+                        title="اخراج از اتاق"
+                        onClick={() => onKick(p.socketId)}
+                        className="p-1 rounded hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                      >
+                        <UserX className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

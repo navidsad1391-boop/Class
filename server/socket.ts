@@ -24,16 +24,38 @@ export interface LiveParticipant {
   joinedAt: number;
 }
 
+export type WhiteboardBg = 'white' | 'dark' | 'chalk' | 'grid' | 'dots' | 'lined' | 'coord' | 'music';
+
 export interface WhiteboardStroke {
   id: string;
   page: number;
   layer: 'simple' | 'magic';
-  tool: 'pen' | 'highlighter' | 'eraser' | 'line' | 'rect' | 'circle' | 'arrow' | 'text';
+  tool:
+    | 'pen'
+    | 'highlighter'
+    | 'eraser'
+    | 'line'
+    | 'rect'
+    | 'circle'
+    | 'arrow'
+    | 'triangle'
+    | 'diamond'
+    | 'star'
+    | 'axes'
+    | 'text'
+    | 'sticky'
+    | 'image';
   color: string;
   width: number;
   points: Array<{ x: number; y: number }>;
   text?: string;
+  filled?: boolean;
+  dashed?: boolean;
+  opacity?: number;
+  stickyBg?: string;
+  imageData?: string;
   author: string;
+  authorSocketId?: string;
 }
 
 export interface ChatMessage {
@@ -143,7 +165,7 @@ export interface LiveRoomState {
   boardAllowAll: boolean;
   wbPage: number;
   wbTotalPages: number;
-  wbBg: 'white' | 'dark' | 'grid' | 'dots' | 'lined';
+  wbBg: WhiteboardBg;
   strokes: WhiteboardStroke[];
   slide: SlideState;
   participants: Map<string, LiveParticipant>;
@@ -1216,9 +1238,34 @@ export function setupSocketIO(io: Server) {
       const p = room?.participants.get(socket.id);
       if (!room || !p) return;
       if (!p.canBoard && !room.boardAllowAll && !canPresent(p.role)) return;
-      room.strokes.push(stroke);
-      if (room.strokes.length > 1500) room.strokes.shift();
-      socket.to(currentSlug).emit('wb:stroke', stroke);
+      if (!stroke?.id || room.strokes.some((x) => x.id === stroke.id)) return;
+      const cleanStroke: WhiteboardStroke = {
+        ...stroke,
+        author: p.name,
+        authorSocketId: socket.id,
+      };
+      // Guard oversized image stamps (>250KB data URL)
+      if (cleanStroke.imageData && cleanStroke.imageData.length > 260_000) return;
+      room.strokes.push(cleanStroke);
+      if (room.strokes.length > 2000) room.strokes.shift();
+      socket.to(currentSlug).emit('wb:stroke', cleanStroke);
+    });
+
+    socket.on('wb:delete', (payload: { id: string }) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      const p = room?.participants.get(socket.id);
+      if (!room || !p || (!p.canBoard && !room.boardAllowAll && !canPresent(p.role))) return;
+      const targetId = String(payload?.id || '');
+      const idx = room.strokes.findIndex((s) => s.id === targetId);
+      if (idx === -1) return;
+      const targetStroke = room.strokes[idx];
+      if (!canPresent(p.role) && !isModerator(p.role)) {
+        const isOwn = targetStroke.authorSocketId ? targetStroke.authorSocketId === socket.id : targetStroke.author === p.name;
+        if (!isOwn) return;
+      }
+      room.strokes.splice(idx, 1);
+      io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
     });
 
     socket.on('wb:undo', (payload: { page: number; layer: 'simple' | 'magic' }) => {
@@ -1227,9 +1274,12 @@ export function setupSocketIO(io: Server) {
       const p = room?.participants.get(socket.id);
       if (!room || !p || (!p.canBoard && !room.boardAllowAll && !canPresent(p.role))) return;
       for (let i = room.strokes.length - 1; i >= 0; i--) {
-        if (room.strokes[i].page === payload.page && room.strokes[i].layer === payload.layer) {
-          room.strokes.splice(i, 1);
-          break;
+        const st = room.strokes[i];
+        if (st.page === payload.page && st.layer === payload.layer) {
+          if (isModerator(p.role) || canPresent(p.role) || (st.authorSocketId ? st.authorSocketId === socket.id : st.author === p.name)) {
+            room.strokes.splice(i, 1);
+            break;
+          }
         }
       }
       io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
@@ -1244,24 +1294,38 @@ export function setupSocketIO(io: Server) {
       io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
     });
 
-    socket.on('wb:config', (payload: { page?: number; totalPages?: number; bg?: LiveRoomState['wbBg']; boardAllowAll?: boolean }) => {
-      if (!currentSlug) return;
-      const room = liveRooms.get(currentSlug);
-      const p = room?.participants.get(socket.id);
-      if (!room || !p || !canPresent(p.role)) return;
-      if (payload.page !== undefined) room.wbPage = Math.max(1, payload.page);
-      if (payload.totalPages !== undefined) room.wbTotalPages = Math.max(1, Math.min(30, payload.totalPages));
-      if (payload.bg) room.wbBg = payload.bg;
-      if (payload.boardAllowAll !== undefined && isModerator(p.role)) {
-        room.boardAllowAll = payload.boardAllowAll;
+    socket.on(
+      'wb:config',
+      (payload: {
+        page?: number;
+        wbPage?: number;
+        totalPages?: number;
+        wbTotalPages?: number;
+        bg?: WhiteboardBg;
+        wbBg?: WhiteboardBg;
+        boardAllowAll?: boolean;
+      }) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const p = room?.participants.get(socket.id);
+        if (!room || !p || !canPresent(p.role)) return;
+        const nextPage = payload.page ?? payload.wbPage;
+        const nextTotal = payload.totalPages ?? payload.wbTotalPages;
+        const nextBg = payload.bg ?? payload.wbBg;
+        if (nextTotal !== undefined) room.wbTotalPages = Math.max(1, Math.min(30, nextTotal));
+        if (nextPage !== undefined) room.wbPage = Math.max(1, Math.min(room.wbTotalPages, nextPage));
+        if (nextBg) room.wbBg = nextBg;
+        if (payload.boardAllowAll !== undefined && isModerator(p.role)) {
+          room.boardAllowAll = payload.boardAllowAll;
+        }
+        io.to(currentSlug).emit('wb:config', {
+          wbPage: room.wbPage,
+          wbTotalPages: room.wbTotalPages,
+          wbBg: room.wbBg,
+          boardAllowAll: room.boardAllowAll,
+        });
       }
-      io.to(currentSlug).emit('wb:config', {
-        wbPage: room.wbPage,
-        wbTotalPages: room.wbTotalPages,
-        wbBg: room.wbBg,
-        boardAllowAll: room.boardAllowAll,
-      });
-    });
+    );
 
     socket.on('wb:laser', (pos: { x: number; y: number; active: boolean }) => {
       if (!currentSlug) return;
@@ -1295,6 +1359,7 @@ export function setupSocketIO(io: Server) {
           forceMute?: boolean;
           forceCamOff?: boolean;
           lowerHand?: boolean;
+          notify?: boolean;
         },
         ack?: (res: { ok: boolean; error?: string }) => void
       ) => {
@@ -1395,10 +1460,10 @@ export function setupSocketIO(io: Server) {
         }
 
         const gained = {
-          mic: !prevCanMic && target.canMic,
-          cam: !prevCanCam && target.canCam,
-          screen: !prevCanScreen && target.canScreen,
-          board: !prevCanBoard && target.canBoard,
+          mic: (!prevCanMic && target.canMic) || Boolean(payload.notify && payload.canMic === true && target.canMic),
+          cam: (!prevCanCam && target.canCam) || Boolean(payload.notify && payload.canCam === true && target.canCam),
+          screen: (!prevCanScreen && target.canScreen) || Boolean(payload.notify && payload.canScreen === true && target.canScreen),
+          board: (!prevCanBoard && target.canBoard) || Boolean(payload.notify && payload.canBoard === true && target.canBoard),
         };
         if (gained.mic || gained.cam || gained.screen || gained.board) {
           const allFour = gained.mic && gained.cam && gained.screen && gained.board;
