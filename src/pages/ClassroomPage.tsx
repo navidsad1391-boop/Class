@@ -57,6 +57,7 @@ import {
   buildIceConfiguration,
   captureVideoElementFrame,
   DEFAULT_ICE_CONFIG,
+  extractSdpSessionId,
   FallbackFrameBus,
   MulawAudioJitterPlayer,
   playGentleNotificationChime,
@@ -146,6 +147,7 @@ function VideoStreamTile({
   const ref = useRef<HTMLVideoElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [trackRev, setTrackRev] = useState(0);
+  const [videoDecoded, setVideoDecoded] = useState(false);
   const [hasFallback, setHasFallback] = useState<boolean>(() =>
     Boolean(frameBus && frameKey && frameBus.has(frameKey))
   );
@@ -169,19 +171,22 @@ function VideoStreamTile({
   }, [frameBus, frameKey]);
 
   useEffect(() => {
-    if (hasFallback && imgRef.current && frameBus && frameKey) {
-      const latest = frameBus.get(frameKey);
-      if (latest && imgRef.current.src !== latest) imgRef.current.src = latest;
+    if (!stream) {
+      setVideoDecoded(false);
+      return;
     }
-  }, [hasFallback, frameBus, frameKey]);
-
-  useEffect(() => {
-    if (!stream) return;
-    const bump = () => setTrackRev((n) => n + 1);
+    const bump = () => {
+      const vt = stream.getVideoTracks();
+      if (!vt.some((t) => t.readyState === 'live' && t.enabled && !t.muted)) {
+        setVideoDecoded(false);
+      }
+      setTrackRev((n) => n + 1);
+    };
     stream.addEventListener('addtrack', bump);
     stream.addEventListener('removetrack', bump);
     const tracks = stream.getVideoTracks();
     tracks.forEach((t) => {
+      t.addEventListener('mute', bump);
       t.addEventListener('unmute', bump);
       t.addEventListener('ended', bump);
     });
@@ -189,21 +194,33 @@ function VideoStreamTile({
       stream.removeEventListener('addtrack', bump);
       stream.removeEventListener('removetrack', bump);
       tracks.forEach((t) => {
+        t.removeEventListener('mute', bump);
         t.removeEventListener('unmute', bump);
         t.removeEventListener('ended', bump);
       });
     };
   }, [stream]);
 
-  const hasLiveVideo = Boolean(
+  const hasVideoTrack = Boolean(
     stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)
+  );
+  const hasUnmutedVideo = Boolean(
+    stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled && !t.muted)
+  );
+  // Pre-ICE remote WebRTC tracks fire ontrack IMMEDIATELY with readyState='live', muted=true, 0x0 black pixels!
+  // Only consider remote native video active once frames ACTUALLY decode (`videoWidth > 0 && !muted`).
+  const nativeVideoVisible = Boolean(
+    hasVideoTrack && (isLocal || (videoDecoded && hasUnmutedVideo))
   );
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (stream && hasLiveVideo) {
+    if (stream && hasVideoTrack) {
       if (el.srcObject !== stream) el.srcObject = stream;
+      if (el.videoWidth > 0 && el.videoHeight > 0 && hasUnmutedVideo) {
+        setVideoDecoded(true);
+      }
       el.play().catch(() => {
         if (!el.muted) {
           el.muted = true;
@@ -212,10 +229,25 @@ function VideoStreamTile({
       });
     } else {
       el.srcObject = null;
+      setVideoDecoded(false);
     }
-  }, [stream, hasLiveVideo, trackRev]);
+  }, [stream, hasVideoTrack, hasUnmutedVideo, trackRev]);
 
-  const showingFallback = !hasLiveVideo && hasFallback;
+  const showingFallback = !nativeVideoVisible && hasFallback;
+
+  useEffect(() => {
+    if (showingFallback && imgRef.current && frameBus && frameKey) {
+      const latest = frameBus.get(frameKey);
+      if (latest && imgRef.current.src !== latest) imgRef.current.src = latest;
+    }
+  }, [showingFallback, frameBus, frameKey]);
+
+  const checkDecoded = () => {
+    const el = ref.current;
+    if (el && el.videoWidth > 0 && el.videoHeight > 0) {
+      setVideoDecoded(true);
+    }
+  };
 
   return (
     <div
@@ -223,23 +255,34 @@ function VideoStreamTile({
         large ? 'h-full min-h-[140px]' : compact ? 'w-36 sm:w-44 aspect-video shrink-0' : 'aspect-video'
       }`}
     >
-      {stream && hasLiveVideo ? (
+      {/* Keep <video> mounted whenever track exists so ICE completion decodes the first frame with zero delay! */}
+      {stream && hasVideoTrack && (
         <video
           ref={ref}
           autoPlay
           playsInline
           muted={muted}
-          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
+          onLoadedData={checkDecoded}
+          onPlaying={checkDecoded}
+          onResize={checkDecoded}
+          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'} ${
+            nativeVideoVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
         />
-      ) : showingFallback ? (
+      )}
+
+      {/* Overlay fallback <img> when WebRTC hasn't decoded real frames yet (eliminates 0x0 black box!) */}
+      {showingFallback && (
         <img
           ref={imgRef}
           alt={name}
           decoding="async"
-          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
+          className={`absolute inset-0 w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
         />
-      ) : (
-        <div className="flex flex-col items-center gap-1.5 px-2 text-center">
+      )}
+
+      {!nativeVideoVisible && !showingFallback && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2 text-center">
           <div
             className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white`}
             style={{ backgroundColor: accentColor || '#06b6d4' }}
@@ -255,13 +298,19 @@ function VideoStreamTile({
         </div>
       )}
 
+      {!isLocal && nativeVideoVisible && (
+        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-emerald-500/85 text-slate-950 font-black text-[9px] pointer-events-none">
+          زنده
+        </span>
+      )}
+
       {showingFallback && (
         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/85 text-slate-950 font-black text-[9px] pointer-events-none">
           حالت پایدار
         </span>
       )}
 
-      {!isLocal && expectingVideo && !hasLiveVideo && onReconnect && (
+      {!isLocal && expectingVideo && !nativeVideoVisible && onReconnect && (
         <button
           type="button"
           onClick={onReconnect}
@@ -422,6 +471,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const demoAudioCtxRef = useRef<AudioContext | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const peerCreatedAtRef = useRef<Map<string, number>>(new Map());
+  const remoteSdpSessRef = useRef<Map<string, string>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceBatchQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceBatchTimersRef = useRef<Map<string, number>>(new Map());
@@ -429,6 +479,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   // Tracks when we first expected media from a peer + who subscribed to our fallback stream
   const missingMediaSinceRef = useRef<Map<string, number>>(new Map());
   const lastMediaReqAtRef = useRef<Map<string, number>>(new Map());
+  const lastFallbackSubAtRef = useRef<Map<string, number>>(new Map());
   const subscribedFallbackOutRef = useRef<Set<string>>(new Set());
   const fallbackCamSubsRef = useRef<Set<string>>(new Set());
   const fallbackScreenSubsRef = useRef<Set<string>>(new Set());
@@ -570,8 +621,25 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const handleAudioBlocked = useCallback(() => setAudioBlocked(true), []);
   const handleAudioPlaying = useCallback(() => setAudioBlocked(false), []);
 
-  // Adaptive low-latency port-443 fallback publisher (WebP/JPEG + 150ms mu-law voice + backpressure pacing!)
-  // ONLY runs when >=1 remote phone genuinely failed direct WebRTC!
+  // Returns true ONLY when native WebRTC ICE is genuinely connected AND carrying an unmuted live track!
+  // (Prevents pre-ICE muted ontrack stubs from blocking fallback frames/audio!)
+  const isWebRtcMediaLive = useCallback(
+    (remoteSocketId: string, streamType: 'cam' | 'screen', kind: 'video' | 'audio'): boolean => {
+      const pc = peersRef.current.get(`${remoteSocketId}:${streamType}`);
+      if (!pc) return false;
+      const st = pc.iceConnectionState;
+      if (st !== 'connected' && st !== 'completed') return false;
+      const stream =
+        streamType === 'screen' ? remoteScreensRef.current[remoteSocketId] : remoteStreamsRef.current[remoteSocketId];
+      if (!stream) return false;
+      const tracks = kind === 'video' ? stream.getVideoTracks() : stream.getAudioTracks();
+      return tracks.some((t) => t.readyState === 'live' && t.enabled && !t.muted);
+    },
+    []
+  );
+
+  // Relay-safe adaptive port-443 fallback publisher (~3.3 fps WebP/JPEG + 240ms mu-law voice + backpressure pacing!)
+  // ONLY runs when >=1 remote phone genuinely hasn't connected native WebRTC!
   const syncFallbackPublisher = useCallback(() => {
     const socket = socketRef.current;
     const me = selfRef.current;
@@ -581,7 +649,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     const shouldSendScreenVideo = Boolean(socket && me?.screenOn && needScreenSubs && localScreenRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
     const shouldSendAudio = Boolean(socket && me?.micOn && needCamSubs && localCamRef.current?.getAudioTracks().some((t) => t.readyState === 'live'));
 
-    // Adaptive self-paced frame loop (~6 fps smooth WebP on good link, auto-slows under mobile congestion!)
+    // Relay-safe self-paced loop (~3.3 fps cam = 300ms, never trips public Nostr/MQTT rate limits!)
     if (shouldSendCamVideo || shouldSendScreenVideo) {
       if (!fallbackLoopActiveRef.current) {
         fallbackLoopActiveRef.current = true;
@@ -599,16 +667,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           const getBp = (s as RoomSocketLike).getMediaBackpressure;
           const buffered = typeof getBp === 'function' ? getBp() : 0;
 
-          // If uplink buffer is congested (>26KB queued), skip this video frame so audio stays instant!
-          if (buffered <= 26_000) {
+          // If uplink buffer is genuinely congested (>38KB queued), skip this video frame so audio stays instant!
+          if (buffered <= 38_000) {
             if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
-              const highLoad = buffered > 10_000;
+              const highLoad = buffered > 16_000;
               const data = captureVideoElementFrame(
                 hiddenLocalVideoRef.current,
                 canvas,
-                highLoad ? 192 : 240,
-                highLoad ? 0.30 : 0.38,
-                highLoad ? 6_500 : 10_000
+                highLoad ? 200 : 256,
+                highLoad ? 0.32 : 0.40,
+                highLoad ? 12_000 : 20_000
               );
               if (data) {
                 camFrameSeqRef.current++;
@@ -617,13 +685,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
               const now = Date.now();
-              if (now - lastScreenSentAtRef.current >= 360) {
-                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 560, 0.44, 18_000);
+              if (now - lastScreenSentAtRef.current >= 580) {
+                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 560, 0.46, 28_000);
                 if (data) {
-                  // Skip resending identical static slide/screen frames unless 2.2s elapsed
+                  // Skip resending identical static slide/screen frames unless 2.5s elapsed
                   const mid = Math.floor(data.length / 2);
                   const sig = `${data.length}:${data.slice(40, 88)}:${data.slice(mid, mid + 48)}:${data.slice(-48)}`;
-                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2200) {
+                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2500) {
                     lastScreenSigRef.current = sig;
                     lastScreenSentAtRef.current = now;
                     screenFrameSeqRef.current++;
@@ -634,10 +702,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
           }
 
-          // Smooth ~170ms (~6fps) when clear; smoothly back off under cellular congestion
+          // Smooth ~300ms (~3.3fps) when clear; smoothly back off under cellular congestion
           const onlyScreen = !cur.camOn && cur.screenOn;
           const nextDelay =
-            buffered > 26_000 ? 480 : buffered > 10_000 ? 300 : onlyScreen ? 380 : 170;
+            buffered > 38_000 ? 780 : buffered > 16_000 ? 500 : onlyScreen ? 600 : 300;
           fallbackFrameTimerRef.current = window.setTimeout(tick, nextDelay);
         };
         tick();
@@ -651,7 +719,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       lastScreenSigRef.current = '';
     }
 
-    // Low-latency (~150ms) VAD-gated 8 kHz G.711 mu-law voice relay (silent frames send 0 bytes!)
+    // Relay-safe (~240ms) VAD-gated 8 kHz G.711 mu-law voice relay (silent frames send 0 bytes!)
     if (shouldSendAudio && localCamRef.current) {
       if (!stopVoiceCaptureRef.current) {
         stopVoiceCaptureRef.current = startMulawVoiceCapture(localCamRef.current, (chunk) => {
@@ -709,7 +777,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
         pc.addTrack(t, localStream);
       });
-      applyLowLatencySenderParams(pc, streamType);
     }
 
     // Batch trickle ICE candidates (70ms window) -> cuts 50 relay packets down to 3-4 for instant handshake!
@@ -750,15 +817,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (!live.length) return;
       // ALWAYS allocate a brand-new MediaStream so React detects audio->audio+video upgrades immediately!
       const fresh = new MediaStream(live);
+      const iceOk = pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
+      const hasUnmutedVid = fresh.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled && !t.muted);
       if (streamType === 'screen') {
         setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: fresh }));
         setHideSharedScreen(false);
-        if (fresh.getVideoTracks().length > 0) {
+        // ONLY clear fallback frames once ICE actually connected & unmuted real video frames are flowing!
+        if (iceOk && hasUnmutedVid) {
           frameBusRef.current?.clear(`${remoteSocketId}:screen`);
         }
       } else {
         setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: fresh }));
-        if (fresh.getVideoTracks().length > 0) {
+        if (iceOk && hasUnmutedVid) {
           frameBusRef.current?.clear(`${remoteSocketId}:cam`);
         }
       }
@@ -785,15 +855,29 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       const st = pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') {
         iceRestartedRef.current.delete(key);
-        missingMediaSinceRef.current.delete(key);
-        // Native WebRTC succeeded -> turn off port-443 relay fallback cleanly!
-        if (subscribedFallbackOutRef.current.has(key)) {
+        publishRemoteSnapshot();
+        // Only disable port-443 fallback immediately if this RTCPeerConnection actually carries an unmuted live track!
+        // (Otherwise the 1.8s watchdog verifies both cam & mic before turning fallback off.)
+        const hasLiveUnmuted = [...collectedTracks.values()].some(
+          (t) => t.readyState === 'live' && t.enabled && !t.muted
+        );
+        if (hasLiveUnmuted && subscribedFallbackOutRef.current.has(key)) {
+          missingMediaSinceRef.current.delete(key);
+          lastFallbackSubAtRef.current.delete(key);
           subscribedFallbackOutRef.current.delete(key);
           socketRef.current?.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: false });
         }
+      } else if (st === 'disconnected' && peersRef.current.get(key) === pc) {
+        // Mobile Wi-Fi/LTE handoff drop -> immediately engage fallback backup if not active yet
+        publishRemoteSnapshot();
       } else if (st === 'failed' && peersRef.current.get(key) === pc) {
+        // Immediately enable port-443 fallback so user sees/hears media without waiting for ICE restart timeout!
+        if (!subscribedFallbackOutRef.current.has(key)) {
+          subscribedFallbackOutRef.current.add(key);
+          lastFallbackSubAtRef.current.set(key, Date.now());
+          socketRef.current?.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: true });
+        }
         if (!iceRestartedRef.current.has(key)) {
-          // Attempt one automatic ICE restart across mobile/NAT hiccups
           const myId = socketRef.current?.id || '';
           const shouldInitiateRestart = initiator || myId < remoteSocketId;
           if (shouldInitiateRestart) {
@@ -801,14 +885,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             pc.createOffer({ iceRestart: true })
               .then((offer) => pc.setLocalDescription(offer))
               .then(() => {
+                applyLowLatencySenderParams(pc, streamType);
                 socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
               })
               .catch(() => {});
           }
-        } else if (!subscribedFallbackOutRef.current.has(key)) {
-          // Double Symmetric NAT blocked even after ICE restart -> switch seamlessly to port-443 relay fallback!
-          subscribedFallbackOutRef.current.add(key);
-          socketRef.current?.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: true });
         }
       }
     };
@@ -817,6 +898,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       pc.createOffer()
         .then((offer) => pc.setLocalDescription(offer))
         .then(() => {
+          applyLowLatencySenderParams(pc, streamType);
           socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
         })
         .catch(() => {});
@@ -1026,6 +1108,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (r.roomType === 'video_conference') setLayout('gallery');
             setJoined(true);
             loadFiles(Number(r.id));
+            // Immediately request live media from any user already streaming when we enter (e.g. after waiting room!)
+            const initialList = (r.participants as LiveParticipant[]) || [];
+            const mySid = res.self.socketId;
+            window.setTimeout(() => {
+              const sNow = socketRef.current;
+              if (!sNow) return;
+              for (const p of initialList) {
+                if (p.socketId === mySid) continue;
+                if (p.camOn || p.micOn) sNow.emit('webrtc:request-media', { to: p.socketId, streamType: 'cam' });
+                if (p.screenOn) sNow.emit('webrtc:request-media', { to: p.socketId, streamType: 'screen' });
+              }
+            }, 450);
           }
         );
       };
@@ -1125,8 +1219,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           }
           pendingIceRef.current.delete(k);
           iceRestartedRef.current.delete(k);
+          remoteSdpSessRef.current.delete(k);
           missingMediaSinceRef.current.delete(k);
           lastMediaReqAtRef.current.delete(k);
+          lastFallbackSubAtRef.current.delete(k);
           subscribedFallbackOutRef.current.delete(k);
         }
         fallbackCamSubsRef.current.delete(data.socketId);
@@ -1310,10 +1406,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         cleanupAndExit();
       });
 
-      // WebRTC signaling listeners (deterministic polite-peer glare resolution + buffered ICE candidates)
+      // WebRTC signaling listeners (fresh RTCPeerConnection on new SDP session id + glare resolution + ICE buffer)
       socket.on('webrtc:offer', async (d: { from: string; sdp: RTCSessionDescriptionInit; streamType: 'cam' | 'screen' }) => {
         const sType = d.streamType || 'cam';
         const key = `${d.from}:${sType}`;
+        const incomingSess = extractSdpSessionId(d.sdp?.sdp);
+        const prevSess = remoteSdpSessRef.current.get(key) || '';
         try {
           const existing = peersRef.current.get(key);
           const polite = (socket.id || '') > d.from;
@@ -1324,26 +1422,37 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               // Impolite peer keeps its own outgoing offer — remote polite peer will accept it
               return;
             }
-            // Polite peer rolls back local offer cleanly instead of racing
-            await existing.setLocalDescription({ type: 'rollback' }).catch(() => {});
-          } else if (!existing || existing.connectionState === 'closed' || existing.connectionState === 'failed') {
+            // Polite peer recreates a clean answering peer (more reliable across mobile Chrome/Safari than rollback!)
+            pc = createPeer(d.from, sType, false);
+          } else if (
+            !existing ||
+            existing.connectionState === 'closed' ||
+            existing.connectionState === 'failed' ||
+            existing.iceConnectionState === 'failed' ||
+            (incomingSess && prevSess && incomingSess !== prevSess)
+          ) {
+            // Remote created a brand-new RTCPeerConnection (e.g. toggled cam/mic or retried) -> answer on a fresh peer
+            // so m-line order & our own local tracks attach cleanly without InvalidAccessError!
             pc = createPeer(d.from, sType, false);
           }
 
           if (!pc) pc = createPeer(d.from, sType, false);
+          if (incomingSess) remoteSdpSessRef.current.set(key, incomingSess);
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
           await flushPendingIce(key, pc);
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
+          applyLowLatencySenderParams(pc, sType);
           socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: sType });
         } catch {
-          // Fallback: recreate fresh answering peer once if rollback unsupported on older browser
           try {
             const fresh = createPeer(d.from, sType, false);
+            if (incomingSess) remoteSdpSessRef.current.set(key, incomingSess);
             await fresh.setRemoteDescription(new RTCSessionDescription(d.sdp));
             await flushPendingIce(key, fresh);
             const ans = await fresh.createAnswer();
             await fresh.setLocalDescription(ans);
+            applyLowLatencySenderParams(fresh, sType);
             socket.emit('webrtc:answer', { to: d.from, sdp: fresh.localDescription, streamType: sType });
           } catch {
             // ignore disconnected peer
@@ -1420,30 +1529,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
 
       // Imperative zero-React-rerender video frame delivery!
+      // IMPORTANT: ONLY ignore fallback frames when native WebRTC ICE is ACTUALLY connected AND track is unmuted!
       socket.on('media:frame', (d: { from: string; streamType?: 'cam' | 'screen'; data: string; seq?: number }) => {
         if (!d?.from || typeof d.data !== 'string' || !d.data.startsWith('data:image/')) return;
-        if (d.streamType === 'screen') {
-          const live = remoteScreensRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
-          if (live) return;
-          frameBusRef.current?.set(`${d.from}:screen`, d.data, d.seq);
-          setHideSharedScreen(false);
-        } else {
-          const live = remoteStreamsRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
-          if (live) return;
-          frameBusRef.current?.set(`${d.from}:cam`, d.data, d.seq);
-        }
+        const st: 'cam' | 'screen' = d.streamType === 'screen' ? 'screen' : 'cam';
+        if (isWebRtcMediaLive(d.from, st, 'video')) return;
+        frameBusRef.current?.set(`${d.from}:${st}`, d.data, d.seq);
+        if (st === 'screen') setHideSharedScreen(false);
       });
 
       socket.on('media:audio-chunk', (d: { from: string; pcm: string; sampleRate?: number; seq?: number }) => {
         if (!d?.from || typeof d.pcm !== 'string') return;
-        const pc = peersRef.current.get(`${d.from}:cam`);
-        const webrtcConnected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
-        const hasLiveAudio = remoteStreamsRef.current[d.from]?.getAudioTracks().some((t) => t.readyState === 'live');
-        if (webrtcConnected && hasLiveAudio) return;
+        if (isWebRtcMediaLive(d.from, 'cam', 'audio')) return;
         mulawPlayerRef.current?.play(d.from, d.pcm, d.sampleRate || 8000, d.seq);
       });
     },
-    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, syncFallbackPublisher, toast, token, user?.name]
+    [createPeer, entryMode, flushPendingIce, guestName, isWebRtcMediaLive, joined, joining, loadFiles, password, slug, syncFallbackPublisher, toast, token, user?.name]
   );
 
   // Teacher inline login + instant room join on the SAME dedicated class link
@@ -1580,12 +1681,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     iceBatchTimersRef.current.clear();
     iceBatchQueuesRef.current.clear();
     peerCreatedAtRef.current.clear();
+    remoteSdpSessRef.current.clear();
     lastScreenSigRef.current = '';
     fallbackCamSubsRef.current.clear();
     fallbackScreenSubsRef.current.clear();
     subscribedFallbackOutRef.current.clear();
     missingMediaSinceRef.current.clear();
     lastMediaReqAtRef.current.clear();
+    lastFallbackSubAtRef.current.clear();
     mulawPlayerRef.current?.dispose();
     mulawPlayerRef.current = null;
     frameBusRef.current?.clearAll();
@@ -1705,15 +1808,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         // 1. Camera / Microphone channel
         const camKey = `${p.socketId}:cam`;
         if (p.camOn || p.micOn) {
-          const rs = remoteStreamsRef.current[p.socketId];
           const pc = peersRef.current.get(camKey);
-          const connected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
-          const hasVid = Boolean(rs?.getVideoTracks().some((t) => t.readyState === 'live'));
-          const hasAud = Boolean(rs?.getAudioTracks().some((t) => t.readyState === 'live'));
-          const satisfied = connected && (!p.camOn || hasVid) && (!p.micOn || hasAud);
+          const hasLiveVid = !p.camOn || isWebRtcMediaLive(p.socketId, 'cam', 'video');
+          const hasLiveAud = !p.micOn || isWebRtcMediaLive(p.socketId, 'cam', 'audio');
+          const satisfied = hasLiveVid && hasLiveAud;
 
           if (satisfied) {
             missingMediaSinceRef.current.delete(camKey);
+            lastFallbackSubAtRef.current.delete(camKey);
             if (subscribedFallbackOutRef.current.has(camKey)) {
               subscribedFallbackOutRef.current.delete(camKey);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: false });
@@ -1723,20 +1825,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (!missingMediaSinceRef.current.has(camKey)) missingMediaSinceRef.current.set(camKey, since);
             const waitMs = now - since;
             const lastReq = lastMediaReqAtRef.current.get(camKey) ?? 0;
+            const lastSub = lastFallbackSubAtRef.current.get(camKey) ?? 0;
             const inFallback = subscribedFallbackOutRef.current.has(camKey);
-            // Once in smooth fallback mode, only probe native WebRTC every 28s instead of thrashing every 6.5s!
-            const retryGap = inFallback ? 28_000 : 7_500;
-            if (waitMs >= 2000 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
+            // Opportunistically retry native WebRTC every 26s once fallback is running (7.5s beforehand)
+            const retryGap = inFallback ? 26_000 : 7_500;
+            if (waitMs >= 1600 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(camKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'cam' });
             }
-            if (waitMs >= 3600 && !inFallback) {
+            // Fast 2.8s switch to fallback + periodic 12s re-confirm (refreshes shared relay list after reconnect!)
+            if (waitMs >= 2800 && (!inFallback || now - lastSub >= 12_000)) {
               subscribedFallbackOutRef.current.add(camKey);
+              lastFallbackSubAtRef.current.set(camKey, now);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: true });
             }
           }
         } else {
           missingMediaSinceRef.current.delete(camKey);
+          lastFallbackSubAtRef.current.delete(camKey);
           if (subscribedFallbackOutRef.current.has(camKey)) {
             subscribedFallbackOutRef.current.delete(camKey);
             s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: false });
@@ -1746,12 +1852,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         // 2. Screen Share channel
         const scrKey = `${p.socketId}:screen`;
         if (p.screenOn) {
-          const rs = remoteScreensRef.current[p.socketId];
           const pc = peersRef.current.get(scrKey);
-          const connected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
-          const hasVid = Boolean(rs?.getVideoTracks().some((t) => t.readyState === 'live'));
-          if (connected && hasVid) {
+          const satisfied = isWebRtcMediaLive(p.socketId, 'screen', 'video');
+          if (satisfied) {
             missingMediaSinceRef.current.delete(scrKey);
+            lastFallbackSubAtRef.current.delete(scrKey);
             if (subscribedFallbackOutRef.current.has(scrKey)) {
               subscribedFallbackOutRef.current.delete(scrKey);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: false });
@@ -1761,28 +1866,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (!missingMediaSinceRef.current.has(scrKey)) missingMediaSinceRef.current.set(scrKey, since);
             const waitMs = now - since;
             const lastReq = lastMediaReqAtRef.current.get(scrKey) ?? 0;
+            const lastSub = lastFallbackSubAtRef.current.get(scrKey) ?? 0;
             const inFallback = subscribedFallbackOutRef.current.has(scrKey);
-            const retryGap = inFallback ? 28_000 : 7_500;
-            if (waitMs >= 2000 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
+            const retryGap = inFallback ? 26_000 : 7_500;
+            if (waitMs >= 1600 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(scrKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'screen' });
             }
-            if (waitMs >= 3600 && !inFallback) {
+            if (waitMs >= 2800 && (!inFallback || now - lastSub >= 12_000)) {
               subscribedFallbackOutRef.current.add(scrKey);
+              lastFallbackSubAtRef.current.set(scrKey, now);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: true });
             }
           }
         } else {
           missingMediaSinceRef.current.delete(scrKey);
+          lastFallbackSubAtRef.current.delete(scrKey);
           if (subscribedFallbackOutRef.current.has(scrKey)) {
             subscribedFallbackOutRef.current.delete(scrKey);
             s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: false });
           }
         }
       }
-    }, 2000);
+    }, 1800);
     return () => clearInterval(timer);
-  }, [joined]);
+  }, [joined, isWebRtcMediaLive]);
 
   // Student Permission Request helpers
   const requestPermission = useCallback(
@@ -2853,10 +2961,32 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#050a14] text-slate-100 flex flex-col select-none">
-      {/* Offscreen playing video refs (not display:none so mobile Chrome/Safari keep decoding frames!) */}
-      <video ref={hiddenLocalVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
-      <video ref={hiddenScreenVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
-      <video ref={localScreenCaptureVideoRef} autoPlay playsInline muted className="fixed -top-10 -left-10 w-1 h-1 opacity-0 pointer-events-none" />
+      {/* In-viewport ultra-low-opacity playing video refs so iOS Safari / Android Chrome NEVER suspend frame decoding */}
+      <video
+        ref={hiddenLocalVideoRef}
+        autoPlay
+        playsInline
+        muted
+        onLoadedData={() => syncFallbackPublisher()}
+        onPlaying={() => syncFallbackPublisher()}
+        className="fixed bottom-0 left-0 w-2 h-2 opacity-[0.01] pointer-events-none"
+      />
+      <video
+        ref={hiddenScreenVideoRef}
+        autoPlay
+        playsInline
+        muted
+        className="fixed bottom-0 left-0 w-2 h-2 opacity-[0.01] pointer-events-none"
+      />
+      <video
+        ref={localScreenCaptureVideoRef}
+        autoPlay
+        playsInline
+        muted
+        onLoadedData={() => syncFallbackPublisher()}
+        onPlaying={() => syncFallbackPublisher()}
+        className="fixed bottom-0 left-0 w-2 h-2 opacity-[0.01] pointer-events-none"
+      />
 
       {/* Always-on remote audio playback so voice-only mic users & mobile/tablet listeners always hear audio */}
       {Object.entries(remoteStreams).map(([sid, stream]) => (

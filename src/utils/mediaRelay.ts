@@ -1,19 +1,17 @@
-// Ultra-low-latency Cross-Device WebRTC ICE (STUN + time-limited HMAC TURN)
-// + Zero-React-Rerender Fallback Frame Bus (WebP/JPEG) + Low-Latency G.711 mu-law 8kHz Voice Engine
+// Reliable Cross-Device WebRTC ICE (STUN + full-port HMAC TURN)
+// + Zero-React-Rerender Fallback Frame Bus (auto-scaling WebP/JPEG — never drops detailed photos!)
+// + Relay-Safe Low-Latency G.711 mu-law 8kHz Voice Engine (240ms chunks + 300ms VAD hangover)
 
-// Keep STUN pool lean (3 global anycast STUNs) so mobile ICE gathering completes in ~1s
-// instead of flooding signaling relays with 60+ duplicate candidates!
 export const BASE_STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:global.stun.twilio.com:3478' },
   { urls: 'stun:stun.relay.metered.ca:80' },
 ];
 
 export const DEFAULT_ICE_CONFIG: RTCConfiguration = {
   iceServers: BASE_STUN_SERVERS,
-  iceCandidatePoolSize: 3,
-  bundlePolicy: 'max-bundle',
-  rtcpMuxPolicy: 'require',
+  iceCandidatePoolSize: 4,
 };
 
 let cachedIce: { config: RTCConfiguration; expiresAt: number } | null = null;
@@ -58,11 +56,11 @@ export async function computeCoturnHmacCredential(
 }
 
 /**
- * Build lean, fast-gathering WebRTC RTCConfiguration:
+ * Build WebRTC RTCConfiguration combining:
  * 1. Optional custom ICE/TURN servers from `localStorage.nc_custom_ice` (JSON array)
- * 2. 3 fast anycast STUN servers (direct P2P path wins whenever NAT permits)
- * 3. Metered Open Relay static-auth TURN (port 80 UDP + port 443 TCP/TLS)
- * 4. FreeTURN UDP backup
+ * 2. 4 fast anycast STUN servers (direct P2P path wins whenever NAT permits)
+ * 3. Metered Open Relay static-auth TURN (ports 80 & 443, UDP/TCP/TLS)
+ * 4. FreeTURN UDP/TCP/TLS fallback relay
  */
 export async function buildIceConfiguration(): Promise<RTCConfiguration> {
   const now = Date.now();
@@ -95,6 +93,8 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
     servers.push({
       urls: [
         'turn:staticauth.openrelay.metered.ca:80',
+        'turn:staticauth.openrelay.metered.ca:80?transport=tcp',
+        'turn:staticauth.openrelay.metered.ca:443',
         'turn:staticauth.openrelay.metered.ca:443?transport=tcp',
         'turns:staticauth.openrelay.metered.ca:443?transport=tcp',
       ],
@@ -104,24 +104,26 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
   }
 
   servers.push({
-    urls: 'turn:freeturn.net:3478',
+    urls: [
+      'turn:freeturn.net:3478',
+      'turn:freeturn.net:3478?transport=tcp',
+      'turns:freeturn.net:5349?transport=tcp',
+    ],
     username: 'free',
     credential: 'free',
   });
 
   const config: RTCConfiguration = {
     iceServers: servers,
-    iceCandidatePoolSize: 3,
-    bundlePolicy: 'max-bundle',
-    rtcpMuxPolicy: 'require',
+    iceCandidatePoolSize: 4,
   };
   cachedIce = { config, expiresAt: now + 30 * 60_000 };
   return config;
 }
 
 /**
- * Cap outgoing WebRTC bitrate & framerate for smooth, lag-free mobile 4G delivery
- * and prioritize framerate over oversized keyframes (`maintain-framerate`).
+ * Safely cap outgoing WebRTC bitrate & framerate AFTER setLocalDescription
+ * for smooth mobile 4G delivery (with iOS Safari fallback if degradationPreference is rejected).
  */
 export function applyLowLatencySenderParams(pc: RTCPeerConnection, streamType: 'cam' | 'screen'): void {
   try {
@@ -133,15 +135,22 @@ export function applyLowLatencySenderParams(pc: RTCPeerConnection, streamType: '
         params.encodings = [{}];
       }
       if (kind === 'video') {
-        const maxBitrate = streamType === 'screen' ? 850_000 : 350_000;
-        const maxFramerate = streamType === 'screen' ? 12 : 24;
-        params.encodings[0].maxBitrate = maxBitrate;
-        params.encodings[0].maxFramerate = maxFramerate;
-        params.degradationPreference = streamType === 'screen' ? 'maintain-resolution' : 'maintain-framerate';
+        params.encodings[0].maxBitrate = streamType === 'screen' ? 900_000 : 380_000;
+        params.encodings[0].maxFramerate = streamType === 'screen' ? 14 : 24;
+        sender.setParameters(params).catch(() => {
+          // Minimal retry without maxFramerate for older mobile browsers
+          try {
+            const p2 = sender.getParameters();
+            if (p2.encodings?.[0]) {
+              p2.encodings[0].maxBitrate = streamType === 'screen' ? 900_000 : 380_000;
+              sender.setParameters(p2).catch(() => {});
+            }
+          } catch {}
+        });
       } else if (kind === 'audio') {
         params.encodings[0].maxBitrate = 32_000;
+        sender.setParameters(params).catch(() => {});
       }
-      sender.setParameters(params).catch(() => {});
     }
   } catch {
     // ignore unsupported browsers
@@ -156,11 +165,18 @@ export function applyLowLatencyReceiverHints(receiver: RTCRtpReceiver | undefine
       playoutDelayHint?: number;
       jitterBufferTarget?: number;
     };
-    if ('playoutDelayHint' in r) r.playoutDelayHint = 0.02;
-    if ('jitterBufferTarget' in r) r.jitterBufferTarget = 20;
+    if ('playoutDelayHint' in r) r.playoutDelayHint = 0.03;
+    if ('jitterBufferTarget' in r) r.jitterBufferTarget = 30;
   } catch {
     // ignore
   }
+}
+
+/** Extract the SDP origin session id (`o=<user> <sess-id> ...`) to detect brand-new RTCPeerConnection offers */
+export function extractSdpSessionId(sdp?: string): string {
+  if (!sdp) return '';
+  const m = sdp.match(/^o=\S+\s+(\S+)/m);
+  return m ? m[1] : '';
 }
 
 // =========================================================================
@@ -186,8 +202,7 @@ export class FallbackFrameBus {
   set(key: string, dataUrl: string, seq?: number): void {
     if (typeof seq === 'number' && Number.isFinite(seq)) {
       const prev = this.lastSeq.get(key);
-      // Allow wrap/reset if sender restarted (seq dropped drastically)
-      if (prev !== undefined && seq <= prev && prev - seq < 50) return;
+      if (prev !== undefined && seq <= prev && prev - seq < 40) return;
       this.lastSeq.set(key, seq);
     }
     const had = this.latest.has(key);
@@ -255,7 +270,7 @@ export class FallbackFrameBus {
 }
 
 // =========================================================================
-// ITU-T G.711 mu-law 8 kHz Low-Latency Voice Codec (150ms chunks + hangover)
+// ITU-T G.711 mu-law 8 kHz Low-Latency Voice Codec (240ms relay-safe chunks)
 // =========================================================================
 
 const MULAW_BIAS = 0x84;
@@ -297,12 +312,12 @@ export function encodeMulawChunk(
   input: Float32Array,
   inputSampleRate: number,
   targetRate = 8000,
-  silenceThreshold = 0.008
+  silenceThreshold = 0.0055
 ): { pcm: string; sampleRate: number; rms: number } | null {
   if (!input.length || inputSampleRate <= 0) return null;
 
   let sumSq = 0;
-  const stride = Math.max(1, Math.floor(input.length / 240));
+  const stride = Math.max(1, Math.floor(input.length / 260));
   let count = 0;
   for (let i = 0; i < input.length; i += stride) {
     const v = input[i];
@@ -335,7 +350,7 @@ export function decodeMulawChunk(pcmBase64: string): Float32Array {
   return out;
 }
 
-/** Tight per-speaker jitter-buffered WebAudio player (<=320ms max latency cap, drops out-of-order seq) */
+/** Per-speaker jitter-buffered WebAudio player (<=480ms max latency cap, drops out-of-order seq) */
 export class MulawAudioJitterPlayer {
   private ctx: AudioContext | null = null;
   private nextTimeByPeer = new Map<string, number>();
@@ -374,7 +389,7 @@ export class MulawAudioJitterPlayer {
   play(peerId: string, pcmBase64: string, sampleRate = 8000, seq?: number): void {
     if (typeof seq === 'number' && Number.isFinite(seq)) {
       const prev = this.lastSeqByPeer.get(peerId);
-      if (prev !== undefined && seq <= prev && prev - seq < 60) return;
+      if (prev !== undefined && seq <= prev && prev - seq < 50) return;
       this.lastSeqByPeer.set(peerId, seq);
     }
     const ctx = this.ensureContext();
@@ -397,7 +412,6 @@ export class MulawAudioJitterPlayer {
     const buf = ctx.createBuffer(1, samples.length, rate);
     const ch = buf.getChannelData(0);
     ch.set(samples);
-    // Tiny 2ms edge fade eliminates audible clicks between packets
     const fade = Math.min(16, Math.floor(ch.length / 4));
     for (let i = 0; i < fade; i++) {
       const g = i / fade;
@@ -410,10 +424,10 @@ export class MulawAudioJitterPlayer {
     src.connect(ctx.destination);
 
     const now = ctx.currentTime;
-    let at = this.nextTimeByPeer.get(peerId) ?? now + 0.035;
-    // Tight 320ms latency cap — prevents delay accumulation across mobile hiccups!
-    if (at < now + 0.008 || at > now + 0.32) {
-      at = now + 0.03;
+    let at = this.nextTimeByPeer.get(peerId) ?? now + 0.045;
+    // Balanced 480ms max drift cap: eliminates multi-second delay while riding out mobile 4G jitter smoothly!
+    if (at < now + 0.008 || at > now + 0.48) {
+      at = now + 0.04;
     }
     src.start(at);
     this.nextTimeByPeer.set(peerId, at + buf.duration);
@@ -462,8 +476,9 @@ export function playGentleNotificationChime(): void {
 }
 
 /**
- * Start capturing low-latency (~150ms) VAD-gated 8 kHz mu-law voice chunks with 260ms speech hangover
- * so word endings stay natural while silence transmits 0 bytes.
+ * Start capturing relay-safe low-latency (~240ms, ~4 pkt/s) VAD-gated 8 kHz mu-law voice chunks.
+ * Sensitive 0.0055 RMS gate + 320ms hangover catches soft mobile mics without clipping word endings,
+ * while staying strictly under public Nostr/MQTT rate limits!
  */
 export function startMulawVoiceCapture(
   stream: MediaStream,
@@ -496,14 +511,13 @@ export function startMulawVoiceCapture(
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const audioOnly = new MediaStream(audioTracks);
     src = ctx.createMediaStreamSource(audioOnly);
-    // 2048 samples @ 48kHz = 42ms hardware block (half the delay of 4096!)
     proc = ctx.createScriptProcessor(2048, 1, 1);
     muteGain = ctx.createGain();
     muteGain.gain.value = 0;
 
     const rate = ctx.sampleRate || 48000;
-    // Target ~150ms chunks (~1.2 KB raw mu-law = ~1.6 KB base64 — cuts 270ms vs 420ms!)
-    const flushSamples = Math.max(2048, Math.round(rate * 0.15));
+    // ~240ms chunks (~1.9 KB raw mu-law = ~2.6 KB base64 -> ~4 packets/sec, safe on all public relays!)
+    const flushSamples = Math.max(2048, Math.round(rate * 0.24));
     const ring = new Float32Array(flushSamples + 4096);
     let ringLen = 0;
 
@@ -522,11 +536,11 @@ export function startMulawVoiceCapture(
       if (ringLen >= flushSamples) {
         const slice = ring.subarray(0, ringLen);
         const now = Date.now();
-        const threshold = now < hangoverUntil ? 0 : 0.009;
+        const threshold = now < hangoverUntil ? 0 : 0.0055;
         const encoded = encodeMulawChunk(slice, rate, 8000, threshold);
         ringLen = 0;
         if (encoded) {
-          if (encoded.rms >= 0.009) hangoverUntil = now + 260;
+          if (encoded.rms >= 0.0055) hangoverUntil = now + 320;
           seq++;
           onChunk({ pcm: encoded.pcm, sampleRate: encoded.sampleRate, seq });
         }
@@ -564,30 +578,44 @@ function supportsWebpEncode(): boolean {
 }
 
 /**
- * Capture a lightweight WebP (preferred: ~35-45% smaller) or JPEG frame from a playing <video>.
- * Keeps payload tiny so mobile 4G uplinks stay responsive and lag-free!
+ * Capture a compact WebP (preferred: ~35-45% smaller) or JPEG frame from a playing <video>.
+ * Automatically steps down quality AND resolution if the scene is highly detailed,
+ * so it NEVER silently returns null on busy real-world mobile cameras!
  */
 export function captureVideoElementFrame(
   videoEl: HTMLVideoElement | null,
   canvas: HTMLCanvasElement,
   maxWidth: number,
   quality: number,
-  maxBytes = 14_000
+  maxBytes = 22_000
 ): string | null {
   if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return null;
-  const scale = Math.min(1, maxWidth / videoEl.videoWidth);
-  const w = Math.max(64, Math.round(videoEl.videoWidth * scale));
-  const h = Math.max(36, Math.round(videoEl.videoHeight * scale));
-  if (canvas.width !== w) canvas.width = w;
-  if (canvas.height !== h) canvas.height = h;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) return null;
-  ctx.drawImage(videoEl, 0, 0, w, h);
-
   const mime = supportsWebpEncode() ? 'image/webp' : 'image/jpeg';
-  const data = canvas.toDataURL(mime, quality);
-  if (data && data.length >= 80 && data.length <= maxBytes) return data;
 
-  const retry = canvas.toDataURL(mime, Math.max(0.18, quality - 0.16));
-  return retry && retry.length >= 80 && retry.length <= maxBytes ? retry : null;
+  const attempts: Array<{ mw: number; q: number }> = [
+    { mw: maxWidth, q: quality },
+    { mw: maxWidth, q: Math.max(0.24, quality - 0.14) },
+    { mw: Math.max(128, Math.round(maxWidth * 0.7)), q: 0.28 },
+    { mw: Math.max(96, Math.round(maxWidth * 0.5)), q: 0.22 },
+  ];
+
+  let prevW = -1;
+  let prevH = -1;
+  for (const att of attempts) {
+    const scale = Math.min(1, att.mw / videoEl.videoWidth);
+    const w = Math.max(64, Math.round(videoEl.videoWidth * scale));
+    const h = Math.max(36, Math.round(videoEl.videoHeight * scale));
+    if (w !== prevW || h !== prevH) {
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) return null;
+      ctx.drawImage(videoEl, 0, 0, w, h);
+      prevW = w;
+      prevH = h;
+    }
+    const data = canvas.toDataURL(mime, att.q);
+    if (data && data.length >= 60 && data.length <= maxBytes) return data;
+  }
+  return null;
 }

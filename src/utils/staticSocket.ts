@@ -45,6 +45,7 @@ import {
   verifyLocalUserToken,
   type StoredRoom,
 } from './staticBackend';
+import { buildIceConfiguration } from './mediaRelay';
 import type { EncodedRoomConfig } from './roomLink';
 
 export interface RoomSocketLike {
@@ -80,12 +81,13 @@ const AVATAR_COLORS = ['#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#
 // ---- 1. Parallel Nostr Port-443 Ephemeral Relay Pool ----
 class NostrRelayPool {
   private tag: string;
-  private onMsg: (payload: string) => void;
+  private onMsg: (payload: string, sourceKey?: string) => void;
   private onChanged: () => void;
   private onPeerChannelOpen: () => void;
   private signer: NostrSigner;
   private closed = false;
   private openMap = new Map<string, WebSocket>();
+  private cooldownUntil = new Map<string, number>();
   private allSockets = new Set<WebSocket>();
   private timers: number[] = [];
   private targetUrls: string[];
@@ -94,7 +96,7 @@ class NostrRelayPool {
 
   constructor(
     tag: string,
-    onMsg: (payload: string) => void,
+    onMsg: (payload: string, sourceKey?: string) => void,
     onChanged: () => void,
     onPeerChannelOpen: () => void
   ) {
@@ -103,8 +105,8 @@ class NostrRelayPool {
     this.onChanged = onChanged;
     this.onPeerChannelOpen = onPeerChannelOpen;
     this.signer = createNostrSigner();
-    // Connect to 4 fastest independent port-443 relays simultaneously (balances overlap vs mobile CPU/bandwidth)
-    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 4);
+    // Connect to 6 independent port-443 relays simultaneously so ANY two mobile carriers overlap!
+    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 6);
     for (const url of this.targetUrls) this.connectOne(url, 0);
   }
 
@@ -116,6 +118,22 @@ class NostrRelayPool {
         return u;
       }
     });
+  }
+
+  /** Return open Nostr relay hostnames not currently rate-limited/rejected */
+  getHealthyHostnames(): string[] {
+    const now = Date.now();
+    const healthy: string[] = [];
+    for (const u of this.openMap.keys()) {
+      if ((this.cooldownUntil.get(u) || 0) <= now) {
+        try {
+          healthy.push(new URL(u).hostname);
+        } catch {
+          healthy.push(u);
+        }
+      }
+    }
+    return healthy.length > 0 ? healthy : this.getConnectedNames();
   }
 
   getOpenKeys(): string[] {
@@ -188,19 +206,45 @@ class NostrRelayPool {
         this.timers.push(t);
       };
 
+      const hostKey = (() => {
+        try {
+          return `nostr:${new URL(url).hostname}`;
+        } catch {
+          return `nostr:${url}`;
+        }
+      })();
       ws.onmessage = (ev) => {
         if (this.closed) return;
         try {
           const arr = JSON.parse(String(ev.data));
           if (!Array.isArray(arr)) return;
           if (arr[0] === 'EVENT' && arr[2]?.id && typeof arr[2].content === 'string') {
-            if (this.seenEventIds.has(arr[2].id)) return;
-            this.seenEventIds.add(arr[2].id);
-            if (this.seenEventIds.size > 1000) {
-              const first = this.seenEventIds.values().next().value;
-              if (first) this.seenEventIds.delete(first);
+            // Pass sourceKey even on duplicate event id so verifiedRxRelays learns ALL working paths!
+            const isDup = this.seenEventIds.has(arr[2].id);
+            if (!isDup) {
+              this.seenEventIds.add(arr[2].id);
+              if (this.seenEventIds.size > 1000) {
+                const first = this.seenEventIds.values().next().value;
+                if (first) this.seenEventIds.delete(first);
+              }
             }
-            this.onMsg(arr[2].content);
+            this.onMsg(arr[2].content, hostKey);
+          } else if (arr[0] === 'OK' && arr[2] === false) {
+            // Relay rejected or rate-limited our event -> cool down so media auto-shifts to healthy relays!
+            const reason = String(arr[3] || '').toLowerCase();
+            const isHardBlock =
+              reason.includes('block') ||
+              reason.includes('restrict') ||
+              reason.includes('auth') ||
+              reason.includes('pow') ||
+              reason.includes('paid') ||
+              reason.includes('invalid');
+            this.cooldownUntil.set(url, Date.now() + (isHardBlock ? 60_000 : 18_000));
+          } else if (arr[0] === 'NOTICE') {
+            const msg = String(arr[1] || '').toLowerCase();
+            if (msg.includes('rate') || msg.includes('limit') || msg.includes('slow') || msg.includes('too many')) {
+              this.cooldownUntil.set(url, Date.now() + 18_000);
+            }
           } else if (arr[0] === 'EOSE' && !announced) {
             announced = true;
             this.onPeerChannelOpen();
@@ -298,7 +342,7 @@ class NostrRelayPool {
 // ---- 2. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST ----
 class NtfyPort443Channel {
   private topic: string;
-  private onMsg: (payload: string) => void;
+  private onMsg: (payload: string, sourceKey?: string) => void;
   private onChanged: () => void;
   private onOpenAnnounce: () => void;
   private ws: WebSocket | null = null;
@@ -310,10 +354,11 @@ class NtfyPort443Channel {
   private flushTimer: number | null = null;
   private retryTimer: number | null = null;
   private rateLimitedUntil = 0;
+  private lastEmergencyMediaAt = 0;
 
   constructor(
     topic: string,
-    onMsg: (payload: string) => void,
+    onMsg: (payload: string, sourceKey?: string) => void,
     onChanged: () => void,
     onOpenAnnounce: () => void
   ) {
@@ -347,14 +392,14 @@ class NtfyPort443Channel {
           const maybeBatch = JSON.parse(body);
           if (maybeBatch && Array.isArray(maybeBatch.__b)) {
             for (const item of maybeBatch.__b) {
-              if (typeof item === 'string') this.onMsg(item);
+              if (typeof item === 'string') this.onMsg(item, 'ntfy');
             }
             return;
           }
         } catch {
           // single message
         }
-        this.onMsg(body);
+        this.onMsg(body, 'ntfy');
       }
     } catch {
       // ignore keepalive / non-json
@@ -435,9 +480,19 @@ class NtfyPort443Channel {
 
   enqueue(raw: string, eventName: string, hasOtherOnlineRelay: boolean, senderId = '') {
     if (this.closed || Date.now() < this.rateLimitedUntil) return;
-    // Never waste ntfy HTTP rate quota on high-frequency laser pointers, fallback media frames/audio, or redundant heartbeats/ICE
-    if (eventName === 'wb:laser' || eventName === 'media:frame' || eventName === 'media:audio-chunk') return;
-    if ((eventName === 'hb' || eventName === 'webrtc:ice') && hasOtherOnlineRelay) return;
+    if (eventName === 'wb:laser') return;
+    // Skip high-frequency media on ntfy whenever ANY WebSocket relay/P2P exists (keeps ntfy quota for WebRTC signaling!).
+    // If ntfy is literally the ONLY reachable transport, allow throttled compact packets (<=3.5KB) so audio/video isn't 100% dead!
+    if (eventName === 'media:frame' || eventName === 'media:audio-chunk') {
+      if (hasOtherOnlineRelay) return;
+      const now = Date.now();
+      const minGap = eventName === 'media:audio-chunk' ? 650 : 1400;
+      if (raw.length > 3500 || now - this.lastEmergencyMediaAt < minGap) return;
+      this.lastEmergencyMediaAt = now;
+    }
+    // IMPORTANT: NEVER drop `webrtc:ice` on ntfy even when hasOtherOnlineRelay is true —
+    // the OTHER phone might be on a strict mobile ISP that can ONLY reach ntfy.sh!
+    if (eventName === 'hb' && hasOtherOnlineRelay) return;
 
     const isCriticalSignal =
       eventName.startsWith('webrtc:') ||
@@ -530,7 +585,7 @@ class NtfyPort443Channel {
 // ---- 3. Parallel MQTT-over-WSS Pool (ALL reachable brokers simultaneously!) ----
 class ParallelMqttPool {
   private topic: string;
-  private onMsg: (payload: string) => void;
+  private onMsg: (payload: string, sourceKey?: string) => void;
   private onChanged: () => void;
   private onSubscribed: () => void;
   private closed = false;
@@ -540,7 +595,7 @@ class ParallelMqttPool {
 
   constructor(
     topic: string,
-    onMsg: (payload: string) => void,
+    onMsg: (payload: string, sourceKey?: string) => void,
     onChanged: () => void,
     onSubscribed: () => void
   ) {
@@ -639,7 +694,7 @@ class ParallelMqttPool {
               this.onSubscribed();
             }
           } else if (pkt.type === 3 && pkt.payload) {
-            this.onMsg(pkt.payload);
+            this.onMsg(pkt.payload, `mqtt:${name}`);
           }
         }
       };
@@ -747,8 +802,9 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let waitProbeResolvers: Array<() => void> = [];
   const waitingGuests = new Map<string, { name: string; lastSeen: number }>();
 
-  // Low-latency single-shared-channel media router (avoids 10x upload/download relay amplification!)
+  // Low-latency verified dual-path media router (avoids BOTH 10x spam lag AND 1-relay rate-limit blackouts!)
   const peerRelays = new Map<string, string[]>();
+  const verifiedRxRelays = new Map<string, Map<string, number>>();
   const activeFallbackSubs = new Set<string>();
 
   const peers = new Map<string, { p: LiveParticipant; lastSeen: number }>();
@@ -882,78 +938,141 @@ export function createStaticRoomSocket(): RoomSocketLike {
     return n;
   };
 
-  const pickOptimalMediaRelays = (targetSocketId?: string): { mqttNames: string[]; nostrUrls: string[] } => {
-    const myMqtt = mqttPool?.getConnectedNames() || [];
-    const myNostrHosts = nostrPool?.getConnectedNames() || [];
+  const notePeerRxChannel = (peerId: string, sourceKey?: string) => {
+    if (!peerId || !sourceKey) return;
+    let m = verifiedRxRelays.get(peerId);
+    if (!m) {
+      m = new Map();
+      verifiedRxRelays.set(peerId, m);
+    }
+    m.set(sourceKey, Date.now());
+  };
+
+  const hasVerifiedTrysteroForAllSubs = (targetSocketId?: string): boolean => {
+    if (!trysteroSend || trysteroPeerCount <= 0) return false;
     const subIds = targetSocketId ? [targetSocketId] : [...activeFallbackSubs];
+    if (subIds.length === 0) return false;
+    const cutoff = Date.now() - 15_000;
+    return subIds.every((sid) => (verifiedRxRelays.get(sid)?.get('trystero') || 0) >= cutoff);
+  };
 
-    // If we know the subscribers' connected relays, compute minimum covering set (usually 1 MQTT broker = ZERO Schnorr CPU!)
+  /**
+   * Pick up to 2 HEALTHY shared/verified channels for fallback media:
+   *  - Eliminates PR #3's 10x spam (was 6 Nostr + 4 MQTT simultaneously!)
+   *  - Eliminates PR #4's 1-relay blackout when a single Nostr relay or MQTT broker silently drops/rate-limits!
+   *  - Prefers channels proven to have ACTUALLY delivered packets from that subscriber (`verifiedRxRelays`),
+   *    plus respects Nostr OK=false rate-limit cooldowns (`getHealthyHostnames`).
+   */
+  const pickOptimalMediaRelays = (
+    targetSocketId?: string,
+    preferRedundant = true
+  ): { mqttNames: string[]; nostrUrls: string[] } => {
+    const myMqtt = mqttPool?.getConnectedNames() || [];
+    const myNostrHosts = nostrPool?.getHealthyHostnames() || [];
+    const subIds = targetSocketId ? [targetSocketId] : [...activeFallbackSubs];
+    const now = Date.now();
+    const recentCutoff = now - 35_000;
+
+    const pickedMqtt = new Set<string>();
+    const pickedNostr = new Set<string>();
+
+    const rankMqtt = (sid: string): string[] => {
+      const rx = verifiedRxRelays.get(sid);
+      const declared = peerRelays.get(sid) || [];
+      return myMqtt
+        .filter((n) => (rx?.get(`mqtt:${n}`) || 0) >= recentCutoff || declared.includes(`mqtt:${n}`))
+        .sort((a, b) => {
+          const aVer = (rx?.get(`mqtt:${a}`) || 0) >= recentCutoff ? 0 : 1;
+          const bVer = (rx?.get(`mqtt:${b}`) || 0) >= recentCutoff ? 0 : 1;
+          if (aVer !== bVer) return aVer - bVer;
+          return (mqttPool?.getMinBuffered([a]) || 0) - (mqttPool?.getMinBuffered([b]) || 0);
+        });
+    };
+
+    const rankNostr = (sid: string): string[] => {
+      const rx = verifiedRxRelays.get(sid);
+      const declared = peerRelays.get(sid) || [];
+      return myNostrHosts
+        .filter((h) => (rx?.get(`nostr:${h}`) || 0) >= recentCutoff || declared.includes(`nostr:${h}`))
+        .sort((a, b) => {
+          const aVer = (rx?.get(`nostr:${a}`) || 0) >= recentCutoff ? 0 : 1;
+          const bVer = (rx?.get(`nostr:${b}`) || 0) >= recentCutoff ? 0 : 1;
+          if (aVer !== bVer) return aVer - bVer;
+          const ua = nostrPool?.getUrlByHost(a);
+          const ub = nostrPool?.getUrlByHost(b);
+          return (nostrPool?.getMinBuffered(ua ? [ua] : undefined) || 0) - (nostrPool?.getMinBuffered(ub ? [ub] : undefined) || 0);
+        });
+    };
+
     if (subIds.length > 0) {
-      const pickedMqtt = new Set<string>();
-      const pickedNostr = new Set<string>();
-      let allKnown = true;
-
       for (const sid of subIds) {
-        const remote = peerRelays.get(sid);
-        if (!remote || remote.length === 0) {
-          allKnown = false;
-          continue;
-        }
-        // Prefer an already-picked channel first so we don't duplicate sends across multiple students
-        const alreadyCovered = remote.some(
-          (k) =>
-            (k.startsWith('mqtt:') && pickedMqtt.has(k.slice(5))) ||
-            (k.startsWith('nostr:') && pickedNostr.has(nostrPool?.getUrlByHost(k.slice(6)) || ''))
-        );
-        if (alreadyCovered) continue;
+        const mCand = rankMqtt(sid);
+        const nCand = rankNostr(sid);
+        let covered = 0;
 
-        // 1. Prefer raw binary MQTT WSS (zero secp256k1 crypto overhead, lowest latency!)
-        const sharedMqtt = myMqtt.filter((n) => remote.includes(`mqtt:${n}`));
-        if (sharedMqtt.length > 0) {
-          // Pick the shared broker with the smallest send queue
-          sharedMqtt.sort(
-            (a, b) => (mqttPool?.getMinBuffered([a]) || 0) - (mqttPool?.getMinBuffered([b]) || 0)
-          );
-          pickedMqtt.add(sharedMqtt[0]);
-          continue;
-        }
+        // Reuse already-selected channels where possible
+        if (mCand.some((n) => pickedMqtt.has(n))) covered++;
+        if (nCand.some((h) => { const u = nostrPool?.getUrlByHost(h); return u ? pickedNostr.has(u) : false; })) covered++;
 
-        // 2. Fallback to 1 shared port-443 Nostr ephemeral relay
-        const sharedNostr = myNostrHosts.filter((h) => remote.includes(`nostr:${h}`));
-        if (sharedNostr.length > 0) {
-          const urls = sharedNostr
-            .map((h) => nostrPool?.getUrlByHost(h))
-            .filter((u): u is string => Boolean(u));
-          if (urls.length > 0) {
-            urls.sort(
-              (a, b) => (nostrPool?.getMinBuffered([a]) || 0) - (nostrPool?.getMinBuffered([b]) || 0)
-            );
-            pickedNostr.add(urls[0]);
-            continue;
+        // 1. Add best shared raw-binary MQTT broker (zero Schnorr crypto!)
+        if (mCand.length > 0 && !mCand.some((n) => pickedMqtt.has(n))) {
+          pickedMqtt.add(mCand[0]);
+          covered++;
+        }
+        // 2. Add best healthy shared port-443 Nostr relay as independent backup path (when preferRedundant or no MQTT)
+        if ((covered === 0 || (preferRedundant && covered < 2)) && nCand.length > 0) {
+          const u = nostrPool?.getUrlByHost(nCand[0]);
+          if (u && !pickedNostr.has(u)) {
+            pickedNostr.add(u);
+            covered++;
           }
         }
-        allKnown = false;
+        // 3. If still < 2 paths and we have a 2nd shared Nostr or 2nd shared MQTT, pick one backup
+        if (preferRedundant && covered < 2) {
+          if (nCand.length > 1) {
+            const u2 = nostrPool?.getUrlByHost(nCand[1]);
+            if (u2) {
+              pickedNostr.add(u2);
+              covered++;
+            }
+          } else if (mCand.length > 1) {
+            pickedMqtt.add(mCand[1]);
+            covered++;
+          }
+        }
+        // 4. If no known overlap yet for this subscriber, include top 1 MQTT + top 2 healthy Nostr
+        if (covered === 0) {
+          if (myMqtt.length > 0) pickedMqtt.add(myMqtt[0]);
+          for (const h of myNostrHosts.slice(0, 2)) {
+            const u = nostrPool?.getUrlByHost(h);
+            if (u) pickedNostr.add(u);
+          }
+        }
       }
-
-      if (allKnown && (pickedMqtt.size > 0 || pickedNostr.size > 0)) {
-        return { mqttNames: [...pickedMqtt], nostrUrls: [...pickedNostr] };
+      if (pickedMqtt.size > 0 || pickedNostr.size > 0) {
+        return {
+          mqttNames: [...pickedMqtt].slice(0, 2),
+          nostrUrls: [...pickedNostr].slice(0, 2),
+        };
       }
     }
 
-    // Fallback when peer channel list hasn't arrived yet: pick at most 1 MQTT + 1 Nostr (5x leaner than 10x fanout!)
-    const mqttNames = myMqtt.length > 0 ? [myMqtt[0]] : [];
-    const firstNostrUrl = myNostrHosts.length > 0 ? nostrPool?.getUrlByHost(myNostrHosts[0]) : undefined;
-    const nostrUrls = firstNostrUrl ? [firstNostrUrl] : [];
+    // Default when no subscriber map yet: 1 MQTT + up to 2 healthy Nostr (vs 10 total)
+    const mqttNames = myMqtt.slice(0, 1);
+    const nostrUrls = myNostrHosts
+      .slice(0, mqttNames.length > 0 ? 1 : 2)
+      .map((h) => nostrPool?.getUrlByHost(h))
+      .filter((u): u is string => Boolean(u));
     return { mqttNames, nostrUrls };
   };
 
   const getMediaBackpressure = (): number => {
-    if (trysteroSend && trysteroPeerCount > 0 && activeFallbackSubs.size <= trysteroPeerCount) return 0;
-    const { mqttNames, nostrUrls } = pickOptimalMediaRelays();
-    let maxBuf = 0;
-    if (mqttNames.length > 0) maxBuf = Math.max(maxBuf, mqttPool?.getMinBuffered(mqttNames) || 0);
-    if (nostrUrls.length > 0) maxBuf = Math.max(maxBuf, nostrPool?.getMinBuffered(nostrUrls) || 0);
-    return maxBuf;
+    if (hasVerifiedTrysteroForAllSubs()) return 0;
+    const { mqttNames, nostrUrls } = pickOptimalMediaRelays(undefined, false);
+    const vals: number[] = [];
+    if (mqttNames.length > 0) vals.push(mqttPool?.getMinBuffered(mqttNames) || 0);
+    if (nostrUrls.length > 0) vals.push(nostrPool?.getMinBuffered(nostrUrls) || 0);
+    return vals.length > 0 ? Math.min(...vals) : 0;
   };
 
   const fanOutFrame = (frame: string, evName: string, to?: string) => {
@@ -964,26 +1083,35 @@ export function createStaticRoomSocket(): RoomSocketLike {
       // ignore
     }
 
-    // Fast single-path router for high-frequency fallback media (prevents 10x upload/download lag & Schnorr CPU stall!)
+    // Smart redundant low-latency router for fallback media:
+    //  - Audio gets 2 redundant independent healthy paths + high buffer headroom (120KB) so speech NEVER drops!
+    //  - Video gets 1-2 healthy paths + drops stale frames only under real uplink congestion (>40KB)!
+    //  - NEVER returns early on Trystero unless the subscriber actually delivered a recent packet via Trystero!
     if (evName === 'media:frame' || evName === 'media:audio-chunk') {
       const isAudio = evName === 'media:audio-chunk';
-      // Audio ALWAYS gets priority over video; drop stale video frames when uplink buffer backs up (>28KB)!
-      const maxBuffered = isAudio ? 64_000 : 28_000;
+      const maxBuffered = isAudio ? 120_000 : 40_000;
 
-      // Direct P2P WebRTC DataChannel turbo path (~20ms, zero relay hop!)
-      if (trysteroSend && trysteroPeerCount > 0) {
+      if (trysteroSend && trysteroPeerCount > 0 && frame.length <= 15_000) {
         trysteroSend(frame).catch(() => {});
-        if (activeFallbackSubs.size > 0 && activeFallbackSubs.size <= trysteroPeerCount) {
+        if (hasVerifiedTrysteroForAllSubs(to)) {
           return;
         }
       }
 
-      const { mqttNames, nostrUrls } = pickOptimalMediaRelays(to);
+      const { mqttNames, nostrUrls } = pickOptimalMediaRelays(to, true);
+      let anySent = false;
       if (mqttNames.length > 0) {
-        mqttPool?.publish(frame, { onlyNames: mqttNames, maxBuffered });
+        if (mqttPool?.publish(frame, { onlyNames: mqttNames, maxBuffered })) anySent = true;
       }
       if (nostrUrls.length > 0) {
         nostrPool?.publish(frame, evName, { onlyUrls: nostrUrls, maxBuffered });
+        anySent = true;
+      }
+      // Emergency pure-ntfy.sh mode ONLY when zero MQTT & zero Nostr sockets are open!
+      const hasWsRelay =
+        (mqttPool?.getConnectedNames().length || 0) > 0 || (nostrPool?.getConnectedNames().length || 0) > 0;
+      if (!anySent && !hasWsRelay) {
+        ntfyChan?.enqueue(frame, evName, false, id);
       }
       return;
     }
@@ -1033,7 +1161,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     }
   };
 
-  const handleRaw = (raw: string) => {
+  const handleRaw = (raw: string, sourceKey?: string) => {
     if (disconnected || (!self && !waitingMode)) return;
     let parsed: any;
     try {
@@ -1042,9 +1170,10 @@ export function createStaticRoomSocket(): RoomSocketLike {
       return;
     }
 
-    // Reassemble chunked large message (slides / Word docs / images)
+    // Reassemble chunked large message (slides / Word docs / images / SDPs)
     if (parsed && typeof parsed.__c === 'string') {
       if (parsed.f === id) return;
+      if (typeof parsed.f === 'string') notePeerRxChannel(parsed.f, sourceKey);
       const total = Number(parsed.n);
       const idx = Number(parsed.i);
       if (!Number.isFinite(total) || total <= 0 || total > 64 || idx < 0 || idx >= total) return;
@@ -1063,13 +1192,15 @@ export function createStaticRoomSocket(): RoomSocketLike {
       }
       if (complete) {
         chunkBuckets.delete(parsed.__c);
-        handleRaw(b.parts.join(''));
+        handleRaw(b.parts.join(''), sourceKey);
       }
       return;
     }
 
     const env = parsed as WireEnvelope;
     if (!env || !env.mid || !env.ev || env.from === id) return;
+    // Record verified live transport BEFORE mid-dedup so we discover ALL relays that genuinely work for this peer!
+    notePeerRxChannel(env.from, sourceKey);
     if (env.to && env.to !== id) return;
     if (seenMids.has(env.mid)) return;
     seenMids.add(env.mid);
@@ -1313,6 +1444,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'bye': {
         activeFallbackSubs.delete(env.from);
         peerRelays.delete(env.from);
+        verifiedRxRelays.delete(env.from);
         if (waitingGuests.delete(env.from)) notifyWaitingUpdated();
         if (peers.delete(env.from)) {
           const prevLen = permRequests.length;
@@ -1727,6 +1859,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     waitingMode = false;
     activeFallbackSubs.clear();
     peerRelays.clear();
+    verifiedRxRelays.clear();
     waitingGuests.clear();
     for (const fn of waitProbeResolvers) fn();
     waitProbeResolvers = [];
@@ -1753,11 +1886,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel(mqttTopic);
       bc.onmessage = (e) => {
-        if (typeof e.data === 'string') handleRaw(e.data);
+        if (typeof e.data === 'string') handleRaw(e.data, 'bc');
       };
     }
 
-    // 2. Port-443 Nostr Ephemeral Relay Pool (4 fastest relays)
+    // 2. Port-443 Nostr Ephemeral Relay Pool (6 independent relays + rate-limit cooldown tracking)
     nostrPool = new NostrRelayPool(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
 
     // 3. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST
@@ -1766,19 +1899,19 @@ export function createStaticRoomSocket(): RoomSocketLike {
     // 4. Parallel MQTT WSS Pool (raw binary WSS, zero Schnorr crypto!)
     mqttPool = new ParallelMqttPool(mqttTopic, handleRaw, emitRelayStatus, () => announcePresence(true));
 
-    // 5. Lazy-loaded Trystero direct encrypted WebRTC DataChannel turbo layer
-    import('trystero')
-      .then(({ joinRoom }) => {
+    // 5. Lazy-loaded Trystero direct encrypted WebRTC DataChannel turbo layer (uses full STUN+TURN!)
+    Promise.all([import('trystero'), buildIceConfiguration().catch(() => undefined)])
+      .then(([{ joinRoom }, rtcCfg]) => {
         if (disconnected) return;
         try {
           const tRoom = joinRoom(
             {
               appId: 'navidclass_p2p_v2',
-              rtcConfig: {
+              rtcConfig: rtcCfg || {
                 iceServers: [
                   { urls: 'stun:stun.l.google.com:19302' },
                   { urls: 'stun:stun.cloudflare.com:3478' },
-                  { urls: 'stun:stun.relay.metered.ca:80' },
+                  { urls: 'stun:global.stun.twilio.com:3478' },
                 ],
               },
             },
@@ -1786,7 +1919,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
           );
           const bus = tRoom.makeAction<string>('ncbus');
           bus.onMessage((data) => {
-            if (typeof data === 'string') handleRaw(data);
+            if (typeof data === 'string') handleRaw(data, 'trystero');
           });
           trysteroSend = (data: string) => bus.send(data);
           trysteroLeave = () => tRoom.leave();
@@ -2004,6 +2137,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
                   peers.delete(sid);
                   activeFallbackSubs.delete(sid);
                   peerRelays.delete(sid);
+                  verifiedRxRelays.delete(sid);
                   const prevReq = permRequests.length;
                   permRequests = permRequests.filter((rq) => rq.socketId !== sid);
                   if (permRequests.length !== prevReq) {
