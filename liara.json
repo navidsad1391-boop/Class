@@ -1,0 +1,8 @@
+{
+  "platform": "docker",
+  "port": 4000,
+  "disks": [
+    { "name": "data", "mountTo": "/app/data" },
+    { "name": "uploads", "mountTo": "/app/uploads" }
+  ]
+}

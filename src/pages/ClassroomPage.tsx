@@ -1,0 +1,2360 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
+import { io, type Socket } from 'socket.io-client';
+import { createStaticRoomSocket, type RoomSocketLike } from '../utils/staticSocket';
+import { registerRoomFromShareCode } from '../utils/staticBackend';
+import QRCode from 'qrcode';
+import {
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  SwitchCamera,
+  Monitor,
+  MonitorOff,
+  Smartphone,
+  Copy,
+  X,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  User as UserIcon,
+  Hand,
+  Disc,
+  Square,
+  LogOut,
+  Users,
+  MessageSquare,
+  PenTool,
+  Presentation,
+  LayoutGrid,
+  Columns,
+  Share2,
+  Smile,
+  Maximize2,
+  Minimize2,
+  Sparkles,
+  Lock,
+  Radio,
+  Download,
+  Loader2,
+  FolderOpen,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useBranding } from '../context/BrandingContext';
+import { useToast } from '../context/ToastContext';
+import { apiFetch, buildRoomShareUrl, IS_STATIC_MODE, setStoredToken } from '../utils/api';
+import { formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../utils/format';
+import { Logo } from '../components/Logo';
+import { Whiteboard } from '../components/classroom/Whiteboard';
+import { SlideViewer, BUILTIN_SLIDES } from '../components/classroom/SlideViewer';
+import { ChatPanel } from '../components/classroom/ChatPanel';
+import { ParticipantsPanel } from '../components/classroom/ParticipantsPanel';
+import type {
+  ChatMessage,
+  LiveParticipant,
+  PollItem,
+  QAItem,
+  Room,
+  RoomRole,
+  SlideState,
+  UploadedFile,
+  WhiteboardStroke,
+} from '../types';
+
+const ICE_SERVERS: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
+
+const REACTIONS = ['👍', '👏', '❤️', '🎉', '🤔', '🔥', '✅'];
+
+// Hidden audio element for remote participants who have mic on without visible camera tile
+function RemoteAudioPlayer({ stream }: { stream: MediaStream }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.srcObject = stream;
+      ref.current.play().catch(() => {});
+    }
+  }, [stream]);
+  return <audio ref={ref} autoPlay playsInline className="hidden" />;
+}
+
+function VideoStreamTile({
+  stream,
+  muted,
+  name,
+  role,
+  isLocal,
+  isScreen,
+  micOn,
+  accentColor,
+  large,
+  compact,
+}: {
+  stream: MediaStream | null;
+  muted?: boolean;
+  name: string;
+  role: string;
+  isLocal?: boolean;
+  isScreen?: boolean;
+  micOn?: boolean;
+  accentColor?: string;
+  large?: boolean;
+  compact?: boolean;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.srcObject = stream;
+      if (stream) ref.current.play().catch(() => {});
+    }
+  }, [stream]);
+
+  const hasLiveVideo = Boolean(stream && stream.getVideoTracks().some((t) => t.readyState === 'live'));
+
+  return (
+    <div
+      className={`relative rounded-xl overflow-hidden bg-slate-900 border border-white/15 flex items-center justify-center ${
+        large ? 'h-full min-h-[140px]' : compact ? 'w-36 sm:w-44 aspect-video shrink-0' : 'aspect-video'
+      }`}
+    >
+      {stream && hasLiveVideo ? (
+        <video
+          ref={ref}
+          autoPlay
+          playsInline
+          muted={muted}
+          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
+        />
+      ) : (
+        <div
+          className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white`}
+          style={{ backgroundColor: accentColor || '#06b6d4' }}
+        >
+          {name.slice(0, 1)}
+        </div>
+      )}
+      <div className="absolute bottom-1.5 right-1.5 left-1.5 flex items-center justify-between gap-1 text-[10px] pointer-events-none">
+        <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-white font-semibold truncate flex items-center gap-1">
+          {!isScreen && micOn !== undefined && (
+            micOn ? <Mic className="w-2.5 h-2.5 text-emerald-400 shrink-0" /> : <MicOff className="w-2.5 h-2.5 text-rose-400 shrink-0" />
+          )}
+          <span className="truncate">{isScreen ? `صفحه ${name}` : name} {isLocal ? '(شما)' : ''}</span>
+        </span>
+        {!compact && (
+          <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/30 text-cyan-200 backdrop-blur-sm shrink-0">
+            {roleLabel(role)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ClassroomPage({ embed = false }: { embed?: boolean }) {
+  const { slug = 'cyber-security' } = useParams();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, token, loading: authLoading, logout, refreshUser } = useAuth();
+  const { settings } = useBranding();
+  const { toast } = useToast();
+
+  // Lobby state (Unified single link with 2 entry modes: Guest vs Teacher)
+  const [roomMeta, setRoomMeta] = useState<Room | null>(null);
+  const [metaError, setMetaError] = useState('');
+  const [entryMode, setEntryMode] = useState<'guest' | 'teacher'>('guest');
+  const [joined, setJoined] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [guestName, setGuestName] = useState('');
+  const [teacherUsername, setTeacherUsername] = useState('');
+  const [teacherPassword, setTeacherPassword] = useState('');
+  const [showTeacherPass, setShowTeacherPass] = useState(false);
+  const [lobbyError, setLobbyError] = useState('');
+  const [password, setPassword] = useState('');
+  const [hideSharedScreen, setHideSharedScreen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const joinedAsGuestRef = useRef(false);
+  const roomAuthTokenRef = useRef<string | undefined>(undefined);
+
+  // Live room state
+  const socketRef = useRef<Socket | RoomSocketLike | null>(null);
+  const [relayStatus, setRelayStatus] = useState<'connecting' | 'connected' | 'local'>('connecting');
+  const [relayBroker, setRelayBroker] = useState('');
+  const [self, setSelf] = useState<LiveParticipant | null>(null);
+  const [roomTitle, setRoomTitle] = useState('');
+  const [roomId, setRoomId] = useState<number>(0);
+  const [roomType, setRoomType] = useState('class');
+  const [maxCameras, setMaxCameras] = useState(4);
+  const [activeVideos, setActiveVideos] = useState(0);
+  const [globalOnline, setGlobalOnline] = useState(0);
+  const [maxConcurrentUsers, setMaxConcurrentUsers] = useState(100);
+  const [recordingEnabled, setRecordingEnabled] = useState(true);
+  const [chatLocked, setChatLocked] = useState(false);
+  const [boardAllowAll, setBoardAllowAll] = useState(false);
+  const [participants, setParticipants] = useState<LiveParticipant[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [qa, setQa] = useState<QAItem[]>([]);
+  const [polls, setPolls] = useState<PollItem[]>([]);
+  const [files, setFiles] = useState<UploadedFile[]>([]);
+
+  // Stage state
+  const [stageTab, setStageTab] = useState<'slides' | 'whiteboard'>('slides');
+  const [layout, setLayout] = useState<'stage' | 'gallery'>('stage');
+  const [sideTab, setSideTab] = useState<'chat' | 'users' | 'files'>('chat');
+  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+  const [privateTarget, setPrivateTarget] = useState<{ socketId: string; name: string } | null>(null);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const autoJoinAttemptedRef = useRef(false);
+
+  // Whiteboard & Slide state
+  const [wbPage, setWbPage] = useState(1);
+  const [wbTotalPages, setWbTotalPages] = useState(3);
+  const [wbBg, setWbBg] = useState<'white' | 'dark' | 'grid' | 'dots' | 'lined'>('white');
+  const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
+  const [remoteLasers, setRemoteLasers] = useState<Record<string, { x: number; y: number; active: boolean }>>({});
+  const [slide, setSlide] = useState<SlideState>({
+    mode: 'builtin',
+    fileUrl: '',
+    fileName: 'ارائه آماده کلاس آنلاین',
+    fileMime: 'builtin',
+    page: 1,
+    totalPages: BUILTIN_SLIDES.length,
+    builtinDeckIndex: 0,
+    magicBoardOverlay: false,
+    mediaPlaying: false,
+    mediaTime: 0,
+  });
+
+  // WebRTC & local media state
+  const [localCamStream, setLocalCamStream] = useState<MediaStream | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteScreens, setRemoteScreens] = useState<Record<string, MediaStream>>({});
+  const [isDemoCam, setIsDemoCam] = useState(false);
+  const localCamRef = useRef<MediaStream | null>(null);
+  const localScreenRef = useRef<MediaStream | null>(null);
+  const demoAnimRef = useRef<number | null>(null);
+  const demoAudioCtxRef = useRef<AudioContext | null>(null);
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+
+  // Recording state (Cloud 720p + Separate Audio Track + Client Local)
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingBy, setRecordingBy] = useState('');
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [recUploading, setRecUploading] = useState(false);
+  const [recMenuOpen, setRecMenuOpen] = useState(false);
+  const recModeRef = useRef<'cloud' | 'local'>('cloud');
+  const videoRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioRecorderRef = useRef<MediaRecorder | null>(null);
+  const videoChunksRef = useRef<Blob[]>([]);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+  const recDrawRef = useRef<number | null>(null);
+  const recStartRef = useRef<number>(0);
+
+  // Canvas refs & live state refs for 720p recording compositor (prevents stale closures!)
+  const wbCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const magicCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hiddenLocalVideoRef = useRef<HTMLVideoElement | null>(null);
+  const hiddenScreenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const recSilentAudioCtxRef = useRef<AudioContext | null>(null);
+  const recSlideImgRef = useRef<{ url: string; img: HTMLImageElement } | null>(null);
+  const stageTabRef = useRef(stageTab);
+  const slideRef = useRef(slide);
+  const sidebarOpenRef = useRef(sidebarOpen);
+  const sideTabRef = useRef(sideTab);
+  const isModeratorRef = useRef(false);
+
+  useEffect(() => {
+    stageTabRef.current = stageTab;
+  }, [stageTab]);
+  useEffect(() => {
+    slideRef.current = slide;
+    const lower = (slide.fileName || slide.fileUrl || '').toLowerCase();
+    const isImg = slide.fileMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lower);
+    if (slide.mode === 'slides' && slide.fileUrl && isImg) {
+      if (recSlideImgRef.current?.url !== slide.fileUrl) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = slide.fileUrl;
+        recSlideImgRef.current = { url: slide.fileUrl, img };
+      }
+    }
+  }, [slide]);
+  useEffect(() => {
+    sidebarOpenRef.current = sidebarOpen;
+    sideTabRef.current = sideTab;
+    if (sidebarOpen && sideTab === 'chat') setUnreadChat(0);
+  }, [sidebarOpen, sideTab]);
+  useEffect(() => {
+    isModeratorRef.current = self?.role === 'host' || self?.role === 'operator';
+  }, [self]);
+
+  // Reactions & UI
+  const [showEmojiMenu, setShowEmojiMenu] = useState(false);
+  const [floatingReactions, setFloatingReactions] = useState<Array<{ id: string; emoji: string; left: number }>>([]);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Fetch room metadata (in static GitHub Pages mode, hydrate from `?c=` dedicated share payload first)
+  const shareCodeParam = searchParams.get('c');
+  useEffect(() => {
+    if (IS_STATIC_MODE && shareCodeParam) {
+      registerRoomFromShareCode(shareCodeParam);
+    }
+    apiFetch<{ room: Room }>(`/api/rooms/${slug}`)
+      .then((d) => {
+        setRoomMeta(d.room);
+        setRoomTitle(d.room.title);
+        setRoomId(d.room.id);
+        setMetaError('');
+      })
+      .catch((e: Error) => setMetaError(e.message));
+  }, [slug, shareCodeParam]);
+
+  const loadFiles = useCallback(async (rid?: number) => {
+    try {
+      const q = rid ? `?room_id=${rid}` : '';
+      const d = await apiFetch<{ files: UploadedFile[] }>(`/api/files${q}`);
+      setFiles(d.files);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // WebRTC helper
+  const createPeer = useCallback((remoteSocketId: string, streamType: 'cam' | 'screen', initiator: boolean) => {
+    const key = `${remoteSocketId}:${streamType}`;
+    const existing = peersRef.current.get(key);
+    if (existing) existing.close();
+
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+    peersRef.current.set(key, pc);
+
+    const localStream = streamType === 'screen' ? localScreenRef.current : localCamRef.current;
+    if (localStream) {
+      localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+    }
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        socketRef.current?.emit('webrtc:ice', { to: remoteSocketId, candidate: e.candidate, streamType });
+      }
+    };
+
+    pc.ontrack = (e) => {
+      const stream = e.streams[0] || new MediaStream([e.track]);
+      if (streamType === 'screen') {
+        setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: stream }));
+        setHideSharedScreen(false);
+      } else {
+        setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: stream }));
+      }
+    };
+
+    if (initiator) {
+      pc.createOffer()
+        .then((offer) => pc.setLocalDescription(offer))
+        .then(() => {
+          socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
+        })
+        .catch(() => {});
+    }
+    return pc;
+  }, []);
+
+  const broadcastStreamToPeers = useCallback(
+    (streamType: 'cam' | 'screen', list: LiveParticipant[], myId: string) => {
+      list.forEach((p) => {
+        if (p.socketId !== myId) {
+          createPeer(p.socketId, streamType, true);
+        }
+      });
+    },
+    [createPeer]
+  );
+
+  // Join room handler — supports explicit guest mode (no token) or teacher/auth token override
+  const joinRoom = useCallback(
+    (opts?: { asGuest?: boolean; authToken?: string; displayGuestName?: string; roomPassword?: string }) => {
+      if (joining || joined) return;
+      setLobbyError('');
+      const asGuest = opts?.asGuest ?? entryMode === 'guest';
+      const activeToken = asGuest ? undefined : (opts?.authToken ?? token ?? undefined);
+      const cleanGuestName = (opts?.displayGuestName ?? guestName).trim();
+      const activePassword = opts?.roomPassword ?? password;
+
+      if (asGuest && !cleanGuestName) {
+        const msg = 'لطفاً نام خود را برای ورود به‌عنوان مهمان وارد کنید.';
+        setLobbyError(msg);
+        toast(msg, 'error');
+        return;
+      }
+      if (!asGuest && !activeToken) {
+        const msg = 'لطفاً نام کاربری و رمز عبور مدرس را وارد کنید.';
+        setLobbyError(msg);
+        toast(msg, 'error');
+        return;
+      }
+
+      joinedAsGuestRef.current = asGuest;
+      roomAuthTokenRef.current = activeToken;
+      setJoining(true);
+
+      const socket: Socket | RoomSocketLike = IS_STATIC_MODE
+        ? createStaticRoomSocket()
+        : io({ path: '/socket.io', transports: ['websocket', 'polling'], timeout: 12000 });
+      socketRef.current = socket;
+
+      if (IS_STATIC_MODE) {
+        socket.on('relay:status', (d: { state: 'connecting' | 'connected' | 'local'; broker?: string }) => {
+          setRelayStatus(d.state);
+          if (d.broker) setRelayBroker(d.broker);
+        });
+      }
+
+      socket.on('connect_error', () => {
+        setJoining(false);
+        const msg = 'اتصال به سرور کلاس برقرار نشد. لطفاً اینترنت خود را بررسی کرده و دوباره تلاش کنید.';
+        setLobbyError(msg);
+        toast(msg, 'error');
+        socket.disconnect();
+      });
+
+      socket.on('connect', () => {
+        socket.emit(
+          'room:join',
+          {
+            slug,
+            token: activeToken,
+            guestName: asGuest ? cleanGuestName : undefined,
+            password: activePassword,
+          },
+          (res: { ok: boolean; error?: string; self?: LiveParticipant; room?: Record<string, unknown> }) => {
+            setJoining(false);
+            if (!res.ok || !res.room || !res.self) {
+              socket.disconnect();
+              const msg = res.error || 'ورود به اتاق ناموفق بود.';
+              setLobbyError(msg);
+              toast(msg, 'error');
+              return;
+            }
+            setLobbyError('');
+            const r = res.room;
+            setSelf(res.self);
+            setRoomId(Number(r.id));
+            setRoomTitle(String(r.title));
+            setRoomType(String(r.roomType));
+            setMaxCameras(Number(r.maxCameras));
+            setActiveVideos(Number(r.activeVideos || 0));
+            setGlobalOnline(Number(r.globalOnline || 1));
+            setMaxConcurrentUsers(Number(r.maxConcurrentUsers || 100));
+            setRecordingEnabled(Boolean(r.recordingEnabled));
+            setChatLocked(Boolean(r.chatLocked));
+            setBoardAllowAll(Boolean(r.boardAllowAll));
+            setWbPage(Number(r.wbPage || 1));
+            setWbTotalPages(Number(r.wbTotalPages || 3));
+            setWbBg((r.wbBg as typeof wbBg) || 'white');
+            setStrokes((r.strokes as WhiteboardStroke[]) || []);
+            const sl = r.slide as SlideState;
+            setSlide(sl);
+            if (sl.mode === 'whiteboard') setStageTab('whiteboard');
+            setParticipants((r.participants as LiveParticipant[]) || []);
+            setMessages((r.messages as ChatMessage[]) || []);
+            setQa((r.qa as QAItem[]) || []);
+            setPolls((r.polls as PollItem[]) || []);
+            setIsRecording(Boolean(r.isRecording));
+            setRecordingBy(String(r.recordingBy || ''));
+            if (r.roomType === 'video_conference') setLayout('gallery');
+            setJoined(true);
+            loadFiles(Number(r.id));
+          }
+        );
+      });
+
+      socket.on('room:user-joined', (data: { participant: LiveParticipant; participants: LiveParticipant[]; activeVideos: number; globalOnline: number }) => {
+        setParticipants(data.participants);
+        setActiveVideos(data.activeVideos);
+        setGlobalOnline(data.globalOnline);
+        toast(`${data.participant.name} وارد اتاق شد.`, 'info');
+        if (localCamRef.current) createPeer(data.participant.socketId, 'cam', true);
+        if (localScreenRef.current) createPeer(data.participant.socketId, 'screen', true);
+      });
+
+      socket.on('room:user-left', (data: { socketId: string; participants: LiveParticipant[]; activeVideos: number; globalOnline: number }) => {
+        setParticipants(data.participants);
+        setActiveVideos(data.activeVideos);
+        setGlobalOnline(data.globalOnline);
+        for (const t of ['cam', 'screen']) {
+          const pc = peersRef.current.get(`${data.socketId}:${t}`);
+          if (pc) {
+            pc.close();
+            peersRef.current.delete(`${data.socketId}:${t}`);
+          }
+        }
+        setRemoteStreams((prev) => {
+          const next = { ...prev };
+          delete next[data.socketId];
+          return next;
+        });
+        setRemoteScreens((prev) => {
+          const next = { ...prev };
+          delete next[data.socketId];
+          return next;
+        });
+      });
+
+      socket.on('room:participants-updated', (data: { participants: LiveParticipant[]; activeVideos: number }) => {
+        setParticipants(data.participants);
+        setActiveVideos(data.activeVideos);
+        const me = data.participants.find((p) => p.socketId === socket.id);
+        if (me) setSelf(me);
+
+        // Clean up frozen remote screen shares & dead remote camera/mic peers immediately when presenter turns them off
+        const byId = new Map(data.participants.map((p) => [p.socketId, p]));
+        setRemoteScreens((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const sid of Object.keys(next)) {
+            const p = byId.get(sid);
+            if (!p || !p.screenOn) {
+              delete next[sid];
+              const pc = peersRef.current.get(`${sid}:screen`);
+              if (pc) {
+                pc.close();
+                peersRef.current.delete(`${sid}:screen`);
+              }
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+
+        setRemoteStreams((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const sid of Object.keys(next)) {
+            const p = byId.get(sid);
+            if (!p || (!p.camOn && !p.micOn)) {
+              delete next[sid];
+              const pc = peersRef.current.get(`${sid}:cam`);
+              if (pc) {
+                pc.close();
+                peersRef.current.delete(`${sid}:cam`);
+              }
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      });
+
+      socket.on('user:hand-raised', (d: { socketId: string; name: string }) => {
+        if (isModeratorRef.current) {
+          toast(`✋ ${d.name} دست خود را برای اجازه صحبت بالا برد.`, 'info');
+        }
+      });
+
+      socket.on('chat:message', (msg: ChatMessage) => {
+        setMessages((prev) => [...prev, msg]);
+        if (msg.senderSocketId !== socket.id && (!sidebarOpenRef.current || sideTabRef.current !== 'chat')) {
+          setUnreadChat((c) => c + 1);
+        }
+      });
+
+      socket.on('qa:updated', (list: QAItem[]) => setQa(list));
+      socket.on('poll:updated', (list: PollItem[]) => setPolls(list));
+
+      socket.on('wb:stroke', (stroke: WhiteboardStroke) => {
+        setStrokes((prev) => [...prev, stroke]);
+      });
+      socket.on('wb:sync', (data: { strokes: WhiteboardStroke[] }) => setStrokes(data.strokes));
+      socket.on('wb:config', (cfg: { wbPage: number; wbTotalPages: number; wbBg: typeof wbBg; boardAllowAll: boolean }) => {
+        setWbPage(cfg.wbPage);
+        setWbTotalPages(cfg.wbTotalPages);
+        setWbBg(cfg.wbBg);
+        setBoardAllowAll(cfg.boardAllowAll);
+      });
+      socket.on('wb:laser', (pos: { socketId: string; x: number; y: number; active: boolean }) => {
+        setRemoteLasers((prev) => ({ ...prev, [pos.socketId]: { x: pos.x, y: pos.y, active: pos.active } }));
+      });
+
+      socket.on('slide:update', (sl: SlideState) => {
+        setSlide(sl);
+        setStageTab(sl.mode === 'whiteboard' ? 'whiteboard' : 'slides');
+      });
+
+      socket.on('room:settings-updated', (s: { chatLocked?: boolean }) => {
+        if (s.chatLocked !== undefined) setChatLocked(s.chatLocked);
+      });
+
+      socket.on('room:reaction', (r: { id: string; emoji: string }) => {
+        const left = 15 + Math.random() * 70;
+        setFloatingReactions((prev) => [...prev.slice(-12), { id: r.id, emoji: r.emoji, left }]);
+        setTimeout(() => {
+          setFloatingReactions((prev) => prev.filter((x) => x.id !== r.id));
+        }, 2300);
+      });
+
+      socket.on('rec:status', (d: { isRecording: boolean; recordingBy: string }) => {
+        setIsRecording(d.isRecording);
+        setRecordingBy(d.recordingBy);
+      });
+
+      socket.on('mod:force-media', (d: { kind: 'mic' | 'cam' | 'screen' }) => {
+        if (d.kind === 'mic' && localCamRef.current) {
+          localCamRef.current.getAudioTracks().forEach((t) => (t.enabled = false));
+          toast('میکروفون شما توسط مدرس/اپراتور قطع شد.', 'info');
+        }
+        if (d.kind === 'cam') {
+          stopDemoResources();
+          if (localCamRef.current) {
+            localCamRef.current.getVideoTracks().forEach((t) => t.stop());
+            const audioTracks = localCamRef.current.getAudioTracks();
+            localCamRef.current = audioTracks.length > 0 ? new MediaStream(audioTracks) : null;
+          }
+          setLocalCamStream(null);
+          toast('دوربین شما توسط مدرس/اپراتور غیرفعال شد.', 'info');
+        }
+        if (d.kind === 'screen') {
+          localScreenRef.current?.getTracks().forEach((t) => t.stop());
+          localScreenRef.current = null;
+          setLocalScreenStream(null);
+          peersRef.current.forEach((pc, key) => {
+            if (key.endsWith(':screen')) {
+              pc.close();
+              peersRef.current.delete(key);
+            }
+          });
+          toast('اشتراک صفحه شما توسط مدرس/اپراتور متوقف شد.', 'info');
+        }
+      });
+
+      socket.on('mod:kicked', (d: { reason: string }) => {
+        toast(d.reason, 'error');
+        cleanupAndExit();
+      });
+
+      // WebRTC signaling listeners (guarded against duplicate offers / race conditions)
+      socket.on('webrtc:offer', async (d: { from: string; sdp: RTCSessionDescriptionInit; streamType: 'cam' | 'screen' }) => {
+        try {
+          const pc = createPeer(d.from, d.streamType || 'cam', false);
+          await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: d.streamType || 'cam' });
+        } catch {
+          // ignore glare / disconnected peer
+        }
+      });
+
+      socket.on('webrtc:answer', async (d: { from: string; sdp: RTCSessionDescriptionInit; streamType: 'cam' | 'screen' }) => {
+        const pc = peersRef.current.get(`${d.from}:${d.streamType || 'cam'}`);
+        if (pc && pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(d.sdp)).catch(() => {});
+        }
+      });
+
+      socket.on('webrtc:ice', async (d: { from: string; candidate: RTCIceCandidateInit; streamType: 'cam' | 'screen' }) => {
+        const pc = peersRef.current.get(`${d.from}:${d.streamType || 'cam'}`);
+        if (pc && d.candidate) await pc.addIceCandidate(new RTCIceCandidate(d.candidate)).catch(() => {});
+      });
+    },
+    [createPeer, entryMode, guestName, joined, joining, loadFiles, password, slug, toast, token]
+  );
+
+  // Teacher inline login + instant room join on the SAME dedicated class link
+  // Checks dedicated per-room teacher username/password FIRST, then global platform accounts (admin/teacher)!
+  const handleTeacherLoginAndJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (joining || joined) return;
+    if (!teacherUsername.trim() || !teacherPassword) {
+      const msg = 'نام کاربری و رمز عبور مدرس را وارد کنید.';
+      setLobbyError(msg);
+      toast(msg, 'error');
+      return;
+    }
+    setLobbyError('');
+    setJoining(true);
+    try {
+      const res = await apiFetch<{
+        mode: 'room_teacher' | 'account';
+        roomToken?: string;
+        token?: string;
+        displayName: string;
+        role: string;
+      }>(`/api/rooms/${encodeURIComponent(slug)}/teacher-login`, {
+        method: 'POST',
+        body: JSON.stringify({ username: teacherUsername.trim(), password: teacherPassword }),
+      });
+
+      let freshToken: string | undefined;
+      if (res.mode === 'room_teacher' && res.roomToken) {
+        freshToken = res.roomToken;
+        toast(`خوش آمدید ${res.displayName}! ورود با نقش مدرس کلاس...`, 'success');
+      } else if (res.token) {
+        freshToken = res.token;
+        setStoredToken(res.token);
+        void refreshUser();
+        if (res.role === 'student') {
+          toast(`ورود با حساب «${res.displayName}» (نقش: دانشجو).`, 'info');
+        } else {
+          toast(`خوش آمدید ${res.displayName}! در حال ورود به کلاس...`, 'success');
+        }
+      }
+
+      setJoining(false);
+      setTimeout(() => joinRoom({ asGuest: false, authToken: freshToken }), 0);
+    } catch (err) {
+      setJoining(false);
+      const msg = (err as Error).message || 'نام کاربری یا رمز عبور مدرس نادرست است.';
+      setLobbyError(msg);
+      toast(msg, 'error');
+    }
+  };
+
+  // Auto-join ONLY when launched directly from dashboard (?auto=1), so shared link ALWAYS shows 2-tab Guest / Teacher lobby!
+  useEffect(() => {
+    autoJoinAttemptedRef.current = false;
+  }, [slug]);
+
+  useEffect(() => {
+    const wantsAuto = searchParams.get('auto') === '1';
+    const navState = (location.state || null) as
+      | { autoGuest?: boolean; guestName?: string; password?: string; autoTeacher?: boolean; authToken?: string }
+      | null;
+    if (!authLoading && roomMeta && !joined && !joining && !autoJoinAttemptedRef.current) {
+      if (roomMeta.allow_guest === 0) {
+        setEntryMode('teacher');
+      }
+      if (navState?.autoGuest && navState.guestName?.trim()) {
+        autoJoinAttemptedRef.current = true;
+        setEntryMode('guest');
+        setGuestName(navState.guestName.trim());
+        if (navState.password) setPassword(navState.password);
+        joinRoom({
+          asGuest: true,
+          displayGuestName: navState.guestName.trim(),
+          roomPassword: navState.password || '',
+        });
+      } else if ((wantsAuto || navState?.autoTeacher) && (navState?.authToken || (user && token))) {
+        autoJoinAttemptedRef.current = true;
+        setEntryMode('teacher');
+        joinRoom({ asGuest: false, authToken: navState?.authToken || token || undefined });
+      }
+    }
+  }, [authLoading, roomMeta, user, token, joined, joining, joinRoom, searchParams, location.state]);
+
+  // Generate local offline QR code when invite/phone modal opens
+  useEffect(() => {
+    if (!inviteModalOpen || !slug) return;
+    const roomUrl = buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam);
+    QRCode.toDataURL(roomUrl, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(''));
+  }, [inviteModalOpen, slug, roomMeta?.share_code, shareCodeParam]);
+
+  const stopDemoResources = () => {
+    if (demoAnimRef.current) cancelAnimationFrame(demoAnimRef.current);
+    demoAnimRef.current = null;
+    if (demoAudioCtxRef.current) {
+      demoAudioCtxRef.current.close().catch(() => {});
+      demoAudioCtxRef.current = null;
+    }
+    setIsDemoCam(false);
+  };
+
+  const cleanupMedia = useCallback(() => {
+    stopDemoResources();
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (recDrawRef.current) {
+      cancelAnimationFrame(recDrawRef.current);
+      recDrawRef.current = null;
+    }
+    if (recSilentAudioCtxRef.current) {
+      recSilentAudioCtxRef.current.close().catch(() => {});
+      recSilentAudioCtxRef.current = null;
+    }
+    localCamRef.current?.getTracks().forEach((t) => t.stop());
+    localScreenRef.current?.getTracks().forEach((t) => t.stop());
+    localCamRef.current = null;
+    localScreenRef.current = null;
+    setLocalCamStream(null);
+    setLocalScreenStream(null);
+    setRemoteStreams({});
+    setRemoteScreens({});
+    peersRef.current.forEach((pc) => pc.close());
+    peersRef.current.clear();
+  }, []);
+
+  const cleanupAndExit = useCallback(() => {
+    cleanupMedia();
+    socketRef.current?.emit('room:leave');
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    if (!embed && user && !joinedAsGuestRef.current) {
+      navigate('/dashboard/rooms');
+    } else {
+      setJoined(false);
+      setJoining(false);
+      setSelf(null);
+      setUnreadChat(0);
+    }
+  }, [cleanupMedia, embed, navigate, user]);
+
+  useEffect(() => {
+    return () => {
+      cleanupMedia();
+      socketRef.current?.disconnect();
+    };
+  }, [cleanupMedia]);
+
+  // Attach local cam & screen streams to hidden video elements for 720p recording compositor
+  useEffect(() => {
+    if (hiddenLocalVideoRef.current) {
+      hiddenLocalVideoRef.current.srcObject = localCamStream;
+    }
+  }, [localCamStream]);
+
+  useEffect(() => {
+    if (hiddenScreenVideoRef.current) {
+      const activeScreen = localScreenStream || Object.values(remoteScreens)[0] || null;
+      hiddenScreenVideoRef.current.srcObject = activeScreen;
+      if (activeScreen) hiddenScreenVideoRef.current.play().catch(() => {});
+    }
+  }, [localScreenStream, remoteScreens]);
+
+  // Start animated virtual demo camera + subtle audio stream (works even without hardware webcam!)
+  const startVirtualDemoStream = () => {
+    const socket = socketRef.current;
+    if (!socket || !self) return;
+    socket.emit('media:toggle', { kind: 'cam', enabled: true }, (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        toast(res.error || 'خطا در فعال‌سازی دوربین', 'error');
+        return;
+      }
+      const c = document.createElement('canvas');
+      c.width = 640;
+      c.height = 360;
+      const ctx = c.getContext('2d')!;
+      let frame = 0;
+      const render = () => {
+        frame++;
+        const g = ctx.createLinearGradient(0, 0, 640, 360);
+        g.addColorStop(0, '#071b30');
+        g.addColorStop(1, '#0f172a');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 640, 360);
+
+        // animated pulse waves
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          const r = 55 + ((frame * 0.8 + i * 35) % 105);
+          ctx.arc(320, 155, r, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(6, 182, 212, ${Math.max(0, 0.35 - r / 320)})`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        // avatar circle
+        ctx.beginPath();
+        ctx.arc(320, 155, 54, 0, Math.PI * 2);
+        ctx.fillStyle = self.avatarColor || '#06b6d4';
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 42px Vazirmatn, Tahoma, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(self.name.slice(0, 1), 320, 158);
+
+        ctx.font = 'bold 20px Vazirmatn, Tahoma, sans-serif';
+        ctx.fillText(self.name, 320, 248);
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '14px Vazirmatn, Tahoma, sans-serif';
+        ctx.fillText('دوربین مجازی آزمایشی زنده • LIVE', 320, 280);
+
+        // audio visualizer bars
+        for (let b = 0; b < 14; b++) {
+          const bh = 6 + Math.abs(Math.sin(frame * 0.12 + b * 0.7)) * 22;
+          ctx.fillStyle = '#10b981';
+          ctx.fillRect(222 + b * 14, 322 - bh, 8, bh);
+        }
+        demoAnimRef.current = requestAnimationFrame(render);
+      };
+      render();
+
+      const stream = c.captureStream(24);
+      // Add soft WebAudio track so audio recorder works too
+      try {
+        const audioCtx = new AudioContext();
+        demoAudioCtxRef.current = audioCtx;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.frequency.value = 220;
+        gain.gain.value = 0.002; // barely audible gentle carrier
+        const dest = audioCtx.createMediaStreamDestination();
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+        dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      } catch {
+        // ignore if autoplay blocked
+      }
+
+      localCamRef.current = stream;
+      setLocalCamStream(stream);
+      setIsDemoCam(true);
+      socket.emit('media:toggle', { kind: 'mic', enabled: true });
+      broadcastStreamToPeers('cam', participants, self.socketId);
+      toast('دوربین مجازی زنده فعال شد (قابل مشاهده برای سایرین و قابل ضبط 720p).', 'success');
+    });
+  };
+
+  const toggleCam = async () => {
+    const socket = socketRef.current;
+    if (!socket || !self) return;
+    if (self.camOn) {
+      stopDemoResources();
+      localCamRef.current?.getVideoTracks().forEach((t) => t.stop());
+      if (localCamRef.current && localCamRef.current.getAudioTracks().length === 0) {
+        localCamRef.current = null;
+        setLocalCamStream(null);
+      } else if (localCamRef.current) {
+        const audioOnly = new MediaStream(localCamRef.current.getAudioTracks());
+        localCamRef.current = audioOnly;
+        setLocalCamStream(null);
+      }
+      socket.emit('media:toggle', { kind: 'cam', enabled: false });
+      return;
+    }
+
+    socket.emit('media:toggle', { kind: 'cam', enabled: true }, async (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        toast(res.error || 'امکان فعال‌سازی دوربین نیست.', 'error');
+        return;
+      }
+      try {
+        const existingAudio = localCamRef.current?.getAudioTracks() || [];
+        const needAudio = Boolean(self.micOn && existingAudio.length === 0);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode },
+          audio: needAudio,
+        });
+        existingAudio.forEach((t) => stream.addTrack(t));
+        localCamRef.current = stream;
+        setLocalCamStream(stream);
+        broadcastStreamToPeers('cam', participants, self.socketId);
+      } catch {
+        socket.emit('media:toggle', { kind: 'cam', enabled: false });
+        toast('دوربین واقعی در دسترس نیست؛ می‌توانید «دوربین دمو» را فعال کنید.', 'info');
+      }
+    });
+  };
+
+  // Switch between front ('user') and rear ('environment') camera on mobile phones / tablets
+  const switchCameraFacing = async () => {
+    if (!self?.camOn || isDemoCam) return;
+    const nextMode: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
+    try {
+      const existingAudio = localCamRef.current?.getAudioTracks() || [];
+      localCamRef.current?.getVideoTracks().forEach((t) => t.stop());
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: { ideal: nextMode } },
+        audio: false,
+      });
+      existingAudio.forEach((t) => newStream.addTrack(t));
+      localCamRef.current = newStream;
+      setLocalCamStream(newStream);
+      setFacingMode(nextMode);
+      const newVideoTrack = newStream.getVideoTracks()[0];
+      peersRef.current.forEach((pc, key) => {
+        if (!key.endsWith(':cam') || !newVideoTrack) return;
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) sender.replaceTrack(newVideoTrack).catch(() => {});
+      });
+      toast(nextMode === 'environment' ? 'دوربین پشت گوشی فعال شد (مناسب نمایش جزوه/تخته).' : 'دوربین جلو فعال شد.', 'success');
+    } catch {
+      toast('دوربین دوم روی این دستگاه یافت نشد.', 'info');
+    }
+  };
+
+  const toggleMic = async () => {
+    const socket = socketRef.current;
+    if (!socket || !self) return;
+    const next = !self.micOn;
+    socket.emit('media:toggle', { kind: 'mic', enabled: next }, async (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        toast(res.error || 'دسترسی میکروفون ندارید.', 'error');
+        return;
+      }
+      if (localCamRef.current && localCamRef.current.getAudioTracks().length > 0) {
+        localCamRef.current.getAudioTracks().forEach((t) => (t.enabled = next));
+        return;
+      }
+      if (next) {
+        try {
+          const a = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const track = a.getAudioTracks()[0];
+          if (localCamRef.current) {
+            localCamRef.current.addTrack(track);
+          } else {
+            localCamRef.current = a;
+          }
+          broadcastStreamToPeers('cam', participants, self.socketId);
+        } catch {
+          // Keep visual mic flag off if unavailable
+          socket.emit('media:toggle', { kind: 'mic', enabled: false });
+          toast('میکروفون در دسترس نیست یا مجوز داده نشد.', 'info');
+        }
+      }
+    });
+  };
+
+  const toggleScreen = async () => {
+    const socket = socketRef.current;
+    if (!socket || !self) return;
+    if (self.screenOn) {
+      localScreenRef.current?.getTracks().forEach((t) => t.stop());
+      localScreenRef.current = null;
+      setLocalScreenStream(null);
+      peersRef.current.forEach((pc, key) => {
+        if (key.endsWith(':screen')) {
+          pc.close();
+          peersRef.current.delete(key);
+        }
+      });
+      socket.emit('media:toggle', { kind: 'screen', enabled: false });
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      toast(
+        'مرورگر این گوشی از اشتراک صفحه مستقیم پشتیبانی نمی‌کند. در اندروید با Chrome باز کنید یا دوربین را روشن کرده و روی «چرخش دوربین پشت» بزنید.',
+        'info'
+      );
+      return;
+    }
+
+    socket.emit('media:toggle', { kind: 'screen', enabled: true }, async (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        toast(res.error || 'سقف ویدیوی همزمان پر است.', 'error');
+        return;
+      }
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        } catch (err) {
+          if ((err as DOMException)?.name === 'NotAllowedError') throw err;
+          // Mobile browsers often reject audio:true in getDisplayMedia; retry video-only
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        }
+        localScreenRef.current = stream;
+        setLocalScreenStream(stream);
+        setHideSharedScreen(false);
+        broadcastStreamToPeers('screen', participants, self.socketId);
+        stream.getVideoTracks()[0].onended = () => {
+          localScreenRef.current = null;
+          setLocalScreenStream(null);
+          peersRef.current.forEach((pc, key) => {
+            if (key.endsWith(':screen')) {
+              pc.close();
+              peersRef.current.delete(key);
+            }
+          });
+          socket.emit('media:toggle', { kind: 'screen', enabled: false });
+        };
+      } catch {
+        socket.emit('media:toggle', { kind: 'screen', enabled: false });
+      }
+    });
+  };
+
+  // REAL 720p COMPOSITOR CLOUD & LOCAL RECORDER (Video + Separate Audio!)
+  const startRecording = (mode: 'cloud' | 'local') => {
+    setRecMenuOpen(false);
+    const socket = socketRef.current;
+    if (!socket || !self) return;
+    if (mode === 'cloud' && (joinedAsGuestRef.current || !roomAuthTokenRef.current)) {
+      toast('برای ذخیره ضبط ابری در پنل، باید با تب «ورود مدرس» وارد شده باشید.', 'error');
+      return;
+    }
+
+    socket.emit('rec:status', { isRecording: true }, (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        toast(res.error || 'اجازه ضبط ندارید.', 'error');
+        return;
+      }
+      recModeRef.current = mode;
+
+      // Offscreen 1280x720 (exact 720p!) compositor canvas
+      const comp = document.createElement('canvas');
+      comp.width = 1280;
+      comp.height = 720;
+      const ctx = comp.getContext('2d')!;
+
+      const drawFrame = () => {
+        const curTab = stageTabRef.current;
+        const curSlide = slideRef.current;
+        ctx.fillStyle = '#071021';
+        ctx.fillRect(0, 0, 1280, 720);
+
+        const screenVid = hiddenScreenVideoRef.current;
+        if (screenVid && screenVid.srcObject && screenVid.readyState >= 2) {
+          // Record active desktop/phone screen share cleanly with aspect ratio preserved
+          const vw = screenVid.videoWidth || 1280;
+          const vh = screenVid.videoHeight || 720;
+          const scale = Math.min(1280 / vw, 680 / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          ctx.drawImage(screenVid, (1280 - dw) / 2, (680 - dh) / 2, dw, dh);
+        } else if (curTab === 'whiteboard' && wbCanvasRef.current && mode === 'cloud') {
+          ctx.drawImage(wbCanvasRef.current, 0, 0, 1280, 720);
+        } else if (curTab === 'slides') {
+          const lower = (curSlide.fileName || curSlide.fileUrl || '').toLowerCase();
+          const curIsPdf = curSlide.fileMime === 'application/pdf' || lower.endsWith('.pdf');
+          const curIsImg = curSlide.fileMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lower);
+          if (curSlide.mode === 'builtin') {
+            const bs = BUILTIN_SLIDES[Math.max(0, Math.min(BUILTIN_SLIDES.length - 1, curSlide.page - 1))];
+            ctx.fillStyle = '#0b152a';
+            ctx.fillRect(0, 0, 1280, 720);
+            ctx.strokeStyle = bs.accent;
+            ctx.lineWidth = 4;
+            ctx.strokeRect(48, 48, 1184, 624);
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = 'bold 40px Vazirmatn, Tahoma, sans-serif';
+            ctx.textAlign = 'right';
+            ctx.direction = 'rtl';
+            ctx.fillText(bs.title, 1180, 165);
+            ctx.fillStyle = bs.accent;
+            ctx.font = '22px Vazirmatn, Tahoma, sans-serif';
+            ctx.fillText(bs.subtitle, 1180, 215);
+            bs.points.forEach((pt, idx) => {
+              ctx.fillStyle = 'rgba(255,255,255,0.06)';
+              ctx.fillRect(96, 265 + idx * 115, 1084, 92);
+              ctx.fillStyle = '#ffffff';
+              ctx.font = 'bold 24px Vazirmatn, Tahoma, sans-serif';
+              ctx.fillText(pt.h, 1155, 305 + idx * 115);
+              ctx.fillStyle = '#cbd5e1';
+              ctx.font = '18px Vazirmatn, Tahoma, sans-serif';
+              ctx.fillText(pt.p.slice(0, 90), 1155, 340 + idx * 115);
+            });
+          } else if (pdfCanvasRef.current && curIsPdf) {
+            const pw = pdfCanvasRef.current.width || 1280;
+            const ph = pdfCanvasRef.current.height || 720;
+            const sc = Math.min(1280 / pw, 680 / ph);
+            ctx.drawImage(pdfCanvasRef.current, (1280 - pw * sc) / 2, (680 - ph * sc) / 2, pw * sc, ph * sc);
+          } else if (curIsImg && recSlideImgRef.current?.img.complete && recSlideImgRef.current.img.naturalWidth > 0) {
+            const im = recSlideImgRef.current.img;
+            const sc = Math.min(1280 / im.naturalWidth, 680 / im.naturalHeight);
+            ctx.drawImage(im, (1280 - im.naturalWidth * sc) / 2, (680 - im.naturalHeight * sc) / 2, im.naturalWidth * sc, im.naturalHeight * sc);
+          } else {
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, 1280, 720);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = 'bold 28px Vazirmatn, Tahoma, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`📄 ${curSlide.fileName || 'سند در حال نمایش'} (صفحه ${curSlide.page})`, 640, 360);
+          }
+          if (curSlide.magicBoardOverlay && magicCanvasRef.current) {
+            ctx.drawImage(magicCanvasRef.current, 0, 0, 1280, 720);
+          }
+        } else if (mode === 'local' && curTab === 'whiteboard') {
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(0, 0, 1280, 720);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '22px Vazirmatn, Tahoma, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('ضبط سمت کاربر: تخته ساده ضبط نمی‌شود (از تخته جادویی یا ضبط ابری استفاده کنید)', 640, 360);
+        }
+
+        // PiP instructor camera if active
+        if (hiddenLocalVideoRef.current && hiddenLocalVideoRef.current.srcObject && hiddenLocalVideoRef.current.readyState >= 2) {
+          ctx.save();
+          ctx.fillStyle = '#000';
+          ctx.fillRect(28, 28, 280, 158);
+          ctx.drawImage(hiddenLocalVideoRef.current, 28, 28, 280, 158);
+          ctx.strokeStyle = '#06b6d4';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(28, 28, 280, 158);
+          ctx.restore();
+        }
+
+        // Watermark bar
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillRect(0, 680, 1280, 40);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '15px Vazirmatn, Tahoma, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.direction = 'rtl';
+        ctx.fillText(`${settings.brand_name} • ${roomTitle} • 720p`, 1255, 706);
+
+        recDrawRef.current = requestAnimationFrame(drawFrame);
+      };
+      drawFrame();
+
+      const canvasStream = comp.captureStream(20);
+      const audioTracks: MediaStreamTrack[] = [];
+      if (localCamRef.current) audioTracks.push(...localCamRef.current.getAudioTracks());
+      if (localScreenRef.current) audioTracks.push(...localScreenRef.current.getAudioTracks());
+      audioTracks.forEach((t) => canvasStream.addTrack(t));
+
+      videoChunksRef.current = [];
+      audioChunksRef.current = [];
+
+      const vMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : MediaRecorder.isTypeSupported('video/webm')
+        ? 'video/webm'
+        : '';
+      const vr = vMime ? new MediaRecorder(canvasStream, { mimeType: vMime }) : new MediaRecorder(canvasStream);
+      vr.ondataavailable = (e) => {
+        if (e.data.size > 0) videoChunksRef.current.push(e.data);
+      };
+      videoRecorderRef.current = vr;
+      vr.start(500);
+
+      // Simultaneous separate audio track!
+      let separateAudioStream: MediaStream | null = null;
+      if (audioTracks.length > 0) {
+        separateAudioStream = new MediaStream([audioTracks[0]]);
+      } else {
+        try {
+          const ac = new AudioContext();
+          recSilentAudioCtxRef.current = ac;
+          const dest = ac.createMediaStreamDestination();
+          separateAudioStream = dest.stream;
+        } catch {
+          separateAudioStream = null;
+        }
+      }
+      if (separateAudioStream && MediaRecorder.isTypeSupported('audio/webm')) {
+        const ar = new MediaRecorder(separateAudioStream, { mimeType: 'audio/webm' });
+        ar.ondataavailable = (e) => {
+          if (e.data.size > 0) audioChunksRef.current.push(e.data);
+        };
+        audioRecorderRef.current = ar;
+        ar.start(500);
+      }
+
+      recStartRef.current = Date.now();
+      setRecSeconds(0);
+      recTimerRef.current = window.setInterval(() => {
+        setRecSeconds(Math.floor((Date.now() - recStartRef.current) / 1000));
+      }, 1000);
+
+      toast(
+        mode === 'cloud'
+          ? 'ضبط ابری 720p (صدا و تصویر مجزا) شروع شد.'
+          : 'ضبط سمت کاربر شروع شد (تخته جادویی، صدا، تصویر و اسکرین‌شیر).',
+        'success'
+      );
+    });
+  };
+
+  const stopRecording = async () => {
+    if (recTimerRef.current) clearInterval(recTimerRef.current);
+    if (recDrawRef.current) cancelAnimationFrame(recDrawRef.current);
+    const dur = Math.max(1, Math.round((Date.now() - recStartRef.current) / 1000));
+
+    const stopRec = (r: MediaRecorder | null) =>
+      new Promise<void>((resolve) => {
+        if (!r || r.state === 'inactive') return resolve();
+        r.onstop = () => resolve();
+        r.stop();
+      });
+
+    await Promise.all([stopRec(videoRecorderRef.current), stopRec(audioRecorderRef.current)]);
+    if (recSilentAudioCtxRef.current) {
+      recSilentAudioCtxRef.current.close().catch(() => {});
+      recSilentAudioCtxRef.current = null;
+    }
+    socketRef.current?.emit('rec:status', { isRecording: false });
+
+    const videoBlob = new Blob(videoChunksRef.current, { type: 'video/webm' });
+    const audioBlob = audioChunksRef.current.length > 0 ? new Blob(audioChunksRef.current, { type: 'audio/webm' }) : null;
+
+    if (recModeRef.current === 'local') {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(videoBlob);
+      a.download = `${slug}-recording-720p.webm`;
+      a.click();
+      toast('فایل ضبط‌شده سمت کاربر روی سیستم شما دانلود شد.', 'success');
+      return;
+    }
+
+    // Upload to Cloud Recordings Archive
+    setRecUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('video', videoBlob, `${slug}-720p.webm`);
+      if (audioBlob && audioBlob.size > 0) {
+        fd.append('audio', audioBlob, `${slug}-audio.webm`);
+      }
+      fd.append('room_id', String(roomId));
+      fd.append('room_title', roomTitle);
+      fd.append('title', `ضبط ابری ${roomTitle} (${new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })})`);
+      fd.append('duration_seconds', String(dur));
+      fd.append('resolution', '720p');
+
+      const uploadHeaders: Record<string, string> = {};
+      if (roomAuthTokenRef.current) {
+        uploadHeaders.Authorization = `Bearer ${roomAuthTokenRef.current}`;
+      }
+      await apiFetch('/api/recordings/upload', { method: 'POST', body: fd, headers: uploadHeaders });
+      toast('ضبط ابری 720p + فایل صوتی جداگانه در بخش «ضبط ابری» پنل ذخیره شد!', 'success');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setRecUploading(false);
+    }
+  };
+
+  const handleUploadFile = async (file: File): Promise<UploadedFile | null> => {
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (roomId) fd.append('room_id', String(roomId));
+      const res = await apiFetch<{ file: UploadedFile }>('/api/files/upload', { method: 'POST', body: fd });
+      setFiles((prev) => [res.file, ...prev]);
+      toast(`فایل «${res.file.original_name}» آپلود شد.`, 'success');
+      return res.file;
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return null;
+    }
+  };
+
+  const exportAttendanceCsv = () => {
+    const header = 'نام,نقش,میکروفون,دوربین,زمان ورود\n';
+    const rows = participants
+      .map((p) => `"${p.name}","${roleLabel(p.role)}","${p.micOn ? 'فعال' : 'خاموش'}","${p.camOn ? 'فعال' : 'خاموش'}","${new Date(p.joinedAt).toLocaleTimeString('fa-IR')}"`)
+      .join('\n');
+    const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `attendance-${slug}.csv`;
+    a.click();
+  };
+
+  const copyInvite = () => {
+    const url = buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(url)
+        .then(() => toast('لینک واحد کلاس (مهمان و مدرس) کپی شد!', 'success'))
+        .catch(() => toast(`لینک کلاس: ${url}`, 'info'));
+    } else {
+      const inp = document.createElement('input');
+      inp.value = url;
+      document.body.appendChild(inp);
+      inp.select();
+      document.execCommand('copy');
+      inp.remove();
+      toast('لینک واحد کلاس (مهمان و مدرس) کپی شد!', 'success');
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+      setIsFullscreen(true);
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+      setIsFullscreen(false);
+    }
+  };
+
+  // Pre-join lobby screen
+  if (metaError) {
+    return (
+      <div className="min-h-screen bg-[#050a14] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full p-8 rounded-3xl border border-rose-500/30 bg-[#0b1222] text-center space-y-4">
+          <h2 className="text-xl font-black text-rose-400">اتاق یافت نشد</h2>
+          <p className="text-sm text-slate-400">{metaError}</p>
+          <Link to="/" className="inline-block px-5 py-2.5 rounded-xl bg-cyan-500 text-white text-xs font-bold">
+            بازگشت به صفحه اصلی
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (!joined) {
+    return (
+      <div className="min-h-screen bg-[#050a14] text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md p-7 rounded-3xl border border-white/15 bg-[#0b1222] shadow-2xl space-y-5">
+          {!embed && (
+            <div className="flex items-center justify-between">
+              <Link to="/"><Logo size="sm" /></Link>
+              <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <Radio className="w-3 h-3 animate-pulse" />
+                {roomMeta ? roomTypeLabel(roomMeta.room_type) : 'اتاق آنلاین'}
+              </span>
+            </div>
+          )}
+
+          <div>
+            {roomMeta?.school_name && (
+              <div className="text-[11px] font-bold text-cyan-400 mb-1">🏫 {roomMeta.school_name}</div>
+            )}
+            <h1 className="text-xl font-black">{roomMeta?.title || 'در حال بارگذاری اتاق...'}</h1>
+            {roomMeta?.teacher_name && (
+              <div className="text-xs text-violet-300 mt-1 font-semibold">👨‍🏫 مدرس: {roomMeta.teacher_name}</div>
+            )}
+            {roomMeta?.description && <p className="text-xs text-slate-400 mt-1 leading-6">{roomMeta.description}</p>}
+            {roomMeta && (
+              <div className="flex flex-wrap gap-2 mt-3 text-[11px] text-slate-300">
+                <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                  آنلاین: {toFaDigits(roomMeta.online_count || 0)}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                  سقف دوربین: {toFaDigits(roomMeta.max_cameras)}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                  ضبط ابری: {roomMeta.recording_enabled ? 'فعال' : 'غیرفعال'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Unified Single-Link Dual Entry Tabs: Guest (name only) vs Teacher (username + password) */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/90 border border-white/10 text-xs font-extrabold">
+            <button
+              type="button"
+              disabled={roomMeta?.allow_guest === 0}
+              onClick={() => {
+                setEntryMode('guest');
+                setLobbyError('');
+              }}
+              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                entryMode === 'guest'
+                  ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/25'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <UserIcon className="w-4 h-4" />
+              ورود مهمان
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode('teacher');
+                setLobbyError('');
+              }}
+              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                entryMode === 'teacher'
+                  ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4" />
+              ورود مدرس
+            </button>
+          </div>
+
+          {lobbyError && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs leading-5">
+              {lobbyError}
+            </div>
+          )}
+
+          {entryMode === 'guest' ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                joinRoom({ asGuest: true });
+              }}
+              className="space-y-3 text-sm"
+            >
+              <div>
+                <label className="block text-xs text-slate-300 font-semibold mb-1.5">نام شما (فقط نام لازم است)</label>
+                <input
+                  required
+                  autoFocus
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="مثلاً: مهدی کریمی"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/15 outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              {roomMeta?.has_password && (
+                <div>
+                  <label className="block text-xs text-slate-300 font-semibold mb-1.5 flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-amber-400" /> رمز ورود مهمان به اتاق
+                  </label>
+                  <input
+                    required
+                    type="password"
+                    dir="ltr"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="رمز اتاق را وارد کنید..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/15 outline-none focus:border-cyan-500"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={joining || !roomMeta}
+                className="w-full py-3 rounded-xl font-extrabold text-white shadow-xl cursor-pointer disabled:opacity-50"
+                style={{ background: `linear-gradient(135deg, ${settings.accent_color}, ${settings.secondary_color})` }}
+              >
+                {joining ? 'در حال اتصال به کلاس...' : 'ورود به‌عنوان مهمان'}
+              </button>
+
+              <p className="text-[11px] text-slate-400 text-center leading-5">
+                بدون نیاز به ثبت‌نام یا رمز کاربری وارد کلاس می‌شوید. مدرس هستید؟ تب <button type="button" onClick={() => setEntryMode('teacher')} className="text-violet-400 font-bold hover:underline cursor-pointer">ورود مدرس</button> را بزنید.
+              </p>
+            </form>
+          ) : (
+            <div className="space-y-3.5 text-sm">
+              {user && token && (
+                <div className="p-3.5 rounded-2xl bg-violet-500/12 border border-violet-500/35 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="text-slate-400 text-[10px]">حساب فعال در این مرورگر:</div>
+                      <div className="font-extrabold text-white mt-0.5">
+                        {user.name} <span className="text-violet-300 font-normal">({roleLabel(user.role)})</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => logout()}
+                      className="text-[11px] text-rose-300 hover:underline cursor-pointer shrink-0"
+                    >
+                      تغییر حساب
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={joining || !roomMeta}
+                    onClick={() => joinRoom({ asGuest: false, authToken: token })}
+                    className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    {joining ? 'در حال اتصال...' : `ورود سریع با حساب ${user.name}`}
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleTeacherLoginAndJoin} className="space-y-3">
+                {user && token && (
+                  <div className="flex items-center gap-2 text-[10px] text-slate-500">
+                    <span className="flex-1 h-px bg-white/10" />
+                    <span>یا ورود با نام کاربری و رمز دیگر</span>
+                    <span className="flex-1 h-px bg-white/10" />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs text-slate-300 font-semibold mb-1.5">
+                    {roomMeta?.has_teacher_credentials ? 'نام کاربری اختصاصی مدرس (یا حساب کاربری)' : 'نام کاربری یا ایمیل مدرس'}
+                  </label>
+                  <input
+                    required
+                    dir="ltr"
+                    autoComplete="username"
+                    value={teacherUsername}
+                    onChange={(e) => setTeacherUsername(e.target.value)}
+                    placeholder={roomMeta?.has_teacher_credentials ? 'نام کاربری مدرس این کلاس' : 'teacher یا admin'}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/15 outline-none focus:border-violet-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 font-semibold mb-1.5">رمز عبور</label>
+                  <div className="relative">
+                    <input
+                      required
+                      dir="ltr"
+                      type={showTeacherPass ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={teacherPassword}
+                      onChange={(e) => setTeacherPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full px-3.5 py-2.5 pl-10 rounded-xl bg-white/5 border border-white/15 outline-none focus:border-violet-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTeacherPass((s) => !s)}
+                      title={showTeacherPass ? 'مخفی کردن رمز' : 'نمایش رمز'}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showTeacherPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={joining || !roomMeta}
+                  className="w-full py-3 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 font-extrabold text-white shadow-xl cursor-pointer disabled:opacity-50"
+                >
+                  {joining ? 'در حال بررسی و اتصال...' : 'ورود به‌عنوان مدرس / اپراتور'}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {roomMeta?.allow_guest === 0 && (
+            <p className="text-[11px] text-amber-300 text-center">
+              ورود مهمان در تنظیمات این اتاق بسته است؛ فقط با نام کاربری و رمز عبور مجاز است.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const isModerator = self?.role === 'host' || self?.role === 'operator';
+  const canPresent = isModerator || self?.role === 'presenter';
+  const canDraw = Boolean(self?.canBoard || boardAllowAll || canPresent);
+  const hostUser = participants.find((p) => p.role === 'host') || participants[0];
+
+  const activeScreenEntry = localScreenStream
+    ? { name: self?.name || 'شما', stream: localScreenStream, isLocal: true }
+    : Object.entries(remoteScreens)[0]
+    ? {
+        name: participants.find((p) => p.socketId === Object.entries(remoteScreens)[0][0])?.name || 'ارائه‌دهنده',
+        stream: Object.entries(remoteScreens)[0][1],
+        isLocal: false,
+      }
+    : null;
+
+  return (
+    <div className="h-screen w-screen overflow-hidden bg-[#050a14] text-slate-100 flex flex-col select-none">
+      {/* Hidden video refs used by 720p recording compositor */}
+      <video ref={hiddenLocalVideoRef} autoPlay playsInline muted className="hidden" />
+      <video ref={hiddenScreenVideoRef} autoPlay playsInline muted className="hidden" />
+
+      {/* Always-on remote audio playback so voice-only mic users & mobile/tablet listeners always hear audio */}
+      {Object.entries(remoteStreams).map(([sid, stream]) => (
+        <RemoteAudioPlayer key={`aud-${sid}`} stream={stream} />
+      ))}
+
+      {/* Top Room Bar */}
+      <header className="h-13 shrink-0 px-3 sm:px-4 border-b border-white/10 bg-[#081020] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {!embed && <Logo size="sm" />}
+          <div className="h-5 w-px bg-white/10 hidden sm:block" />
+          <div className="min-w-0">
+            <div className="font-extrabold text-xs sm:text-sm truncate flex items-center gap-2">
+              <span className="truncate">{roomTitle}</span>
+              <span className="hidden md:inline-block text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">
+                {roomTypeLabel(roomType)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] shrink-0">
+          {isRecording && (
+            <div
+              title={recordingBy ? `در حال ضبط توسط ${recordingBy}` : 'در حال ضبط ابری'}
+              className="px-2.5 py-1 rounded-full bg-rose-600/25 border border-rose-500/50 text-rose-200 font-bold flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              <span>REC 720p</span>
+              {recordingBy && <span className="hidden xl:inline text-[10px] text-rose-300/90">({recordingBy})</span>}
+              <span className="font-mono" dir="ltr">{formatDuration(recSeconds)}</span>
+            </div>
+          )}
+          {recUploading && (
+            <div className="px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-200 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" /> ذخیره روی سرور...
+            </div>
+          )}
+
+          <div
+            title="مجموع کاربران آنلاین همزمان در کل اتاق‌ها / سقف پلن"
+            className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300"
+          >
+            <Users className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{toFaDigits(globalOnline)} / {toFaDigits(maxConcurrentUsers)}</span>
+          </div>
+
+          {IS_STATIC_MODE && (
+            <div
+              title={
+                relayStatus === 'connected'
+                  ? `متصل به شبکه همگام‌سازی زنده بین دستگاه‌ها (${relayBroker})`
+                  : relayStatus === 'connecting'
+                    ? 'در حال اتصال به رله همگام‌سازی زنده...'
+                    : 'حالت محلی (تلاش مجدد برای اتصال بین دستگاه‌ها...)'
+              }
+              className={`hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                relayStatus === 'connected'
+                  ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/12 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  relayStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400 animate-ping'
+                }`}
+              />
+              <span>{relayStatus === 'connected' ? 'همگام‌سازی زنده' : 'در حال اتصال...'}</span>
+            </div>
+          )}
+
+          <div
+            title="تعداد ویدیوهای همزمان فعال (وبکم + اشتراک صفحه) / سقف اتاق"
+            className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300"
+          >
+            <Video className="w-3.5 h-3.5 text-cyan-400" />
+            <span>{toFaDigits(activeVideos)} / {toFaDigits(maxCameras)} دوربین</span>
+          </div>
+
+          <button
+            onClick={() => setLayout((l) => (l === 'stage' ? 'gallery' : 'stage'))}
+            title="تغییر چیدمان (تخته / گالری ویدیو)"
+            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer"
+          >
+            {layout === 'stage' ? <LayoutGrid className="w-4 h-4" /> : <Columns className="w-4 h-4" />}
+          </button>
+
+          <button
+            onClick={() => setInviteModalOpen(true)}
+            title="دعوت مهمان / اتصال گوشی با QR"
+            className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold flex items-center gap-1 cursor-pointer"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">اتصال گوشی / دعوت</span>
+          </button>
+
+          <button onClick={copyInvite} title="کپی سریع لینک دعوت" className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer">
+            <Share2 className="w-4 h-4" />
+          </button>
+
+          <button onClick={toggleFullscreen} title="تمام‌صفحه" className="hidden sm:flex p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer">
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            onClick={cleanupAndExit}
+            className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/30 font-bold flex items-center gap-1 transition cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">خروج</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Room Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Right Column: Instructor Spotlight & Multi-Cam Strip (desktop) */}
+        {layout === 'stage' && (
+          <aside className="hidden xl:flex w-60 shrink-0 border-l border-white/10 bg-[#070e1c] p-2.5 flex-col gap-2.5 overflow-y-auto">
+            <div className="text-[11px] font-bold text-cyan-400 flex items-center justify-between">
+              <span>تصویر زنده مدرس</span>
+              <span className="text-[10px] text-slate-400">{toFaDigits(activeVideos)}/{toFaDigits(maxCameras)}</span>
+            </div>
+            {hostUser && (
+              <VideoStreamTile
+                stream={
+                  hostUser.socketId === self?.socketId
+                    ? localCamStream
+                    : remoteStreams[hostUser.socketId] || null
+                }
+                muted
+                name={hostUser.name}
+                role={hostUser.role}
+                micOn={hostUser.micOn}
+                isLocal={hostUser.socketId === self?.socketId}
+                accentColor={hostUser.avatarColor}
+              />
+            )}
+
+            <div className="text-[11px] font-bold text-slate-400 pt-2 border-t border-white/10">
+              سایر ویدیوهای همزمان
+            </div>
+            {participants
+              .filter((p) => p.socketId !== hostUser?.socketId && (p.camOn || p.socketId === self?.socketId))
+              .slice(0, maxCameras)
+              .map((p) => (
+                <VideoStreamTile
+                  key={p.socketId}
+                  stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                  muted
+                  name={p.name}
+                  role={p.role}
+                  micOn={p.micOn}
+                  isLocal={p.socketId === self?.socketId}
+                  accentColor={p.avatarColor}
+                />
+              ))}
+
+            {!self?.camOn && (self?.canCam || isModerator) && (
+              <button
+                onClick={startVirtualDemoStream}
+                className="mt-auto p-2.5 rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/5 hover:bg-cyan-500/15 text-[11px] text-cyan-300 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                فعال‌سازی دوربین مجازی دمو
+              </button>
+            )}
+          </aside>
+        )}
+
+        {/* Center Stage */}
+        <section className="flex-1 flex flex-col min-w-0 p-2.5 sm:p-3 gap-2 relative">
+          {layout === 'stage' ? (
+            <>
+              {/* Stage Mode Switcher */}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="inline-flex p-0.5 rounded-xl bg-slate-900 border border-white/10">
+                  <button
+                    onClick={() => {
+                      setStageTab('slides');
+                      if (canPresent) {
+                        socketRef.current?.emit('slide:update', {
+                          mode: slide.fileUrl ? (slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/') ? 'media' : 'slides') : 'builtin',
+                        });
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer ${
+                      stageTab === 'slides' ? 'bg-cyan-500 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Presentation className="w-3.5 h-3.5" /> اسلاید / PDF / رسانه
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStageTab('whiteboard');
+                      if (canPresent) socketRef.current?.emit('slide:update', { mode: 'whiteboard' });
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer ${
+                      stageTab === 'whiteboard' ? 'bg-cyan-500 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5" /> تخته سفید (وایت‌برد)
+                  </button>
+                </div>
+
+                {activeScreenEntry && (
+                  <button
+                    type="button"
+                    onClick={() => setHideSharedScreen((h) => !h)}
+                    className="text-[11px] px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 font-bold cursor-pointer"
+                  >
+                    {hideSharedScreen
+                      ? `🖥️ بازگشت به صفحه ${activeScreenEntry.name}`
+                      : `🖥️ صفحه فعال: ${activeScreenEntry.name} (مشاهده تخته/فایل)`}
+                  </button>
+                )}
+              </div>
+
+              {/* Compact Mobile / Tablet / Laptop (<1280px) Live Camera Strip */}
+              {participants.some((p) => p.camOn) && (
+                <div className="xl:hidden flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
+                  {participants
+                    .filter((p) => p.camOn)
+                    .slice(0, maxCameras)
+                    .map((p) => (
+                      <VideoStreamTile
+                        key={`mob-${p.socketId}`}
+                        stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                        muted
+                        name={p.name}
+                        role={p.role}
+                        micOn={p.micOn}
+                        isLocal={p.socketId === self?.socketId}
+                        accentColor={p.avatarColor}
+                        compact
+                      />
+                    ))}
+                </div>
+              )}
+
+              {/* Active Stage Surface */}
+              <div className="flex-1 min-h-0 relative">
+                {activeScreenEntry && !hideSharedScreen ? (
+                  <VideoStreamTile
+                    stream={activeScreenEntry.stream}
+                    muted={activeScreenEntry.isLocal}
+                    name={activeScreenEntry.name}
+                    role="presenter"
+                    isScreen
+                    large
+                  />
+                ) : stageTab === 'whiteboard' ? (
+                  <Whiteboard
+                    layer="simple"
+                    page={wbPage}
+                    totalPages={wbTotalPages}
+                    bg={wbBg}
+                    strokes={strokes}
+                    canDraw={canDraw}
+                    isModerator={isModerator}
+                    boardAllowAll={boardAllowAll}
+                    authorName={self?.name || ''}
+                    remoteLasers={remoteLasers}
+                    canvasRefExternal={wbCanvasRef}
+                    onStrokeComplete={(st) => {
+                      setStrokes((prev) => [...prev, st]);
+                      socketRef.current?.emit('wb:stroke', st);
+                    }}
+                    onUndo={() => socketRef.current?.emit('wb:undo', { page: wbPage, layer: 'simple' })}
+                    onClear={() => socketRef.current?.emit('wb:clear', { page: wbPage, layer: 'simple' })}
+                    onConfigChange={(patch) => socketRef.current?.emit('wb:config', patch)}
+                    onLaserMove={(pos) => socketRef.current?.emit('wb:laser', pos)}
+                  />
+                ) : (
+                  <SlideViewer
+                    slide={slide}
+                    canPresent={canPresent}
+                    files={files}
+                    pdfCanvasRefExternal={pdfCanvasRef}
+                    onSlideUpdate={(patch) => {
+                      setSlide((prev) => ({ ...prev, ...patch }));
+                      socketRef.current?.emit('slide:update', patch);
+                    }}
+                    onUploadFile={handleUploadFile}
+                    overlayChildren={
+                      <Whiteboard
+                        layer="magic"
+                        page={slide.page}
+                        totalPages={slide.totalPages}
+                        bg="white"
+                        strokes={strokes}
+                        canDraw={canDraw}
+                        isModerator={isModerator}
+                        boardAllowAll={boardAllowAll}
+                        authorName={self?.name || ''}
+                        remoteLasers={remoteLasers}
+                        canvasRefExternal={magicCanvasRef}
+                        onStrokeComplete={(st) => {
+                          setStrokes((prev) => [...prev, st]);
+                          socketRef.current?.emit('wb:stroke', st);
+                        }}
+                        onUndo={() => socketRef.current?.emit('wb:undo', { page: slide.page, layer: 'magic' })}
+                        onClear={() => socketRef.current?.emit('wb:clear', { page: slide.page, layer: 'magic' })}
+                        onConfigChange={(patch) => socketRef.current?.emit('wb:config', patch)}
+                        onLaserMove={(pos) => socketRef.current?.emit('wb:laser', pos)}
+                      />
+                    }
+                  />
+                )}
+              </div>
+            </>
+          ) : (
+            /* Video Conference Gallery Layout */
+            <div className="flex-1 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 content-start">
+              {activeScreenEntry && (
+                <div className="sm:col-span-2 lg:col-span-3 aspect-video max-h-[420px]">
+                  <VideoStreamTile
+                    stream={activeScreenEntry.stream}
+                    muted={activeScreenEntry.isLocal}
+                    name={activeScreenEntry.name}
+                    role="presenter"
+                    isScreen
+                    large
+                  />
+                </div>
+              )}
+              {participants.map((p) => (
+                <VideoStreamTile
+                  key={p.socketId}
+                  stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                  muted
+                  name={p.name}
+                  role={p.role}
+                  micOn={p.micOn}
+                  isLocal={p.socketId === self?.socketId}
+                  accentColor={p.avatarColor}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Floating Emoji Reactions */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 h-44 overflow-hidden z-40">
+            {floatingReactions.map((r) => (
+              <span
+                key={r.id}
+                style={{ left: `${r.left}%` }}
+                className="animate-float-up absolute bottom-0 text-3xl"
+              >
+                {r.emoji}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        {/* Left Sidebar: Chat / Participants / Files */}
+        {sidebarOpen && (
+          <aside className="w-72 sm:w-80 shrink-0 border-r border-white/10 bg-[#081020] flex flex-col min-h-0">
+            <div className="grid grid-cols-3 border-b border-white/10 text-xs font-bold">
+              <button
+                onClick={() => setSideTab('chat')}
+                className={`py-2.5 flex items-center justify-center gap-1 border-b-2 transition cursor-pointer ${
+                  sideTab === 'chat' ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5' : 'border-transparent text-slate-400'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> گفتگو
+              </button>
+              <button
+                onClick={() => setSideTab('users')}
+                className={`py-2.5 flex items-center justify-center gap-1 border-b-2 transition cursor-pointer ${
+                  sideTab === 'users' ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5' : 'border-transparent text-slate-400'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" /> کاربران ({toFaDigits(participants.length)})
+              </button>
+              <button
+                onClick={() => setSideTab('files')}
+                className={`py-2.5 flex items-center justify-center gap-1 border-b-2 transition cursor-pointer ${
+                  sideTab === 'files' ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5' : 'border-transparent text-slate-400'
+                }`}
+              >
+                <FolderOpen className="w-3.5 h-3.5" /> فایل‌ها
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0">
+              {sideTab === 'chat' && (
+                <ChatPanel
+                  selfSocketId={self?.socketId || ''}
+                  isModerator={isModerator}
+                  canPresent={canPresent}
+                  chatLocked={chatLocked}
+                  messages={messages}
+                  qa={qa}
+                  polls={polls}
+                  participants={participants}
+                  privateTarget={privateTarget}
+                  onClearPrivateTarget={() => setPrivateTarget(null)}
+                  onSendMessage={(payload) =>
+                    socketRef.current?.emit('chat:send', payload, (res: { ok: boolean; error?: string }) => {
+                      if (!res.ok && res.error) toast(res.error, 'error');
+                    })
+                  }
+                  onToggleChatLock={(locked) => socketRef.current?.emit('mod:chat-lock', locked)}
+                  onUploadFile={handleUploadFile}
+                  onAskQA={(q) => socketRef.current?.emit('qa:ask', q)}
+                  onUpvoteQA={(id) => socketRef.current?.emit('qa:upvote', id)}
+                  onAnswerQA={(id, answerText) => socketRef.current?.emit('qa:answer', { id, answerText })}
+                  onCreatePoll={(question, options) => socketRef.current?.emit('poll:create', { question, options })}
+                  onVotePoll={(pollId, optionId) => socketRef.current?.emit('poll:vote', { pollId, optionId })}
+                  onClosePoll={(pollId) => socketRef.current?.emit('poll:close', pollId)}
+                />
+              )}
+
+              {sideTab === 'users' && (
+                <ParticipantsPanel
+                  participants={participants}
+                  selfSocketId={self?.socketId || ''}
+                  isModerator={isModerator}
+                  onUpdateUser={(payload) =>
+                    socketRef.current?.emit('mod:update-user', payload, (res: { ok: boolean; error?: string }) => {
+                      if (!res.ok && res.error) toast(res.error, 'error');
+                    })
+                  }
+                  onMuteAll={() => {
+                    socketRef.current?.emit('mod:mute-all');
+                    toast('میکروفون همه کاربران قطع شد.', 'info');
+                  }}
+                  onKick={(sid) => socketRef.current?.emit('mod:kick', sid)}
+                  onStartPrivateChat={(p) => {
+                    setPrivateTarget({ socketId: p.socketId, name: p.name });
+                    setSideTab('chat');
+                  }}
+                  onExportAttendance={exportAttendanceCsv}
+                />
+              )}
+
+              {sideTab === 'files' && (
+                <div className="h-full flex flex-col p-3 gap-2.5 text-xs">
+                  <label className="w-full py-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold text-center cursor-pointer hover:bg-cyan-500/25">
+                    + آپلود فایل مستقیم در اتاق
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (f) await handleUploadFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <div className="flex-1 overflow-y-auto space-y-2">
+                    {files.map((f) => (
+                      <div key={f.id} className="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+                        <div className="font-semibold truncate">{f.original_name}</div>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>{f.category}</span>
+                          <div className="flex items-center gap-2">
+                            {canPresent && (
+                              <button
+                                onClick={() => {
+                                  const isMedia = f.mime_type.startsWith('video/') || f.mime_type.startsWith('audio/');
+                                  const patch: Partial<SlideState> = {
+                                    mode: isMedia ? 'media' : 'slides',
+                                    fileUrl: f.url,
+                                    fileName: f.original_name,
+                                    fileMime: f.mime_type,
+                                    page: 1,
+                                    totalPages: 1,
+                                    inlineDocPages: undefined,
+                                  };
+                                  setStageTab('slides');
+                                  setSlide((prev) => ({ ...prev, ...patch }));
+                                  socketRef.current?.emit('slide:update', patch);
+                                }}
+                                className="text-cyan-400 hover:underline font-bold cursor-pointer"
+                              >
+                                نمایش
+                              </button>
+                            )}
+                            <a href={f.url} download={f.original_name} className="text-emerald-400 hover:underline flex items-center gap-0.5">
+                              <Download className="w-3 h-3" /> دانلود
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom Action Control Bar */}
+      <footer className="h-16 shrink-0 px-3 sm:px-5 border-t border-white/10 bg-[#081020] flex items-center justify-between gap-2 relative">
+        <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+          <span className="font-bold text-slate-200">{self?.name}</span>
+          <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10">{roleLabel(self?.role || '')}</span>
+        </div>
+
+        <div className="flex items-center gap-2 mx-auto">
+          <button
+            onClick={toggleMic}
+            title="میکروفون"
+            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.micOn ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            }`}
+          >
+            {self?.micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-rose-400" />}
+            <span className="hidden md:inline">{self?.micOn ? 'صدا باز' : 'میکروفون'}</span>
+          </button>
+
+          <button
+            onClick={toggleCam}
+            title="وبکم / دوربین گوشی"
+            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.camOn ? 'bg-cyan-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            }`}
+          >
+            {self?.camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4 text-rose-400" />}
+            <span className="hidden md:inline">{self?.camOn ? (isDemoCam ? 'دمو فعال' : 'تصویر باز') : 'دوربین'}</span>
+          </button>
+
+          {self?.camOn && !isDemoCam && (
+            <button
+              onClick={switchCameraFacing}
+              title="چرخش دوربین جلو / پشت (مناسب گوشی)"
+              className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-cyan-300 cursor-pointer"
+            >
+              <SwitchCamera className="w-4 h-4" />
+            </button>
+          )}
+
+          {!self?.camOn && (self?.canCam || isModerator) && (
+            <button
+              onClick={startVirtualDemoStream}
+              title="دوربین مجازی دمو (بدون نیاز به وبکم فیزیکی)"
+              className="px-2.5 py-2.5 rounded-xl text-xs font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 flex items-center gap-1 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span className="hidden lg:inline">دوربین دمو</span>
+            </button>
+          )}
+
+          <button
+            onClick={toggleScreen}
+            title="اشتراک‌گذاری دسکتاپ"
+            className={`px-3 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.screenOn ? 'bg-violet-600 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            }`}
+          >
+            {self?.screenOn ? <MonitorOff className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+            <span className="hidden md:inline">{self?.screenOn ? 'توقف صفحه' : 'اشتراک صفحه'}</span>
+          </button>
+
+          <button
+            onClick={() => socketRef.current?.emit('user:hand', !self?.handRaised)}
+            title="بالا بردن دست"
+            className={`px-3 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              self?.handRaised ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-200'
+            }`}
+          >
+            <Hand className="w-4 h-4" />
+            <span className="hidden lg:inline">{self?.handRaised ? 'دست بالاست' : 'اجازه'}</span>
+          </button>
+
+          {/* Emoji reaction picker */}
+          <div className="relative">
+            <button
+              onClick={() => setShowEmojiMenu((s) => !s)}
+              title="واکنش"
+              className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
+            >
+              <Smile className="w-4 h-4" />
+            </button>
+            {showEmojiMenu && (
+              <div className="absolute bottom-13 left-1/2 -translate-x-1/2 p-1.5 rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex items-center gap-1 z-50">
+                {REACTIONS.map((em) => (
+                  <button
+                    key={em}
+                    onClick={() => {
+                      socketRef.current?.emit('room:reaction', em);
+                      setShowEmojiMenu(false);
+                    }}
+                    className="w-8 h-8 rounded-xl hover:bg-white/15 text-lg flex items-center justify-center transition hover:scale-125 cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Cloud & Local Recording (Host & Operator only!) */}
+          {isModerator && (
+            <div className="relative">
+              {isRecording ? (
+                <button
+                  onClick={stopRecording}
+                  className="px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-rose-600/30 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  توقف ضبط ({formatDuration(recSeconds)})
+                </button>
+              ) : (
+                <button
+                  disabled={!recordingEnabled || recUploading}
+                  onClick={() => setRecMenuOpen((o) => !o)}
+                  title={recordingEnabled ? 'شروع ضبط جلسه' : 'ضبط ابری برای این اتاق غیرفعال است'}
+                  className="px-3 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  <Disc className="w-4 h-4" />
+                  <span className="hidden md:inline">ضبط</span>
+                </button>
+              )}
+
+              {recMenuOpen && !isRecording && (
+                <div className="absolute bottom-13 left-0 w-64 p-2 rounded-2xl bg-slate-900 border border-white/15 shadow-2xl space-y-1 text-right z-50 text-xs">
+                  <button
+                    onClick={() => startRecording('cloud')}
+                    className="w-full p-2.5 rounded-xl hover:bg-cyan-500/15 text-right cursor-pointer"
+                  >
+                    <div className="font-bold text-cyan-300">☁️ ضبط ابری (720p)</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      ذخیره ویدیو کامل + صوت جداگانه در سرور و ساخت لینک اشتراک‌گذاری
+                    </div>
+                  </button>
+                  <button
+                    onClick={() => startRecording('local')}
+                    className="w-full p-2.5 rounded-xl hover:bg-white/10 text-right cursor-pointer"
+                  >
+                    <div className="font-bold text-slate-200">💾 ضبط سمت کاربر</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      دانلود مستقیم (شامل صدا، تصویر، اسکرین و تخته جادویی — بدون تخته ساده)
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={() => setSidebarOpen((o) => !o)}
+          className={`relative px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+            sidebarOpen ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300' : 'border-white/10 bg-white/5 text-slate-300'
+          }`}
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span className="hidden sm:inline">پنل کناری</span>
+          {!sidebarOpen && unreadChat > 0 && (
+            <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">
+              {toFaDigits(unreadChat)}
+            </span>
+          )}
+        </button>
+      </footer>
+
+      {/* Invite & Mobile Companion (QR Code) Modal — ONE UNIFIED LINK FOR BOTH GUEST & TEACHER */}
+      {inviteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setInviteModalOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#0b1222] border border-white/15 p-5 space-y-4 text-xs text-slate-200 shadow-2xl"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="font-extrabold text-sm flex items-center gap-2 text-cyan-300">
+                <Smartphone className="w-4 h-4" /> لینک واحد کلاس و اتصال گوشی
+              </div>
+              <button onClick={() => setInviteModalOpen(false)} className="p-1 rounded-lg hover:bg-white/10 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center gap-2 p-4 rounded-xl bg-white/[0.04] border border-white/10">
+              {qrDataUrl && <img src={qrDataUrl} alt="QR ورود به کلاس" className="w-44 h-44 rounded-xl bg-white p-1.5 shadow-lg" />}
+              <p className="text-[11px] text-slate-400 text-center leading-5">
+                با دوربین گوشی اسکن کنید تا مستقیم وارد همین کلاس شوید و <b className="text-slate-200">صفحه نمایش گوشی</b> (در Chrome اندروید) یا <b className="text-slate-200">دوربین پشت گوشی</b> را روی جزوه/تخته به اشتراک بگذارید.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] text-slate-300 font-bold">
+                لینک واحد ورود (مشترک برای مهمان و مدرس):
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  readOnly
+                  dir="ltr"
+                  value={buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam)}
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-white/10 font-mono text-[11px] text-cyan-300"
+                />
+                <button
+                  onClick={copyInvite}
+                  className="px-3 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" /> کپی
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1 text-[10px]">
+                <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-cyan-200">
+                  <b>حالت مهمان:</b> فقط وارد کردن نام
+                </div>
+                <div className="p-2 rounded-xl bg-violet-500/10 border border-violet-500/25 text-violet-200">
+                  <b>حالت مدرس:</b> نام کاربری و رمز عبور
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-5">
+              <b>اتصال گوشی به‌عنوان دوربین/صفحه دوم:</b> پس از اسکن QR، از پنل «کاربران» به گوشی نقش <b>ارائه‌دهنده (Presenter)</b> بدهید تا صفحه گوشی یا دوربین پشت را پخش کند (صدای گوشی دوم را ببندید تا اکو نشود).
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

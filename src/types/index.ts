@@ -1,0 +1,213 @@
+export type UserRole = 'admin' | 'operator' | 'student';
+export type RoomRole = 'host' | 'operator' | 'presenter' | 'participant' | 'guest';
+
+export interface User {
+  id: number;
+  name: string;
+  email: string;
+  phone?: string;
+  role: UserRole;
+  avatar_color: string;
+  bio?: string;
+  created_at?: string;
+}
+
+export interface OrgSettings {
+  id: number;
+  brand_name: string;
+  brand_en: string;
+  tagline: string;
+  logo_url: string;
+  accent_color: string;
+  secondary_color: string;
+  support_phone_1: string;
+  support_phone_2: string;
+  support_hours: string;
+  support_email: string;
+  company_name: string;
+  company_national_id: string;
+  company_address: string;
+  plan_id: string;
+  plan_name: string;
+  plan_type: string;
+  max_concurrent_users: number;
+  max_cameras_edu: number;
+  max_cameras_vc: number;
+  max_rooms: number;
+  plan_expires_at: string;
+  recording_quota_hours: number;
+  recording_used_seconds: number;
+  addon_custom_domain: number;
+  addon_iframe: number;
+  addon_whitelabel: number;
+  addon_exam: number;
+}
+
+export interface Room {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  room_type: 'class' | 'webinar' | 'video_conference';
+  owner_id: number;
+  owner_name?: string;
+  has_password?: boolean;
+  password?: string;
+  school_name?: string;
+  teacher_name?: string;
+  teacher_username?: string;
+  has_teacher_credentials?: boolean;
+  share_code?: string;
+  allow_guest: number;
+  recording_enabled: number;
+  chat_locked: number;
+  max_cameras: number;
+  welcome_message: string;
+  status: string;
+  scheduled_at: string;
+  registered_count?: number;
+  online_count?: number;
+  active_videos?: number;
+  is_recording?: boolean;
+  created_at: string;
+}
+
+export interface UploadedFile {
+  id: number;
+  uploader_id: number | null;
+  uploader_name?: string;
+  room_id: number | null;
+  original_name: string;
+  stored_name: string;
+  mime_type: string;
+  size_bytes: number;
+  category: 'slide' | 'pdf' | 'image' | 'video' | 'audio' | 'document';
+  url: string;
+  created_at: string;
+}
+
+export interface Recording {
+  id: number;
+  room_id: number | null;
+  room_title: string;
+  title: string;
+  recorded_by_name: string;
+  resolution: string;
+  duration_seconds: number;
+  video_url: string;
+  video_size: number;
+  audio_url: string;
+  audio_size: number;
+  share_token: string;
+  is_public: number;
+  views: number;
+  created_at: string;
+}
+
+export interface Invoice {
+  id: number;
+  invoice_number: string;
+  buyer_name: string;
+  buyer_email: string;
+  buyer_org?: string;
+  items: Array<{ title: string; qty: number; price: number }>;
+  subtotal: number;
+  discount_amount: number;
+  coupon_code: string;
+  tax_amount: number;
+  total_amount: number;
+  payment_method: string;
+  tracking_code: string;
+  status: string;
+  created_at: string;
+}
+
+export interface CheckoutSelection {
+  planId: string;
+  title: string;
+  price: number;
+  durationMonths?: number;
+  subtitle?: string;
+  isMainPlan?: boolean;
+}
+
+export interface LiveParticipant {
+  socketId: string;
+  userId: number | null;
+  attendanceId: number;
+  name: string;
+  email: string;
+  avatarColor: string;
+  role: RoomRole;
+  isGuest: boolean;
+  micOn: boolean;
+  camOn: boolean;
+  screenOn: boolean;
+  handRaised: boolean;
+  canMic: boolean;
+  canCam: boolean;
+  canBoard: boolean;
+  canScreen: boolean;
+  joinedAt: number;
+}
+
+export interface WhiteboardStroke {
+  id: string;
+  page: number;
+  layer: 'simple' | 'magic';
+  tool: 'pen' | 'highlighter' | 'eraser' | 'line' | 'rect' | 'circle' | 'arrow' | 'text';
+  color: string;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+  text?: string;
+  author: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderSocketId: string;
+  senderName: string;
+  senderRole: RoomRole;
+  senderColor: string;
+  text: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileMime?: string;
+  privateToSocketId?: string;
+  privateToName?: string;
+  timestamp: string;
+}
+
+export interface QAItem {
+  id: string;
+  authorName: string;
+  question: string;
+  upvotes: number;
+  upvoters: string[];
+  answered: boolean;
+  answerText?: string;
+  timestamp: string;
+}
+
+export interface PollItem {
+  id: string;
+  question: string;
+  options: Array<{ id: string; text: string; votes: number }>;
+  voters: Record<string, string>;
+  active: boolean;
+  createdBy: string;
+}
+
+export interface SlideState {
+  mode: 'whiteboard' | 'slides' | 'media' | 'builtin';
+  fileUrl: string;
+  fileName: string;
+  fileMime: string;
+  page: number;
+  totalPages: number;
+  builtinDeckIndex: number;
+  magicBoardOverlay: boolean;
+  mediaPlaying: boolean;
+  mediaTime: number;
+  inlineDocPages?: string[];
+}
