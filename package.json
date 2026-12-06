@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@fontsource/vazirmatn": "^5.2.5",
+    "@noble/secp256k1": "^3.2.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "express": "^4.21.2",
@@ -29,6 +30,7 @@
     "react-router-dom": "^7.1.5",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
+    "trystero": "^0.27.0",
     "tsx": "^4.19.3"
   },
   "devDependencies": {

@@ -1,4 +1,4 @@
-import { getStoredRoomShareCode, handleStaticApi } from './staticBackend';
+import { handleStaticApi } from './staticBackend';
 
 export const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === 'true';
 
@@ -26,12 +26,9 @@ export function buildAppUrl(routePath: string): string {
   return `${window.location.origin}${norm}`;
 }
 
-export function buildRoomSharePath(slug: string, shareCode?: string | null): string {
-  if (IS_STATIC_MODE) {
-    const code = shareCode || getStoredRoomShareCode(slug);
-    if (code) return `/room/${slug}?c=${code}`;
-  }
-  return `/room/${slug}`;
+/** Short, clean single shareable path for every class (e.g. `/c/k7m2p9`) — zero huge query blobs! */
+export function buildRoomSharePath(slug: string, _shareCode?: string | null): string {
+  return `/c/${encodeURIComponent(slug)}`;
 }
 
 export function buildRoomShareUrl(slug: string, shareCode?: string | null): string {

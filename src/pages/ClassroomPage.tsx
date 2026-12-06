@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { io, type Socket } from 'socket.io-client';
-import { createStaticRoomSocket, type RoomSocketLike } from '../utils/staticSocket';
+import { createStaticRoomSocket, type RelayStatusPayload, type RoomSocketLike } from '../utils/staticSocket';
 import { registerRoomFromShareCode } from '../utils/staticBackend';
 import QRCode from 'qrcode';
 import {
@@ -66,8 +66,12 @@ const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:global.stun.twilio.com:3478' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
   ],
+  iceCandidatePoolSize: 4,
 };
 
 const REACTIONS = ['👍', '👏', '❤️', '🎉', '🤔', '🔥', '✅'];
@@ -185,7 +189,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   // Live room state
   const socketRef = useRef<Socket | RoomSocketLike | null>(null);
   const [relayStatus, setRelayStatus] = useState<'connecting' | 'connected' | 'local'>('connecting');
-  const [relayBroker, setRelayBroker] = useState('');
+  const [relayInfo, setRelayInfo] = useState<RelayStatusPayload>({ state: 'connecting', count: 0, p2pPeers: 0, channels: [] });
+  const [roomProvisional, setRoomProvisional] = useState(false);
+  const [refreshingMeta, setRefreshingMeta] = useState(false);
   const [self, setSelf] = useState<LiveParticipant | null>(null);
   const [roomTitle, setRoomTitle] = useState('');
   const [roomId, setRoomId] = useState<number>(0);
@@ -244,6 +250,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const demoAnimRef = useRef<number | null>(null);
   const demoAudioCtxRef = useRef<AudioContext | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const iceRestartedRef = useRef<Set<string>>(new Set());
 
   // Recording state (Cloud 720p + Separate Audio Track + Client Local)
   const [isRecording, setIsRecording] = useState(false);
@@ -304,21 +312,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [floatingReactions, setFloatingReactions] = useState<Array<{ id: string; emoji: string; left: number }>>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Fetch room metadata (in static GitHub Pages mode, hydrate from `?c=` dedicated share payload first)
+  // Fetch room metadata (supports both short `/c/k7m2p9` cloud codes and legacy `?c=` URLs)
   const shareCodeParam = searchParams.get('c');
-  useEffect(() => {
-    if (IS_STATIC_MODE && shareCodeParam) {
-      registerRoomFromShareCode(shareCodeParam);
+  const fetchRoomMeta = useCallback(async () => {
+    if (!slug) return;
+    setRefreshingMeta(true);
+    try {
+      if (IS_STATIC_MODE && shareCodeParam) {
+        registerRoomFromShareCode(shareCodeParam);
+      }
+      const d = await apiFetch<{ room: Room; provisional?: boolean }>(`/api/rooms/${encodeURIComponent(slug)}`);
+      setRoomMeta(d.room);
+      setRoomTitle(d.room.title);
+      setRoomId(d.room.id);
+      setRoomProvisional(Boolean(d.provisional));
+      setMetaError('');
+    } catch (e) {
+      setMetaError((e as Error).message);
+    } finally {
+      setRefreshingMeta(false);
     }
-    apiFetch<{ room: Room }>(`/api/rooms/${slug}`)
-      .then((d) => {
-        setRoomMeta(d.room);
-        setRoomTitle(d.room.title);
-        setRoomId(d.room.id);
-        setMetaError('');
-      })
-      .catch((e: Error) => setMetaError(e.message));
   }, [slug, shareCodeParam]);
+
+  useEffect(() => {
+    void fetchRoomMeta();
+  }, [fetchRoomMeta]);
 
   const loadFiles = useCallback(async (rid?: number) => {
     try {
@@ -330,11 +348,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     }
   }, []);
 
-  // WebRTC helper
+  const flushPendingIce = useCallback(async (key: string, pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.get(key);
+    if (!queued || !queued.length || !pc.remoteDescription) return;
+    pendingIceRef.current.delete(key);
+    for (const cand of queued) {
+      await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+    }
+  }, []);
+
+  // Cross-device hardened WebRTC helper (ICE queue, empty-streams track accumulation, single ICE restart)
   const createPeer = useCallback((remoteSocketId: string, streamType: 'cam' | 'screen', initiator: boolean) => {
     const key = `${remoteSocketId}:${streamType}`;
     const existing = peersRef.current.get(key);
     if (existing) existing.close();
+    pendingIceRef.current.delete(key);
+    iceRestartedRef.current.delete(key);
 
     const pc = new RTCPeerConnection(ICE_SERVERS);
     peersRef.current.set(key, pc);
@@ -350,13 +379,45 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       }
     };
 
+    const accumulatedStream = new MediaStream();
     pc.ontrack = (e) => {
-      const stream = e.streams[0] || new MediaStream([e.track]);
+      let stream: MediaStream;
+      if (e.streams && e.streams[0]) {
+        stream = e.streams[0];
+      } else {
+        if (!accumulatedStream.getTracks().some((t) => t.id === e.track.id)) {
+          accumulatedStream.addTrack(e.track);
+        }
+        stream = new MediaStream(accumulatedStream.getTracks());
+      }
       if (streamType === 'screen') {
         setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: stream }));
         setHideSharedScreen(false);
       } else {
         setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: stream }));
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        iceRestartedRef.current.delete(key);
+      } else if (
+        pc.iceConnectionState === 'failed' &&
+        !iceRestartedRef.current.has(key) &&
+        peersRef.current.get(key) === pc
+      ) {
+        // Attempt one automatic ICE restart across mobile/NAT hiccups
+        const myId = socketRef.current?.id || '';
+        const shouldInitiateRestart = initiator || myId < remoteSocketId;
+        if (shouldInitiateRestart) {
+          iceRestartedRef.current.add(key);
+          pc.createOffer({ iceRestart: true })
+            .then((offer) => pc.setLocalDescription(offer))
+            .then(() => {
+              socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
+            })
+            .catch(() => {});
+        }
       }
     };
 
@@ -415,9 +476,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       socketRef.current = socket;
 
       if (IS_STATIC_MODE) {
-        socket.on('relay:status', (d: { state: 'connecting' | 'connected' | 'local'; broker?: string }) => {
+        socket.on('relay:status', (d: RelayStatusPayload) => {
           setRelayStatus(d.state);
-          if (d.broker) setRelayBroker(d.broker);
+          setRelayInfo(d);
+        });
+        socket.on('room:meta-updated', (d: { title: string; maxCameras: number; roomType: string }) => {
+          if (d.title) setRoomTitle(d.title);
+          if (d.maxCameras) setMaxCameras(d.maxCameras);
+          if (d.roomType) setRoomType(d.roomType);
+          setRoomProvisional(false);
         });
       }
 
@@ -494,11 +561,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         setActiveVideos(data.activeVideos);
         setGlobalOnline(data.globalOnline);
         for (const t of ['cam', 'screen']) {
-          const pc = peersRef.current.get(`${data.socketId}:${t}`);
+          const k = `${data.socketId}:${t}`;
+          const pc = peersRef.current.get(k);
           if (pc) {
             pc.close();
-            peersRef.current.delete(`${data.socketId}:${t}`);
+            peersRef.current.delete(k);
           }
+          pendingIceRef.current.delete(k);
+          iceRestartedRef.current.delete(k);
         }
         setRemoteStreams((prev) => {
           const next = { ...prev };
@@ -643,32 +713,76 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         cleanupAndExit();
       });
 
-      // WebRTC signaling listeners (guarded against duplicate offers / race conditions)
+      // WebRTC signaling listeners (deterministic polite-peer glare resolution + buffered ICE candidates)
       socket.on('webrtc:offer', async (d: { from: string; sdp: RTCSessionDescriptionInit; streamType: 'cam' | 'screen' }) => {
+        const sType = d.streamType || 'cam';
+        const key = `${d.from}:${sType}`;
         try {
-          const pc = createPeer(d.from, d.streamType || 'cam', false);
+          const existing = peersRef.current.get(key);
+          const polite = (socket.id || '') > d.from;
+          let pc = existing;
+
+          if (existing && existing.signalingState === 'have-local-offer') {
+            if (!polite) {
+              // Impolite peer keeps its own outgoing offer — remote polite peer will accept it
+              return;
+            }
+            // Polite peer rolls back local offer cleanly instead of racing
+            await existing.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          } else if (!existing || existing.connectionState === 'closed' || existing.connectionState === 'failed') {
+            pc = createPeer(d.from, sType, false);
+          }
+
+          if (!pc) pc = createPeer(d.from, sType, false);
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
+          await flushPendingIce(key, pc);
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
-          socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: d.streamType || 'cam' });
+          socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: sType });
         } catch {
-          // ignore glare / disconnected peer
+          // Fallback: recreate fresh answering peer once if rollback unsupported on older browser
+          try {
+            const fresh = createPeer(d.from, sType, false);
+            await fresh.setRemoteDescription(new RTCSessionDescription(d.sdp));
+            await flushPendingIce(key, fresh);
+            const ans = await fresh.createAnswer();
+            await fresh.setLocalDescription(ans);
+            socket.emit('webrtc:answer', { to: d.from, sdp: fresh.localDescription, streamType: sType });
+          } catch {
+            // ignore disconnected peer
+          }
         }
       });
 
       socket.on('webrtc:answer', async (d: { from: string; sdp: RTCSessionDescriptionInit; streamType: 'cam' | 'screen' }) => {
-        const pc = peersRef.current.get(`${d.from}:${d.streamType || 'cam'}`);
+        const sType = d.streamType || 'cam';
+        const key = `${d.from}:${sType}`;
+        const pc = peersRef.current.get(key);
         if (pc && pc.signalingState === 'have-local-offer') {
-          await pc.setRemoteDescription(new RTCSessionDescription(d.sdp)).catch(() => {});
+          await pc
+            .setRemoteDescription(new RTCSessionDescription(d.sdp))
+            .then(() => flushPendingIce(key, pc))
+            .catch(() => {});
         }
       });
 
       socket.on('webrtc:ice', async (d: { from: string; candidate: RTCIceCandidateInit; streamType: 'cam' | 'screen' }) => {
-        const pc = peersRef.current.get(`${d.from}:${d.streamType || 'cam'}`);
-        if (pc && d.candidate) await pc.addIceCandidate(new RTCIceCandidate(d.candidate)).catch(() => {});
+        if (!d.candidate) return;
+        const key = `${d.from}:${d.streamType || 'cam'}`;
+        const pc = peersRef.current.get(key);
+        if (pc && pc.remoteDescription && pc.remoteDescription.type) {
+          await pc.addIceCandidate(new RTCIceCandidate(d.candidate)).catch(() => {});
+        } else {
+          // Buffer ICE candidates that arrive across relays before the SDP offer/answer finishes
+          const q = pendingIceRef.current.get(key) || [];
+          if (q.length < 80) {
+            q.push(d.candidate);
+            pendingIceRef.current.set(key, q);
+          }
+        }
       });
     },
-    [createPeer, entryMode, guestName, joined, joining, loadFiles, password, slug, toast, token]
+    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, toast, token]
   );
 
   // Teacher inline login + instant room join on the SAME dedicated class link
@@ -796,6 +910,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     setRemoteScreens({});
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
+    pendingIceRef.current.clear();
+    iceRestartedRef.current.clear();
   }, []);
 
   const cleanupAndExit = useCallback(() => {
@@ -1408,15 +1524,30 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             {roomMeta?.school_name && (
               <div className="text-[11px] font-bold text-cyan-400 mb-1">🏫 {roomMeta.school_name}</div>
             )}
-            <h1 className="text-xl font-black">{roomMeta?.title || 'در حال بارگذاری اتاق...'}</h1>
+            <h1 className="text-xl font-black">
+              {roomMeta?.title || (refreshingMeta ? 'در حال دریافت اطلاعات کلاس از شبکه ابری...' : 'در حال بارگذاری اتاق...')}
+            </h1>
+            {roomProvisional && IS_STATIC_MODE && (
+              <div className="mt-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+                <span>اطلاعات کلاس هنوز از شبکه دریافت نشده؛ با ورود به اتاق به‌صورت خودکار همگام می‌شود.</span>
+                <button
+                  type="button"
+                  disabled={refreshingMeta}
+                  onClick={() => void fetchRoomMeta()}
+                  className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 font-bold shrink-0 cursor-pointer"
+                >
+                  {refreshingMeta ? '...' : 'بروزرسانی'}
+                </button>
+              </div>
+            )}
             {roomMeta?.teacher_name && (
               <div className="text-xs text-violet-300 mt-1 font-semibold">👨‍🏫 مدرس: {roomMeta.teacher_name}</div>
             )}
             {roomMeta?.description && <p className="text-xs text-slate-400 mt-1 leading-6">{roomMeta.description}</p>}
             {roomMeta && (
               <div className="flex flex-wrap gap-2 mt-3 text-[11px] text-slate-300">
-                <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10">
-                  آنلاین: {toFaDigits(roomMeta.online_count || 0)}
+                <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-mono">
+                  کد: <span dir="ltr">{roomMeta.slug}</span>
                 </span>
                 <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10">
                   سقف دوربین: {toFaDigits(roomMeta.max_cameras)}
@@ -1688,10 +1819,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <div
               title={
                 relayStatus === 'connected'
-                  ? `متصل به شبکه همگام‌سازی زنده بین دستگاه‌ها (${relayBroker})`
+                  ? `همگام‌سازی زنده بین دستگاه‌ها فعال (${relayInfo.channels.join(' + ')})${
+                      relayInfo.p2pPeers > 0 ? ` • ${relayInfo.p2pPeers} اتصال مستقیم P2P` : ''
+                    }`
                   : relayStatus === 'connecting'
-                    ? 'در حال اتصال به رله همگام‌سازی زنده...'
-                    : 'حالت محلی (تلاش مجدد برای اتصال بین دستگاه‌ها...)'
+                    ? 'در حال اتصال به شبکه‌های همگام‌سازی زنده (پورت ۴۴۳)...'
+                    : 'حالت محلی (تلاش خودکار مجدد برای اتصال بین دستگاه‌ها...)'
               }
               className={`hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-bold ${
                 relayStatus === 'connected'
@@ -1704,7 +1837,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   relayStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400 animate-ping'
                 }`}
               />
-              <span>{relayStatus === 'connected' ? 'همگام‌سازی زنده' : 'در حال اتصال...'}</span>
+              <span>
+                {relayStatus === 'connected'
+                  ? `آنلاین • ${toFaDigits(Math.max(1, relayInfo.count))} سرور${relayInfo.p2pPeers > 0 ? ' + P2P' : ''}`
+                  : 'در حال اتصال...'}
+              </span>
             </div>
           )}
 
@@ -2322,8 +2459,17 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
 
             <div className="space-y-2">
-              <div className="text-[11px] text-slate-300 font-bold">
-                لینک واحد ورود (مشترک برای مهمان و مدرس):
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] text-slate-300 font-bold">
+                  لینک کوتاه واحد (مشترک برای مهمان و مدرس):
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard.writeText(slug).then(() => toast(`کد کلاس (${slug}) کپی شد!`, 'success'))}
+                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-mono font-black text-amber-300 flex items-center gap-1 cursor-pointer"
+                >
+                  کد: <span dir="ltr">{slug}</span> <Copy className="w-2.5 h-2.5" />
+                </button>
               </div>
               <div className="flex items-center gap-1.5">
                 <input

@@ -256,8 +256,7 @@ export function RoomsTab() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {rooms.map((r) => {
           const shareUrl = buildRoomShareUrl(r.slug, r.share_code);
-          const embedPath = r.share_code ? `/embed/${r.slug}?c=${r.share_code}` : `/embed/${r.slug}`;
-          const iframeCode = `<iframe src="${buildAppUrl(embedPath)}" width="100%" height="680" allow="camera; microphone; display-capture; fullscreen" frameborder="0"></iframe>`;
+          const iframeCode = `<iframe src="${buildAppUrl(`/embed/${r.slug}`)}" width="100%" height="680" allow="camera; microphone; display-capture; fullscreen" frameborder="0"></iframe>`;
           return (
             <div
               key={r.id}

@@ -2,6 +2,7 @@ import { ALL_CATALOG, findPlanForCheckout } from '../../server/plans';
 import type { Invoice, OrgSettings, Recording, Room, UploadedFile, User, UserRole } from '../types';
 import { fromBase64Url, hashPasswordSalted, randomId, toBase64Url } from './hash';
 import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './roomLink';
+import { fetchRoomMetaFromCloud, generateShortClassCode, publishRoomMetaToCloud } from './cloudRoomStore';
 
 const STORAGE_KEY = 'navidclass_static_db_v1';
 
@@ -318,8 +319,8 @@ function saveDB(db: StaticDB): void {
   }
 }
 
-export function buildShareCodeForRoom(r: StoredRoom): string {
-  const cfg: EncodedRoomConfig = {
+export function buildRoomConfigObject(r: StoredRoom): EncodedRoomConfig {
+  return {
     v: 1,
     s: r.slug,
     t: r.title,
@@ -335,15 +336,15 @@ export function buildShareCodeForRoom(r: StoredRoom): string {
     ag: r.allow_guest ? 1 : 0,
     re: r.recording_enabled ? 1 : 0,
   };
-  return encodeRoomConfig(cfg);
 }
 
-/** Register a room opened from a shared dedicated URL (`?c=...`) so any device knows its exact metadata & salted hashes */
-export function registerRoomFromShareCode(code: string | null | undefined): StoredRoom | null {
-  const cfg = decodeRoomConfig(code);
-  if (!cfg) return null;
+export function buildShareCodeForRoom(r: StoredRoom): string {
+  return encodeRoomConfig(buildRoomConfigObject(r));
+}
+
+export function registerRoomConfigObject(cfg: EncodedRoomConfig, rawCode?: string): StoredRoom {
   const db = loadDB();
-  let existing = db.rooms.find((r) => r.slug === cfg.s);
+  let existing = db.rooms.find((r) => r.slug.toLowerCase() === cfg.s.toLowerCase());
   if (existing) {
     existing.title = cfg.t;
     existing.school_name = cfg.sc || existing.school_name || '';
@@ -352,18 +353,18 @@ export function registerRoomFromShareCode(code: string | null | undefined): Stor
     existing.teacher_pass_hash = cfg.tv || existing.teacher_pass_hash || '';
     existing.guest_pass_hash = cfg.gp || '';
     existing.salt = cfg.sa;
-    existing.relay_key = cfg.rk;
+    existing.relay_key = cfg.rk || cfg.s;
     existing.room_type = cfg.rt;
     existing.max_cameras = cfg.mc;
     existing.allow_guest = cfg.ag;
     existing.recording_enabled = cfg.re;
     existing.has_password = Boolean(existing.guest_pass_hash);
     existing.has_teacher_credentials = Boolean(existing.teacher_username && existing.teacher_pass_hash);
-    existing.share_code = code || buildShareCodeForRoom(existing);
+    existing.share_code = rawCode || buildShareCodeForRoom(existing);
   } else {
     existing = {
       id: ++db.nextId,
-      slug: cfg.s,
+      slug: cfg.s.toLowerCase(),
       title: cfg.t,
       description: '',
       room_type: cfg.rt,
@@ -375,7 +376,7 @@ export function registerRoomFromShareCode(code: string | null | undefined): Stor
       teacher_pass_hash: cfg.tv || '',
       guest_pass_hash: cfg.gp || '',
       salt: cfg.sa,
-      relay_key: cfg.rk,
+      relay_key: cfg.rk || cfg.s,
       allow_guest: cfg.ag,
       recording_enabled: cfg.re,
       chat_locked: 0,
@@ -386,7 +387,7 @@ export function registerRoomFromShareCode(code: string | null | undefined): Stor
       created_at: nowIso(),
       has_password: Boolean(cfg.gp),
       has_teacher_credentials: Boolean(cfg.tu && cfg.tv),
-      share_code: code || undefined,
+      share_code: rawCode || encodeRoomConfig(cfg),
     };
     db.rooms.unshift(existing);
   }
@@ -394,9 +395,58 @@ export function registerRoomFromShareCode(code: string | null | undefined): Stor
   return existing;
 }
 
+/** Register a room opened from a legacy `?c=...` URL */
+export function registerRoomFromShareCode(code: string | null | undefined): StoredRoom | null {
+  const cfg = decodeRoomConfig(code);
+  if (!cfg) return null;
+  // Preserve legacy topic key only when opened from an old v1 `?c=` link
+  const withLegacy: EncodedRoomConfig =
+    cfg.rk && cfg.rk !== cfg.s && !cfg.rk.startsWith('pub_')
+      ? { ...cfg, rk: cfg.rk.startsWith('legacy:') ? cfg.rk : `legacy:${cfg.rk}` }
+      : cfg;
+  return registerRoomConfigObject(withLegacy, code || undefined);
+}
+
+function ensureProvisionalRoom(slug: string): StoredRoom {
+  const clean = slug.toLowerCase();
+  const db = loadDB();
+  let existing = db.rooms.find((r) => r.slug.toLowerCase() === clean);
+  if (existing) return existing;
+  existing = {
+    id: ++db.nextId,
+    slug: clean,
+    title: `کلاس آنلاین (${clean})`,
+    description: '',
+    room_type: 'class',
+    owner_id: 1,
+    owner_name: 'مدرس کلاس',
+    school_name: '',
+    teacher_name: '',
+    teacher_username: '',
+    teacher_pass_hash: '',
+    guest_pass_hash: '',
+    salt: clean,
+    relay_key: clean,
+    allow_guest: 1,
+    recording_enabled: 1,
+    chat_locked: 0,
+    max_cameras: 4,
+    welcome_message: 'به کلاس آنلاین خوش آمدید!',
+    status: 'active',
+    scheduled_at: 'آماده برگزاری',
+    created_at: nowIso(),
+    has_password: false,
+    has_teacher_credentials: false,
+  };
+  db.rooms.unshift(existing);
+  saveDB(db);
+  return existing;
+}
+
 export function getStoredRoomBySlug(slug: string): StoredRoom | null {
   const db = loadDB();
-  return db.rooms.find((r) => r.slug === slug) || null;
+  const clean = slug.toLowerCase();
+  return db.rooms.find((r) => r.slug.toLowerCase() === clean) || null;
 }
 
 export function getStoredRoomShareCode(slug: string): string | null {
@@ -530,16 +580,17 @@ function sanitizeRoom(r: StoredRoom, includePrivate: boolean): Room {
   return out;
 }
 
-function makeSlug(raw: string, existing: StoredRoom[]): string {
-  const ascii = raw
+function makeSlug(customSlugRaw: string, existing: StoredRoom[]): string {
+  const custom = (customSlugRaw || '')
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 36);
-  let candidate = ascii.length >= 3 ? ascii : `class-${randomId(5)}-${Math.floor(10 + Math.random() * 89)}`;
-  while (existing.some((r) => r.slug === candidate)) {
-    candidate = `${ascii.length >= 3 ? ascii : 'class'}-${randomId(4)}`;
+    .slice(0, 16);
+  // Short, clean 6-character code by default (e.g. k7m2p9 -> .../Class/#/c/k7m2p9)
+  let candidate = custom.length >= 3 ? custom : generateShortClassCode(6);
+  while (existing.some((r) => r.slug.toLowerCase() === candidate.toLowerCase())) {
+    candidate = custom.length >= 3 ? `${custom.slice(0, 10)}-${generateShortClassCode(3)}` : generateShortClassCode(6);
   }
   return candidate;
 }
@@ -740,9 +791,9 @@ export async function handleStaticApi<T = unknown>(
     const room_type =
       b.room_type === 'webinar' || b.room_type === 'video_conference' ? b.room_type : 'class';
     const max_cameras = Math.max(1, Math.min(50, Number(b.max_cameras) || (room_type === 'video_conference' ? 20 : 4)));
-    const slug = makeSlug(String(b.slug || title), db.rooms);
+    // Always generate a short 6-character code unless an explicit ASCII custom slug was passed
+    const slug = makeSlug(typeof b.slug === 'string' ? b.slug : '', db.rooms);
     const salt = randomId(12);
-    const relay_key = randomId(16);
     const guestPass = String(b.password || '').trim();
     const teacherName = String(b.teacher_name || '').trim() || tUser;
     const teacher_pass_hash = hashPasswordSalted(salt, tPass);
@@ -761,7 +812,7 @@ export async function handleStaticApi<T = unknown>(
       teacher_pass_hash,
       guest_pass_hash: guestPass ? hashPasswordSalted(salt, guestPass) : '',
       salt,
-      relay_key,
+      relay_key: slug,
       allow_guest: b.allow_guest === false ? 0 : 1,
       recording_enabled: b.recording_enabled === false ? 0 : 1,
       chat_locked: 0,
@@ -775,6 +826,10 @@ export async function handleStaticApi<T = unknown>(
     db.rooms.unshift(room);
     saveDB(db);
 
+    // Publish salted-hash room config across Nostr NIP-78 (port 443), ntfy.sh (port 443), & MQTT retained
+    // so the short 6-char link `/c/<slug>` works on ANY phone/PC worldwide!
+    const cloudSync = await publishRoomMetaToCloud(buildRoomConfigObject(room), 2800);
+
     const teacherToken = signLocalToken({
       kind: 'room_teacher',
       roomId: room.id,
@@ -787,21 +842,40 @@ export async function handleStaticApi<T = unknown>(
 
     return {
       room: sanitizeRoom(room, true),
-      sharePath: `/room/${room.slug}?c=${room.share_code}`,
+      sharePath: `/c/${room.slug}`,
+      cloudSync,
       teacherToken,
       teacher: { name: teacherName, username: tUser },
     } as T;
   }
 
+  const resyncMatch = p.match(/^\/api\/rooms\/([^/]+)\/sync$/);
+  if (resyncMatch && method === 'POST') {
+    const slug = decodeURIComponent(resyncMatch[1]).toLowerCase();
+    const r = getStoredRoomBySlug(slug);
+    if (!r) fail('اتاق یافت نشد.');
+    const cloudSync = await publishRoomMetaToCloud(buildRoomConfigObject(r!), 4500);
+    return { cloudSync } as T;
+  }
+
   const teacherLoginMatch = p.match(/^\/api\/rooms\/([^/]+)\/teacher-login$/);
   if (teacherLoginMatch && method === 'POST') {
-    const slug = decodeURIComponent(teacherLoginMatch[1]);
+    const slug = decodeURIComponent(teacherLoginMatch[1]).toLowerCase();
     const b = parseJsonBody(options);
     const idf = String(b.username || b.email || '').trim().toLowerCase();
     const pass = String(b.password || '');
-    const fresh = loadDB();
-    const room = fresh.rooms.find((r) => r.slug === slug);
-    if (!room) fail('اتاق مورد نظر پیدا نشد.');
+    let fresh = loadDB();
+    let room = fresh.rooms.find((r) => r.slug.toLowerCase() === slug);
+
+    // If opened on a brand-new device before cloud metadata finished hydrating, pull fresh metadata now!
+    if (!room || (!room.teacher_pass_hash && room.title.startsWith('کلاس آنلاین ('))) {
+      const cloudCfg = await fetchRoomMetaFromCloud(slug, 4500);
+      if (cloudCfg) {
+        room = registerRoomConfigObject(cloudCfg);
+        fresh = loadDB();
+      }
+    }
+    if (!room) fail('اطلاعات کلاس از شبکه ابری دریافت نشد. لطفاً اینترنت خود را بررسی کرده و دوباره تلاش کنید.');
 
     // 1. Check dedicated per-room teacher username + password verifier
     if (
@@ -857,9 +931,8 @@ export async function handleStaticApi<T = unknown>(
     const room_type =
       b.room_type === 'webinar' || b.room_type === 'video_conference' ? b.room_type : 'class';
     const max_cameras = Math.max(1, Math.min(50, Number(b.max_cameras) || (room_type === 'video_conference' ? 20 : 4)));
-    const slug = makeSlug(String(b.slug || title), db.rooms);
+    const slug = makeSlug(typeof b.slug === 'string' ? b.slug : '', db.rooms);
     const salt = randomId(12);
-    const relay_key = randomId(16);
     const guestPass = String(b.password || '').trim();
     const tUser = String(b.teacher_username || '').trim().toLowerCase();
     const tPass = String(b.teacher_password || '');
@@ -877,7 +950,7 @@ export async function handleStaticApi<T = unknown>(
       teacher_pass_hash: tUser && tPass.length >= 4 ? hashPasswordSalted(salt, tPass) : '',
       guest_pass_hash: guestPass ? hashPasswordSalted(salt, guestPass) : '',
       salt,
-      relay_key,
+      relay_key: slug,
       allow_guest: b.allow_guest === false ? 0 : 1,
       recording_enabled: b.recording_enabled === false ? 0 : 1,
       chat_locked: 0,
@@ -890,6 +963,7 @@ export async function handleStaticApi<T = unknown>(
     room.share_code = buildShareCodeForRoom(room);
     db.rooms.unshift(room);
     saveDB(db);
+    await publishRoomMetaToCloud(buildRoomConfigObject(room), 2600);
     return { room: sanitizeRoom(room, true) } as T;
   }
 
@@ -962,17 +1036,36 @@ export async function handleStaticApi<T = unknown>(
     }
     r.share_code = buildShareCodeForRoom(r);
     saveDB(db);
+    void publishRoomMetaToCloud(buildRoomConfigObject(r), 2600);
     return { room: sanitizeRoom(r, true) } as T;
   }
 
   const roomSlugMatch = p.match(/^\/api\/rooms\/([^/]+)$/);
   if (roomSlugMatch && method === 'GET') {
-    const slug = decodeURIComponent(roomSlugMatch[1]);
+    const slug = decodeURIComponent(roomSlugMatch[1]).toLowerCase();
     const fresh = loadDB();
-    const r = fresh.rooms.find((x) => x.slug === slug);
-    if (!r) fail('این کلاس پیدا نشد. مطمئن شوید لینک اختصاصی کامل مدرسه را باز کرده‌اید.');
+    let r = fresh.rooms.find((x) => x.slug.toLowerCase() === slug);
+    let isProvisional = false;
+    const isSeeded = ['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live'].includes(slug);
+
+    // On a different phone/PC opening the short link `#/c/k7m2p9`, fetch room metadata from port-443 cloud relays!
+    if (!r || (!isSeeded && r.title.startsWith('کلاس آنلاین ('))) {
+      const cloudCfg = await fetchRoomMetaFromCloud(slug, 4200);
+      if (cloudCfg) {
+        r = registerRoomConfigObject(cloudCfg);
+      } else if (!r) {
+        if (!/^[a-z0-9-]{3,40}$/.test(slug)) {
+          fail('کد کلاس نامعتبر است.');
+        }
+        r = ensureProvisionalRoom(slug);
+        isProvisional = true;
+      } else {
+        isProvisional = true;
+      }
+    }
+
     const canPriv = Boolean(authUser && (authUser.role === 'admin' || authUser.id === r!.owner_id));
-    return { room: sanitizeRoom(r!, canPriv) } as T;
+    return { room: sanitizeRoom(r!, canPriv), provisional: isProvisional } as T;
   }
 
   // ---- Files & Client-side Word (.docx) / Text Preview ----

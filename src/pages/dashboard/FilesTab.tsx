@@ -118,7 +118,10 @@ export function FilesTab() {
                   </a>
                   <div className="flex items-center gap-1">
                     <button
-                      onClick={() => navigator.clipboard.writeText(`${window.location.origin}${f.url}`).then(() => toast('لینک فایل کپی شد!', 'success'))}
+                      onClick={() => {
+                        const target = f.url.startsWith('data:') || f.url.startsWith('http') ? f.url : `${window.location.origin}${f.url}`;
+                        navigator.clipboard.writeText(target).then(() => toast('لینک فایل کپی شد!', 'success'));
+                      }}
                       className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                       title="کپی لینک"
                     >

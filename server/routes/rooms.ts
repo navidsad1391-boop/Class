@@ -10,9 +10,13 @@ function makeSlug(input: string) {
   const ascii = input
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  if (ascii.length >= 3) return `${ascii}-${Math.floor(100 + Math.random() * 900)}`;
-  return `class-${Date.now().toString(36).slice(-5)}-${Math.floor(10 + Math.random() * 89)}`;
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 14);
+  if (ascii.length >= 3) return `${ascii}-${Math.floor(10 + Math.random() * 89)}`;
+  const alpha = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let code = '';
+  for (let i = 0; i < 6; i++) code += alpha[Math.floor(Math.random() * alpha.length)];
+  return code;
 }
 
 function sanitizeRoom(r: Record<string, unknown>, includePrivateFields = false) {
@@ -181,7 +185,7 @@ router.post('/quick-create', optionalAuth, (req: AuthedRequest, res) => {
 
   res.status(201).json({
     room: sanitizeRoom(created, true),
-    sharePath: `/room/${cleanSlug}`,
+    sharePath: `/c/${cleanSlug}`,
     teacherToken,
     teacher: {
       name: cleanTeacherName,
