@@ -53,6 +53,8 @@ export interface RoomSocketLike {
   off?(event: string, fn?: (...args: any[]) => void): this;
   emit(event: string, ...args: any[]): unknown;
   disconnect(): void;
+  /** Optional uplink WebSocket buffered bytes indicator for adaptive video frame pacing */
+  getMediaBackpressure?: () => number;
 }
 
 export interface RelayStatusPayload {
@@ -101,8 +103,8 @@ class NostrRelayPool {
     this.onChanged = onChanged;
     this.onPeerChannelOpen = onPeerChannelOpen;
     this.signer = createNostrSigner();
-    // Connect to 6 independent port-443 relays simultaneously so ANY two devices overlap!
-    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 6);
+    // Connect to 4 fastest independent port-443 relays simultaneously (balances overlap vs mobile CPU/bandwidth)
+    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 4);
     for (const url of this.targetUrls) this.connectOne(url, 0);
   }
 
@@ -114,6 +116,34 @@ class NostrRelayPool {
         return u;
       }
     });
+  }
+
+  getOpenKeys(): string[] {
+    return this.getConnectedNames().map((h) => `nostr:${h}`);
+  }
+
+  getUrlByHost(host: string): string | undefined {
+    for (const u of this.openMap.keys()) {
+      try {
+        if (new URL(u).hostname === host) return u;
+      } catch {
+        if (u === host) return u;
+      }
+    }
+    return undefined;
+  }
+
+  getMinBuffered(onlyUrls?: string[]): number {
+    let min = Infinity;
+    const list = onlyUrls && onlyUrls.length > 0 ? onlyUrls : [...this.openMap.keys()];
+    for (const u of list) {
+      const ws = this.openMap.get(u);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const b = ws.bufferedAmount || 0;
+        if (b < min) min = b;
+      }
+    }
+    return min === Infinity ? 0 : min;
   }
 
   private connectOne(url: string, attempt: number) {
@@ -206,21 +236,38 @@ class NostrRelayPool {
     }
   }
 
-  publish(raw: string, eventName: string) {
+  publish(raw: string, eventName: string, opts?: { onlyUrls?: string[]; maxBuffered?: number }) {
     if (this.closed || this.openMap.size === 0) return;
     if (eventName === 'wb:laser') {
       const now = Date.now();
       if (now - this.lastLaserAt < 280) return;
       this.lastLaserAt = now;
     }
-    // Keep Nostr ephemeral event content under ~48KB (chunking already runs at 28KB)
+    const targets: WebSocket[] = [];
+    const maxBuf = opts?.maxBuffered;
+    if (opts?.onlyUrls && opts.onlyUrls.length > 0) {
+      for (const u of opts.onlyUrls) {
+        const ws = this.openMap.get(u);
+        if (ws && ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
+          targets.push(ws);
+        }
+      }
+    } else {
+      for (const ws of this.openMap.values()) {
+        if (ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
+          targets.push(ws);
+        }
+      }
+    }
+    if (targets.length === 0) return;
+    // Sign ONCE and transmit only to selected non-congested sockets!
     signNostrEvent(NOSTR_LIVE_KIND, [['x', this.tag]], raw, this.signer)
       .then((signed) => {
         if (this.closed) return;
         this.seenEventIds.add(signed.id);
         const frame = JSON.stringify(['EVENT', signed]);
-        for (const ws of this.openMap.values()) {
-          if (ws.readyState === WebSocket.OPEN) {
+        for (const ws of targets) {
+          if (ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
             try {
               ws.send(frame);
             } catch {
@@ -388,15 +435,18 @@ class NtfyPort443Channel {
 
   enqueue(raw: string, eventName: string, hasOtherOnlineRelay: boolean, senderId = '') {
     if (this.closed || Date.now() < this.rateLimitedUntil) return;
-    // Never waste ntfy HTTP rate quota on high-frequency laser pointers, fallback media frames/audio, or redundant heartbeats
+    // Never waste ntfy HTTP rate quota on high-frequency laser pointers, fallback media frames/audio, or redundant heartbeats/ICE
     if (eventName === 'wb:laser' || eventName === 'media:frame' || eventName === 'media:audio-chunk') return;
-    if (eventName === 'hb' && hasOtherOnlineRelay) return;
+    if ((eventName === 'hb' || eventName === 'webrtc:ice') && hasOtherOnlineRelay) return;
 
     const isCriticalSignal =
       eventName.startsWith('webrtc:') ||
       eventName.startsWith('perm:') ||
       eventName === 'mod:apply' ||
-      eventName === 'media:fallback-sub';
+      eventName === 'media:fallback-sub' ||
+      eventName === 'class:state' ||
+      eventName === 'wait:status' ||
+      eventName === 'wait:ping';
 
     // ntfy inline message body cap is ~4KB (larger turns into attachment!).
     // Real mobile Chrome/Safari WebRTC SDP offers/answers are 4.5-7KB -> auto-sub-chunk critical signals!
@@ -419,7 +469,7 @@ class NtfyPort443Channel {
       this.batchQueue.push(raw);
     }
 
-    const delay = isCriticalSignal ? 90 : 480;
+    const delay = isCriticalSignal ? 40 : 420;
     if (!this.flushTimer) {
       this.flushTimer = window.setTimeout(() => this.flush(), delay);
     }
@@ -454,7 +504,7 @@ class NtfyPort443Channel {
 
     if (this.batchQueue.length > 0 && !this.closed) {
       const nextIsChunk = this.batchQueue[0].startsWith('{"__c":');
-      this.flushTimer = window.setTimeout(() => this.flush(), nextIsChunk ? 220 : 850);
+      this.flushTimer = window.setTimeout(() => this.flush(), nextIsChunk ? 140 : 750);
     }
   }
 
@@ -503,6 +553,23 @@ class ParallelMqttPool {
 
   getConnectedNames(): string[] {
     return [...this.openMap.keys()];
+  }
+
+  getOpenKeys(): string[] {
+    return this.getConnectedNames().map((n) => `mqtt:${n}`);
+  }
+
+  getMinBuffered(onlyNames?: string[]): number {
+    let min = Infinity;
+    const list = onlyNames && onlyNames.length > 0 ? onlyNames : [...this.openMap.keys()];
+    for (const n of list) {
+      const ws = this.openMap.get(n);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const b = ws.bufferedAmount || 0;
+        if (b < min) min = b;
+      }
+    }
+    return min === Infinity ? 0 : min;
   }
 
   private dial(name: string, url: string, withProto: boolean, attempt: number) {
@@ -596,18 +663,36 @@ class ParallelMqttPool {
     }
   }
 
-  publish(raw: string) {
-    if (this.closed || this.openMap.size === 0) return;
-    const pkt = mqttEncodePublish(this.topic, raw, false);
-    for (const ws of this.openMap.values()) {
-      if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(pkt);
-        } catch {
-          // ignore
+  publish(raw: string, opts?: { onlyNames?: string[]; maxBuffered?: number }): boolean {
+    if (this.closed || this.openMap.size === 0) return false;
+    const maxBuf = opts?.maxBuffered;
+    const targets: WebSocket[] = [];
+    if (opts?.onlyNames && opts.onlyNames.length > 0) {
+      for (const n of opts.onlyNames) {
+        const ws = this.openMap.get(n);
+        if (ws && ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
+          targets.push(ws);
+        }
+      }
+    } else {
+      for (const ws of this.openMap.values()) {
+        if (ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
+          targets.push(ws);
         }
       }
     }
+    if (targets.length === 0) return false;
+    const pkt = mqttEncodePublish(this.topic, raw, false);
+    let sent = false;
+    for (const ws of targets) {
+      try {
+        ws.send(pkt);
+        sent = true;
+      } catch {
+        // ignore
+      }
+    }
+    return sent;
   }
 
   close() {
@@ -647,8 +732,24 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
   let heartbeatTimer: number | null = null;
   let pruneTimer: number | null = null;
+  let waitPingTimer: number | null = null;
+  let transportsStartedForTag: string | null = null;
   let syncedOnce = false;
   let lastAnnounceAt = 0;
+
+  // Strict waiting-room gate: guests CANNOT enter until a verified host/operator starts the class!
+  let classStarted = false;
+  let classStartedAt: number | null = null;
+  let teacherPresent = false;
+  let teacherName = '';
+  let waitingMode = false;
+  let waitingGuestName = '';
+  let waitProbeResolvers: Array<() => void> = [];
+  const waitingGuests = new Map<string, { name: string; lastSeen: number }>();
+
+  // Low-latency single-shared-channel media router (avoids 10x upload/download relay amplification!)
+  const peerRelays = new Map<string, string[]>();
+  const activeFallbackSubs = new Set<string>();
 
   const peers = new Map<string, { p: LiveParticipant; lastSeen: number }>();
   let permRequests: PermissionRequestItem[] = [];
@@ -706,12 +807,53 @@ export function createStaticRoomSocket(): RoomSocketLike {
     trigger('relay:status', payload);
   };
 
+  const getConnectedChannelKeys = (): string[] => [
+    ...(mqttPool?.getOpenKeys() || []),
+    ...(nostrPool?.getOpenKeys() || []),
+  ];
+
+  const notifyWaitingUpdated = () => {
+    const waitingNames = [...waitingGuests.values()].map((w) => w.name).slice(0, 20);
+    trigger('room:waiting-updated', { waitingCount: waitingGuests.size, waitingNames });
+  };
+
+  const notifyWaitStatusToSelf = () => {
+    trigger('room:status', {
+      classStarted,
+      classStartedAt,
+      teacherPresent,
+      teacherName,
+      waitingCount: waitingGuests.size,
+    });
+    if (classStarted && waitProbeResolvers.length > 0) {
+      const fns = waitProbeResolvers;
+      waitProbeResolvers = [];
+      for (const fn of fns) fn();
+    }
+  };
+
   const announcePresence = (force = false) => {
-    if (!self || disconnected) return;
+    if (disconnected) return;
     const now = Date.now();
+    if (!self) {
+      // Read-only waiting room probe when a transport opens before guest enters
+      if (waitingMode && (force || now - lastAnnounceAt >= 1200)) {
+        lastAnnounceAt = now;
+        sendWire('wait:ping', { name: waitingGuestName });
+      }
+      return;
+    }
     if (!force && now - lastAnnounceAt < 900) return;
     lastAnnounceAt = now;
-    sendWire('hello', { participant: self });
+    const payload: Record<string, unknown> = {
+      participant: self,
+      relays: getConnectedChannelKeys(),
+    };
+    if (isMod(self)) {
+      payload.cs = classStarted;
+      payload.csAt = classStartedAt;
+    }
+    sendWire('hello', payload);
     if (roomRow && roomRow.title.startsWith('کلاس آنلاین (')) {
       sendWire('meta-req', {});
     }
@@ -740,23 +882,125 @@ export function createStaticRoomSocket(): RoomSocketLike {
     return n;
   };
 
-  const fanOutFrame = (frame: string, evName: string) => {
-    // 1. Same-browser multi-tab
+  const pickOptimalMediaRelays = (targetSocketId?: string): { mqttNames: string[]; nostrUrls: string[] } => {
+    const myMqtt = mqttPool?.getConnectedNames() || [];
+    const myNostrHosts = nostrPool?.getConnectedNames() || [];
+    const subIds = targetSocketId ? [targetSocketId] : [...activeFallbackSubs];
+
+    // If we know the subscribers' connected relays, compute minimum covering set (usually 1 MQTT broker = ZERO Schnorr CPU!)
+    if (subIds.length > 0) {
+      const pickedMqtt = new Set<string>();
+      const pickedNostr = new Set<string>();
+      let allKnown = true;
+
+      for (const sid of subIds) {
+        const remote = peerRelays.get(sid);
+        if (!remote || remote.length === 0) {
+          allKnown = false;
+          continue;
+        }
+        // Prefer an already-picked channel first so we don't duplicate sends across multiple students
+        const alreadyCovered = remote.some(
+          (k) =>
+            (k.startsWith('mqtt:') && pickedMqtt.has(k.slice(5))) ||
+            (k.startsWith('nostr:') && pickedNostr.has(nostrPool?.getUrlByHost(k.slice(6)) || ''))
+        );
+        if (alreadyCovered) continue;
+
+        // 1. Prefer raw binary MQTT WSS (zero secp256k1 crypto overhead, lowest latency!)
+        const sharedMqtt = myMqtt.filter((n) => remote.includes(`mqtt:${n}`));
+        if (sharedMqtt.length > 0) {
+          // Pick the shared broker with the smallest send queue
+          sharedMqtt.sort(
+            (a, b) => (mqttPool?.getMinBuffered([a]) || 0) - (mqttPool?.getMinBuffered([b]) || 0)
+          );
+          pickedMqtt.add(sharedMqtt[0]);
+          continue;
+        }
+
+        // 2. Fallback to 1 shared port-443 Nostr ephemeral relay
+        const sharedNostr = myNostrHosts.filter((h) => remote.includes(`nostr:${h}`));
+        if (sharedNostr.length > 0) {
+          const urls = sharedNostr
+            .map((h) => nostrPool?.getUrlByHost(h))
+            .filter((u): u is string => Boolean(u));
+          if (urls.length > 0) {
+            urls.sort(
+              (a, b) => (nostrPool?.getMinBuffered([a]) || 0) - (nostrPool?.getMinBuffered([b]) || 0)
+            );
+            pickedNostr.add(urls[0]);
+            continue;
+          }
+        }
+        allKnown = false;
+      }
+
+      if (allKnown && (pickedMqtt.size > 0 || pickedNostr.size > 0)) {
+        return { mqttNames: [...pickedMqtt], nostrUrls: [...pickedNostr] };
+      }
+    }
+
+    // Fallback when peer channel list hasn't arrived yet: pick at most 1 MQTT + 1 Nostr (5x leaner than 10x fanout!)
+    const mqttNames = myMqtt.length > 0 ? [myMqtt[0]] : [];
+    const firstNostrUrl = myNostrHosts.length > 0 ? nostrPool?.getUrlByHost(myNostrHosts[0]) : undefined;
+    const nostrUrls = firstNostrUrl ? [firstNostrUrl] : [];
+    return { mqttNames, nostrUrls };
+  };
+
+  const getMediaBackpressure = (): number => {
+    if (trysteroSend && trysteroPeerCount > 0 && activeFallbackSubs.size <= trysteroPeerCount) return 0;
+    const { mqttNames, nostrUrls } = pickOptimalMediaRelays();
+    let maxBuf = 0;
+    if (mqttNames.length > 0) maxBuf = Math.max(maxBuf, mqttPool?.getMinBuffered(mqttNames) || 0);
+    if (nostrUrls.length > 0) maxBuf = Math.max(maxBuf, nostrPool?.getMinBuffered(nostrUrls) || 0);
+    return maxBuf;
+  };
+
+  const fanOutFrame = (frame: string, evName: string, to?: string) => {
+    // 1. Same-browser multi-tab (0ms)
     try {
       bc?.postMessage(frame);
     } catch {
       // ignore
     }
+
+    // Fast single-path router for high-frequency fallback media (prevents 10x upload/download lag & Schnorr CPU stall!)
+    if (evName === 'media:frame' || evName === 'media:audio-chunk') {
+      const isAudio = evName === 'media:audio-chunk';
+      // Audio ALWAYS gets priority over video; drop stale video frames when uplink buffer backs up (>28KB)!
+      const maxBuffered = isAudio ? 64_000 : 28_000;
+
+      // Direct P2P WebRTC DataChannel turbo path (~20ms, zero relay hop!)
+      if (trysteroSend && trysteroPeerCount > 0) {
+        trysteroSend(frame).catch(() => {});
+        if (activeFallbackSubs.size > 0 && activeFallbackSubs.size <= trysteroPeerCount) {
+          return;
+        }
+      }
+
+      const { mqttNames, nostrUrls } = pickOptimalMediaRelays(to);
+      if (mqttNames.length > 0) {
+        mqttPool?.publish(frame, { onlyNames: mqttNames, maxBuffered });
+      }
+      if (nostrUrls.length > 0) {
+        nostrPool?.publish(frame, evName, { onlyUrls: nostrUrls, maxBuffered });
+      }
+      return;
+    }
+
     // 2. Direct P2P WebRTC DataChannel (Trystero) — fastest when peers are already linked!
     if (trysteroSend && trysteroPeerCount > 0) {
       trysteroSend(frame).catch(() => {});
     }
-    // 3. Port-443 Nostr ephemeral WSS relays (all connected simultaneously!)
+    // 3. Port-443 Nostr ephemeral WSS relays
     nostrPool?.publish(frame, evName);
-    // 4. Parallel MQTT WSS pool (all connected simultaneously!)
+    // 4. Parallel MQTT WSS pool
     mqttPool?.publish(frame);
     // 5. Port-443 ntfy.sh HTTPS batched fallback (auto-sub-chunks large WebRTC SDPs, skips media frames/audio)
-    const hasOther = (nostrPool?.getConnectedNames().length || 0) > 0 || (mqttPool?.getConnectedNames().length || 0) > 0 || trysteroPeerCount > 0;
+    const hasOther =
+      (nostrPool?.getConnectedNames().length || 0) > 0 ||
+      (mqttPool?.getConnectedNames().length || 0) > 0 ||
+      trysteroPeerCount > 0;
     ntfyChan?.enqueue(frame, evName, hasOther, id);
   };
 
@@ -772,7 +1016,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     const raw = JSON.stringify(env);
 
     if (raw.length <= CHUNK_SIZE) {
-      fanOutFrame(raw, ev);
+      fanOutFrame(raw, ev, to);
     } else {
       const cid = randomId(10);
       const total = Math.ceil(raw.length / CHUNK_SIZE);
@@ -784,13 +1028,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
           f: id,
           p: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
         });
-        fanOutFrame(chunkFrame, ev);
+        fanOutFrame(chunkFrame, ev, to);
       }
     }
   };
 
   const handleRaw = (raw: string) => {
-    if (disconnected || !self) return;
+    if (disconnected || (!self && !waitingMode)) return;
     let parsed: any;
     try {
       parsed = JSON.parse(raw);
@@ -833,7 +1077,123 @@ export function createStaticRoomSocket(): RoomSocketLike {
     const existingPeer = peers.get(env.from);
     if (existingPeer) existingPeer.lastSeen = Date.now();
 
+    if (Array.isArray(env.d?.relays)) {
+      peerRelays.set(
+        env.from,
+        (env.d.relays as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 12)
+      );
+    }
+
+    // Read-only waiting-room filter: before entering, guests process ONLY class-start status & meta (zero data leak!)
+    if (!self) {
+      if (!waitingMode) return;
+      switch (env.ev) {
+        case 'meta-res': {
+          const cfg = env.d?.cfg as EncodedRoomConfig | undefined;
+          if (cfg && roomRow && cfg.s.toLowerCase() === roomRow.slug.toLowerCase()) {
+            roomRow = registerRoomConfigObject(cfg);
+            trigger('room:meta-updated', { title: roomRow.title, maxCameras: roomRow.max_cameras, roomType: roomRow.room_type });
+          }
+          break;
+        }
+        case 'wait:status': {
+          if (env.d?.role === 'host' || env.d?.role === 'operator') {
+            teacherPresent = true;
+            teacherName = String(env.d.teacherName || teacherName || 'مدرس');
+            classStarted = Boolean(env.d.classStarted);
+            classStartedAt = typeof env.d.classStartedAt === 'number' ? env.d.classStartedAt : null;
+            notifyWaitStatusToSelf();
+          }
+          break;
+        }
+        case 'class:state': {
+          if (env.d?.role === 'host' || env.d?.role === 'operator') {
+            teacherPresent = true;
+            teacherName = String(env.d.by || teacherName || 'مدرس');
+            classStarted = Boolean(env.d.started);
+            classStartedAt = typeof env.d.startedAt === 'number' ? env.d.startedAt : null;
+            notifyWaitStatusToSelf();
+          }
+          break;
+        }
+        case 'hello':
+        case 'here':
+        case 'hb': {
+          const p = env.d?.participant as LiveParticipant | undefined;
+          if (p && isMod(p)) {
+            teacherPresent = true;
+            teacherName = p.name || teacherName;
+            if (typeof env.d?.cs === 'boolean') {
+              classStarted = env.d.cs;
+              classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
+            }
+            notifyWaitStatusToSelf();
+          }
+          break;
+        }
+      }
+      return;
+    }
+
     switch (env.ev) {
+      case 'wait:ping': {
+        const wName = String(env.d?.name || '').trim().slice(0, 60);
+        if (wName && !peers.has(env.from)) {
+          const isNewWaiter = !waitingGuests.has(env.from);
+          waitingGuests.set(env.from, { name: wName, lastSeen: Date.now() });
+          if (isNewWaiter) notifyWaitingUpdated();
+        }
+        if (isMod(self)) {
+          sendWire(
+            'wait:status',
+            {
+              role: self.role,
+              teacherName: self.name,
+              classStarted,
+              classStartedAt,
+            },
+            env.from
+          );
+          if (roomRow && !roomRow.title.startsWith('کلاس آنلاین (')) {
+            sendWire('meta-res', { cfg: buildRoomConfigObject(roomRow) }, env.from);
+          }
+        }
+        break;
+      }
+      case 'wait:bye': {
+        if (waitingGuests.delete(env.from)) {
+          notifyWaitingUpdated();
+        }
+        break;
+      }
+      case 'class:state': {
+        const sender = peers.get(env.from)?.p;
+        const senderIsMod = Boolean((sender && isMod(sender)) || env.d?.role === 'host' || env.d?.role === 'operator');
+        if (!senderIsMod) return;
+        const nextStarted = Boolean(env.d?.started);
+        const by = String(sender?.name || env.d?.by || 'مدرس');
+        const kickGuests = env.d?.kickGuests !== false;
+        classStarted = nextStarted;
+        classStartedAt = typeof env.d?.startedAt === 'number' ? env.d.startedAt : null;
+        teacherPresent = true;
+        teacherName = by;
+        trigger('room:class-state', { started: classStarted, startedAt: classStartedAt, by });
+        if (!nextStarted && kickGuests && !isMod(self)) {
+          closeStaticAttendance(self.attendanceId, self.joinedAt);
+          waitingGuestName = self.name;
+          self = null;
+          waitingMode = true;
+          peers.clear();
+          permRequests = [];
+          activeFallbackSubs.clear();
+          trigger('room:class-ended', {
+            by,
+            reason: `کلاس توسط ${by} متوقف شد. تا شروع مجدد در اتاق انتظار خواهید ماند.`,
+          });
+          notifyWaitStatusToSelf();
+        }
+        break;
+      }
       case 'meta-req': {
         if (roomRow && !roomRow.title.startsWith('کلاس آنلاین (')) {
           sendWire('meta-res', { cfg: buildRoomConfigObject(roomRow) }, env.from);
@@ -851,11 +1211,28 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'hello': {
         const p = env.d?.participant as LiveParticipant | undefined;
         if (!p || p.socketId === id) return;
+        if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
+        if (isMod(p)) {
+          teacherPresent = true;
+          teacherName = p.name;
+          if (typeof env.d?.cs === 'boolean') {
+            classStarted = env.d.cs;
+            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
+          }
+        }
         const isNew = !peers.has(p.socketId);
         peers.set(p.socketId, { p, lastSeen: Date.now() });
         const list = getParticipantsList();
-        // Always answer hello with our latest state so late-joining devices on ANY transport see us!
-        sendWire('here', { participant: self }, p.socketId);
+        // Always answer hello with our latest state + open relay keys so late-joining devices overlap immediately!
+        const herePayload: Record<string, unknown> = {
+          participant: self,
+          relays: getConnectedChannelKeys(),
+        };
+        if (isMod(self)) {
+          herePayload.cs = classStarted;
+          herePayload.csAt = classStartedAt;
+        }
+        sendWire('here', herePayload, p.socketId);
         const oldest = list[0];
         if (self.role === 'host' || (oldest && oldest.socketId === id)) {
           sendWire(
@@ -867,6 +1244,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
               wbBg,
               boardAllowAll,
               chatLocked,
+              classStarted,
+              classStartedAt,
               slide,
               messages: messages.slice(-60),
               qa,
@@ -895,12 +1274,31 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'hb': {
         const p = env.d?.participant as LiveParticipant | undefined;
         if (!p || p.socketId === id) return;
+        if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
+        if (isMod(p)) {
+          teacherPresent = true;
+          teacherName = p.name;
+          if (typeof env.d?.cs === 'boolean' && env.d.cs !== classStarted) {
+            classStarted = env.d.cs;
+            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
+            trigger('room:class-state', { started: classStarted, startedAt: classStartedAt, by: p.name });
+          }
+        }
         const isNew = !peers.has(p.socketId);
         peers.set(p.socketId, { p, lastSeen: Date.now() });
         const list = getParticipantsList();
         if (isNew) {
-          // Reply once on discovering via heartbeat so both sides have each other right away!
-          if (env.ev === 'hb') sendWire('here', { participant: self }, p.socketId);
+          if (env.ev === 'hb') {
+            const herePayload: Record<string, unknown> = {
+              participant: self,
+              relays: getConnectedChannelKeys(),
+            };
+            if (isMod(self)) {
+              herePayload.cs = classStarted;
+              herePayload.csAt = classStartedAt;
+            }
+            sendWire('here', herePayload, p.socketId);
+          }
           trigger('room:user-joined', {
             participant: p,
             participants: list,
@@ -913,6 +1311,9 @@ export function createStaticRoomSocket(): RoomSocketLike {
         break;
       }
       case 'bye': {
+        activeFallbackSubs.delete(env.from);
+        peerRelays.delete(env.from);
+        if (waitingGuests.delete(env.from)) notifyWaitingUpdated();
         if (peers.delete(env.from)) {
           const prevLen = permRequests.length;
           permRequests = permRequests.filter((r) => r.socketId !== env.from);
@@ -1247,8 +1648,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'webrtc:answer':
       case 'webrtc:ice':
       case 'webrtc:request-media':
-      case 'media:fallback-sub':
         trigger(env.ev, { ...env.d, from: env.from });
+        break;
+      case 'media:fallback-sub':
+        if (env.d?.enabled) activeFallbackSubs.add(env.from);
+        else activeFallbackSubs.delete(env.from);
+        trigger('media:fallback-sub', { ...env.d, from: env.from });
         break;
       case 'media:frame': {
         const sender = peers.get(env.from)?.p;
@@ -1258,7 +1663,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
           if (st === 'cam' && !sender.canCam) return;
         }
         if (typeof env.d?.data === 'string' && env.d.data.length <= 36_000) {
-          trigger('media:frame', { from: env.from, streamType: st, data: env.d.data });
+          trigger('media:frame', {
+            from: env.from,
+            streamType: st,
+            data: env.d.data,
+            seq: typeof env.d.seq === 'number' ? env.d.seq : undefined,
+          });
         }
         break;
       }
@@ -1270,6 +1680,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
             from: env.from,
             pcm: env.d.pcm,
             sampleRate: Number(env.d.sampleRate) || 8000,
+            seq: typeof env.d.seq === 'number' ? env.d.seq : undefined,
           });
         }
         break;
@@ -1299,9 +1710,26 @@ export function createStaticRoomSocket(): RoomSocketLike {
         // ignore
       }
       closeStaticAttendance(self.attendanceId, self.joinedAt);
+    } else if (waitingMode) {
+      try {
+        const wBye = JSON.stringify({ mid: `${id}_wbye`, from: id, ev: 'wait:bye', d: {} });
+        bc?.postMessage(wBye);
+        nostrPool?.publish(wBye, 'wait:bye');
+        mqttPool?.publish(wBye);
+      } catch {
+        // ignore
+      }
     }
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (pruneTimer) clearInterval(pruneTimer);
+    if (waitPingTimer) clearInterval(waitPingTimer);
+    transportsStartedForTag = null;
+    waitingMode = false;
+    activeFallbackSubs.clear();
+    peerRelays.clear();
+    waitingGuests.clear();
+    for (const fn of waitProbeResolvers) fn();
+    waitProbeResolvers = [];
     bc?.close();
     nostrPool?.close();
     ntfyChan?.close();
@@ -1315,8 +1743,73 @@ export function createStaticRoomSocket(): RoomSocketLike {
     trysteroLeave = null;
   };
 
+  const ensureTransports = (r: StoredRoom) => {
+    const liveTag = roomLiveTag(r.slug, r.relay_key);
+    if (transportsStartedForTag === liveTag) return;
+    transportsStartedForTag = liveTag;
+    const mqttTopic = `navidclass/v2/r/${liveTag}`;
+
+    // 1. Instant same-browser BroadcastChannel (0ms)
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(mqttTopic);
+      bc.onmessage = (e) => {
+        if (typeof e.data === 'string') handleRaw(e.data);
+      };
+    }
+
+    // 2. Port-443 Nostr Ephemeral Relay Pool (4 fastest relays)
+    nostrPool = new NostrRelayPool(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+    // 3. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST
+    ntfyChan = new NtfyPort443Channel(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+    // 4. Parallel MQTT WSS Pool (raw binary WSS, zero Schnorr crypto!)
+    mqttPool = new ParallelMqttPool(mqttTopic, handleRaw, emitRelayStatus, () => announcePresence(true));
+
+    // 5. Lazy-loaded Trystero direct encrypted WebRTC DataChannel turbo layer
+    import('trystero')
+      .then(({ joinRoom }) => {
+        if (disconnected) return;
+        try {
+          const tRoom = joinRoom(
+            {
+              appId: 'navidclass_p2p_v2',
+              rtcConfig: {
+                iceServers: [
+                  { urls: 'stun:stun.l.google.com:19302' },
+                  { urls: 'stun:stun.cloudflare.com:3478' },
+                  { urls: 'stun:stun.relay.metered.ca:80' },
+                ],
+              },
+            },
+            liveTag
+          );
+          const bus = tRoom.makeAction<string>('ncbus');
+          bus.onMessage((data) => {
+            if (typeof data === 'string') handleRaw(data);
+          });
+          trysteroSend = (data: string) => bus.send(data);
+          trysteroLeave = () => tRoom.leave();
+          tRoom.onPeerJoin(() => {
+            trysteroPeerCount = Object.keys(tRoom.getPeers()).length || trysteroPeerCount + 1;
+            emitRelayStatus();
+            announcePresence(true);
+          });
+          tRoom.onPeerLeave(() => {
+            trysteroPeerCount = Object.keys(tRoom.getPeers()).length;
+            emitRelayStatus();
+          });
+          tRoom.onError(() => {});
+        } catch {
+          // Optional turbo layer
+        }
+      })
+      .catch(() => {});
+  };
+
   const socket: RoomSocketLike = {
     id,
+    getMediaBackpressure,
     on(event, fn) {
       if (!listeners.has(event)) listeners.set(event, new Set());
       listeners.get(event)!.add(fn);
@@ -1330,6 +1823,50 @@ export function createStaticRoomSocket(): RoomSocketLike {
     emit(event, ...args) {
       const ack = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
       const payload = args[0];
+
+      // Read-only Waiting-Room watcher: checks if teacher started the class (leaks ZERO room data!)
+      if (event === 'room:watch-status') {
+        const { slug, guestName } = (payload || {}) as { slug: string; guestName?: string };
+        const r = getStoredRoomBySlug(slug);
+        if (!r) {
+          ack?.({ ok: false, error: 'اطلاعات کلاس یافت نشد.' });
+          return;
+        }
+        roomRow = r;
+        waitingMode = true;
+        waitingGuestName = String(guestName || '').trim().slice(0, 60);
+        ensureTransports(r);
+        sendWire('wait:ping', { name: waitingGuestName });
+        if (!waitPingTimer) {
+          waitPingTimer = window.setInterval(() => {
+            if (waitingMode && !self && !disconnected) {
+              sendWire('wait:ping', { name: waitingGuestName });
+            }
+          }, 5000);
+        }
+        ack?.({
+          ok: true,
+          classStarted,
+          classStartedAt,
+          teacherPresent,
+          teacherName,
+          waitingCount: waitingGuests.size,
+        });
+        return;
+      }
+
+      if (event === 'room:unwatch-status') {
+        if (waitingMode && !self) {
+          sendWire('wait:bye', {});
+        }
+        waitingMode = false;
+        waitingGuestName = '';
+        if (waitPingTimer) {
+          clearInterval(waitPingTimer);
+          waitPingTimer = null;
+        }
+        return;
+      }
 
       if (event === 'room:join') {
         const { slug, token, guestName, password } = (payload || {}) as {
@@ -1390,164 +1927,189 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
         roomRow = r;
         const privileged = role === 'host' || role === 'operator';
-        const attId = recordStaticAttendance(r, name, role);
-        self = {
-          socketId: id,
-          userId,
-          attendanceId: attId,
-          name,
-          email,
-          avatarColor,
-          role,
-          isGuest,
-          micOn: false,
-          camOn: false,
-          screenOn: false,
-          handRaised: false,
-          canMic: privileged,
-          canCam: privileged,
-          canBoard: privileged,
-          canScreen: privileged,
-          joinedAt: Date.now(),
+        const finalizeJoin = () => {
+          if (disconnected) return;
+          waitingMode = false;
+          if (waitPingTimer) {
+            clearInterval(waitPingTimer);
+            waitPingTimer = null;
+          }
+          if (privileged && !classStarted) {
+            try {
+              if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(`nc_cs_${r.slug}`) === '1') {
+                classStarted = true;
+                classStartedAt = Date.now();
+              }
+            } catch {
+              // ignore
+            }
+          }
+          const attId = recordStaticAttendance(r, name, role);
+          self = {
+            socketId: id,
+            userId,
+            attendanceId: attId,
+            name,
+            email,
+            avatarColor,
+            role,
+            isGuest,
+            micOn: false,
+            camOn: false,
+            screenOn: false,
+            handRaised: false,
+            canMic: privileged,
+            canCam: privileged,
+            canBoard: privileged,
+            canScreen: privileged,
+            joinedAt: Date.now(),
+          };
+          if (privileged) {
+            teacherPresent = true;
+            teacherName = name;
+          }
+
+          if (role === 'host' && !r.title.startsWith('کلاس آنلاین (')) {
+            void publishRoomMetaToCloud(buildRoomConfigObject(r), 4000);
+          }
+
+          const org = getOrgSettingsStatic();
+          ensureTransports(r);
+
+          window.addEventListener('beforeunload', onUnload);
+          emitRelayStatus();
+          announcePresence(true);
+
+          if (!heartbeatTimer) {
+            heartbeatTimer = window.setInterval(() => {
+              if (!self) return;
+              const hb: Record<string, unknown> = {
+                participant: self,
+                relays: getConnectedChannelKeys(),
+              };
+              if (isMod(self)) {
+                hb.cs = classStarted;
+                hb.csAt = classStartedAt;
+              }
+              sendWire('hb', hb);
+            }, 7000);
+          }
+
+          if (!pruneTimer) {
+            pruneTimer = window.setInterval(() => {
+              const now = Date.now();
+              let changed = false;
+              for (const [sid, entry] of peers.entries()) {
+                if (now - entry.lastSeen > 26_000) {
+                  peers.delete(sid);
+                  activeFallbackSubs.delete(sid);
+                  peerRelays.delete(sid);
+                  const prevReq = permRequests.length;
+                  permRequests = permRequests.filter((rq) => rq.socketId !== sid);
+                  if (permRequests.length !== prevReq) {
+                    trigger('perm:requests-updated', { requests: permRequests });
+                  }
+                  changed = true;
+                  trigger('room:user-left', {
+                    socketId: sid,
+                    participants: getParticipantsList(),
+                    activeVideos: countActiveVideos(),
+                    globalOnline: getParticipantsList().length,
+                  });
+                }
+              }
+              let wChanged = false;
+              for (const [wid, w] of waitingGuests.entries()) {
+                if (now - w.lastSeen > 20_000) {
+                  waitingGuests.delete(wid);
+                  wChanged = true;
+                }
+              }
+              if (wChanged) notifyWaitingUpdated();
+              for (const [cid, b] of chunkBuckets.entries()) {
+                if (now - b.ts > 25_000) chunkBuckets.delete(cid);
+              }
+              if (changed) {
+                trigger('room:participants-updated', {
+                  participants: getParticipantsList(),
+                  activeVideos: countActiveVideos(),
+                });
+              }
+            }, 6000);
+          }
+
+          ack?.({
+            ok: true,
+            self,
+            room: {
+              id: r.id,
+              slug: r.slug,
+              title: r.title,
+              roomType: r.room_type,
+              maxCameras: r.max_cameras,
+              activeVideos: countActiveVideos(),
+              globalOnline: getParticipantsList().length,
+              maxConcurrentUsers: org.max_concurrent_users,
+              recordingEnabled: Boolean(r.recording_enabled),
+              chatLocked,
+              boardAllowAll,
+              classStarted,
+              classStartedAt,
+              waitingCount: waitingGuests.size,
+              waitingNames: [...waitingGuests.values()].map((w) => w.name).slice(0, 20),
+              wbPage,
+              wbTotalPages,
+              wbBg,
+              strokes,
+              slide,
+              participants: getParticipantsList(),
+              messages,
+              qa,
+              polls,
+              permRequests,
+              isRecording,
+              recordingBy,
+            },
+          });
         };
 
-        // Re-heal cloud metadata quietly whenever host enters so the 6-char short link stays fresh everywhere!
-        if (role === 'host' && !r.title.startsWith('کلاس آنلاین (')) {
-          void publishRoomMetaToCloud(buildRoomConfigObject(r), 4000);
-        }
-
-        const org = getOrgSettingsStatic();
-        const liveTag = roomLiveTag(r.slug, r.relay_key);
-        const mqttTopic = `navidclass/v2/r/${liveTag}`;
-
-        // 1. Instant same-browser BroadcastChannel
-        if (typeof BroadcastChannel !== 'undefined') {
-          bc = new BroadcastChannel(mqttTopic);
-          bc.onmessage = (e) => {
-            if (typeof e.data === 'string') handleRaw(e.data);
-          };
-        }
-
-        // 2. Port-443 Nostr Ephemeral Relay Pool (6 independent port-443 relays simultaneously!)
-        nostrPool = new NostrRelayPool(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
-
-        // 3. Port-443 ntfy.sh WSS + EventSource SSE fallback + batched HTTPS POST
-        ntfyChan = new NtfyPort443Channel(liveTag, handleRaw, emitRelayStatus, () => announcePresence(true));
-
-        // 4. Parallel MQTT WSS Pool (EMQX + HiveMQ + Mosquitto + ConnectMQ simultaneously!)
-        mqttPool = new ParallelMqttPool(mqttTopic, handleRaw, emitRelayStatus, () => announcePresence(true));
-
-        // 5. Lazy-loaded Trystero direct encrypted WebRTC DataChannel turbo layer (port-443 Nostr matchmaking!)
-        import('trystero')
-          .then(({ joinRoom }) => {
-            if (disconnected) return;
-            try {
-              const tRoom = joinRoom(
-                {
-                  appId: 'navidclass_p2p_v2',
-                  rtcConfig: {
-                    iceServers: [
-                      { urls: 'stun:stun.l.google.com:19302' },
-                      { urls: 'stun:stun1.l.google.com:19302' },
-                      { urls: 'stun:stun.cloudflare.com:3478' },
-                      { urls: 'stun:global.stun.twilio.com:3478' },
-                    ],
-                  },
-                },
-                liveTag
-              );
-              const bus = tRoom.makeAction<string>('ncbus');
-              bus.onMessage((data) => {
-                if (typeof data === 'string') handleRaw(data);
-              });
-              trysteroSend = (data: string) => bus.send(data);
-              trysteroLeave = () => tRoom.leave();
-              tRoom.onPeerJoin(() => {
-                trysteroPeerCount = Object.keys(tRoom.getPeers()).length || trysteroPeerCount + 1;
-                emitRelayStatus();
-                announcePresence(true);
-              });
-              tRoom.onPeerLeave(() => {
-                trysteroPeerCount = Object.keys(tRoom.getPeers()).length;
-                emitRelayStatus();
-              });
-              tRoom.onError(() => {});
-            } catch {
-              // Trystero is an optional turbo layer; WSS relays continue independently
-            }
-          })
-          .catch(() => {});
-
-        window.addEventListener('beforeunload', onUnload);
-        emitRelayStatus();
-        announcePresence(true);
-
-        // Heartbeat every 7s across active WSS/P2P channels so cross-device peers stay synced & recover automatically
-        heartbeatTimer = window.setInterval(() => {
-          if (self) sendWire('hb', { participant: self });
-        }, 7000);
-
-        // Auto-prune disconnected peers after 26s of silence (generous for mobile 4G switching)
-        pruneTimer = window.setInterval(() => {
-          const now = Date.now();
-          let changed = false;
-          for (const [sid, entry] of peers.entries()) {
-            if (now - entry.lastSeen > 26_000) {
-              peers.delete(sid);
-              const prevReq = permRequests.length;
-              permRequests = permRequests.filter((rq) => rq.socketId !== sid);
-              if (permRequests.length !== prevReq) {
-                trigger('perm:requests-updated', { requests: permRequests });
+        // Strict Waiting-Room Gate: guests & students CANNOT enter until a verified moderator has started the class!
+        if (!privileged && !classStarted) {
+          waitingMode = true;
+          waitingGuestName = name;
+          ensureTransports(r);
+          sendWire('wait:ping', { name });
+          if (!waitPingTimer) {
+            waitPingTimer = window.setInterval(() => {
+              if (waitingMode && !self && !disconnected) {
+                sendWire('wait:ping', { name: waitingGuestName });
               }
-              changed = true;
-              trigger('room:user-left', {
-                socketId: sid,
-                participants: getParticipantsList(),
-                activeVideos: countActiveVideos(),
-                globalOnline: getParticipantsList().length,
+            }, 5000);
+          }
+          let done = false;
+          const finishCheck = () => {
+            if (done || disconnected) return;
+            done = true;
+            if (classStarted) {
+              finalizeJoin();
+            } else {
+              ack?.({
+                ok: false,
+                code: 'CLASS_NOT_STARTED',
+                waiting: true,
+                classStarted: false,
+                teacherPresent,
+                teacherName,
+                error: 'کلاس هنوز توسط مدرس شروع نشده است. لطفاً تا شروع کلاس منتظر بمانید.',
               });
             }
-          }
-          for (const [cid, b] of chunkBuckets.entries()) {
-            if (now - b.ts > 25_000) chunkBuckets.delete(cid);
-          }
-          if (changed) {
-            trigger('room:participants-updated', {
-              participants: getParticipantsList(),
-              activeVideos: countActiveVideos(),
-            });
-          }
-        }, 6000);
+          };
+          waitProbeResolvers.push(finishCheck);
+          window.setTimeout(finishCheck, 1100);
+          return;
+        }
 
-        ack?.({
-          ok: true,
-          self,
-          room: {
-            id: r.id,
-            slug: r.slug,
-            title: r.title,
-            roomType: r.room_type,
-            maxCameras: r.max_cameras,
-            activeVideos: countActiveVideos(),
-            globalOnline: getParticipantsList().length,
-            maxConcurrentUsers: org.max_concurrent_users,
-            recordingEnabled: Boolean(r.recording_enabled),
-            chatLocked,
-            boardAllowAll,
-            wbPage,
-            wbTotalPages,
-            wbBg,
-            strokes,
-            slide,
-            participants: getParticipantsList(),
-            messages,
-            qa,
-            polls,
-            permRequests,
-            isRecording,
-            recordingBy,
-          },
-        });
+        finalizeJoin();
         return;
       }
 
@@ -1555,8 +2117,58 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
       switch (event) {
         case 'room:leave':
+          if (isMod(self)) {
+            try {
+              if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(`nc_cs_${roomRow.slug}`);
+            } catch {}
+          }
           cleanup();
           break;
+
+        case 'mod:class-state': {
+          if (!isMod(self)) {
+            ack?.({ ok: false, error: 'فقط مدرس یا اپراتور می‌تواند کلاس را شروع یا متوقف کند.' });
+            return;
+          }
+          const d = (payload || {}) as { started: boolean; kickGuests?: boolean };
+          classStarted = Boolean(d.started);
+          classStartedAt = classStarted ? classStartedAt || Date.now() : null;
+          const kickGuests = d.kickGuests !== false;
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              if (classStarted) sessionStorage.setItem(`nc_cs_${roomRow.slug}`, '1');
+              else sessionStorage.removeItem(`nc_cs_${roomRow.slug}`);
+            }
+          } catch {}
+          sendWire('class:state', {
+            role: self.role,
+            started: classStarted,
+            startedAt: classStartedAt,
+            by: self.name,
+            kickGuests,
+          });
+          trigger('room:class-state', { started: classStarted, startedAt: classStartedAt, by: self.name });
+          if (!classStarted && kickGuests) {
+            let removed = false;
+            for (const [sid, entry] of [...peers.entries()]) {
+              if (!isMod(entry.p)) {
+                peers.delete(sid);
+                activeFallbackSubs.delete(sid);
+                permRequests = permRequests.filter((rq) => rq.socketId !== sid);
+                removed = true;
+              }
+            }
+            if (removed) {
+              trigger('perm:requests-updated', { requests: permRequests });
+              trigger('room:participants-updated', {
+                participants: getParticipantsList(),
+                activeVideos: countActiveVideos(),
+              });
+            }
+          }
+          ack?.({ ok: true, started: classStarted, startedAt: classStartedAt });
+          break;
+        }
 
         case 'media:toggle': {
           const { kind, enabled } = payload as { kind: 'mic' | 'cam' | 'screen'; enabled: boolean };
@@ -2038,29 +2650,44 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
         case 'webrtc:answer':
         case 'webrtc:ice':
-        case 'webrtc:request-media':
-        case 'media:fallback-sub': {
+        case 'webrtc:request-media': {
           const { to, ...rest } = payload as { to: string; [k: string]: unknown };
           if (to) sendWire(event, rest, to);
           break;
         }
+        case 'media:fallback-sub': {
+          const { to, ...rest } = payload as { to: string; [k: string]: unknown };
+          // Include our active open relay keys so the sender uses ONLY the SINGLE BEST shared broker!
+          if (to) sendWire(event, { ...rest, relays: getConnectedChannelKeys() }, to);
+          break;
+        }
         case 'media:frame': {
-          const { to, streamType, data } = payload as { to?: string; streamType?: 'cam' | 'screen'; data: string };
+          const { to, streamType, data, seq } = payload as {
+            to?: string;
+            streamType?: 'cam' | 'screen';
+            data: string;
+            seq?: number;
+          };
           const st = streamType || 'cam';
           if (!isMod(self)) {
             if (st === 'screen' && !self.canScreen) return;
             if (st === 'cam' && !self.canCam) return;
           }
           if (typeof data === 'string' && data.length <= 36_000) {
-            sendWire('media:frame', { streamType: st, data }, to);
+            sendWire('media:frame', { streamType: st, data, seq }, to);
           }
           break;
         }
         case 'media:audio-chunk': {
-          const { to, pcm, sampleRate } = payload as { to?: string; pcm: string; sampleRate?: number };
+          const { to, pcm, sampleRate, seq } = payload as {
+            to?: string;
+            pcm: string;
+            sampleRate?: number;
+            seq?: number;
+          };
           if (!isMod(self) && !self.canMic) return;
           if (typeof pcm === 'string' && pcm.length <= 16_000) {
-            sendWire('media:audio-chunk', { pcm, sampleRate: Number(sampleRate) || 8000 }, to);
+            sendWire('media:audio-chunk', { pcm, sampleRate: Number(sampleRate) || 8000, seq }, to);
           }
           break;
         }

@@ -42,6 +42,9 @@ import {
   Check,
   Volume2,
   RefreshCw,
+  Play,
+  Pause,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -49,9 +52,12 @@ import { useToast } from '../context/ToastContext';
 import { apiFetch, buildRoomShareUrl, IS_STATIC_MODE, setStoredToken } from '../utils/api';
 import { formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../utils/format';
 import {
+  applyLowLatencyReceiverHints,
+  applyLowLatencySenderParams,
   buildIceConfiguration,
   captureVideoElementFrame,
   DEFAULT_ICE_CONFIG,
+  FallbackFrameBus,
   MulawAudioJitterPlayer,
   playGentleNotificationChime,
   startMulawVoiceCapture,
@@ -108,7 +114,8 @@ function RemoteAudioPlayer({
 
 function VideoStreamTile({
   stream,
-  fallbackFrame,
+  frameBus,
+  frameKey,
   expectingVideo,
   muted,
   name,
@@ -122,7 +129,8 @@ function VideoStreamTile({
   onReconnect,
 }: {
   stream: MediaStream | null;
-  fallbackFrame?: string | null;
+  frameBus?: FallbackFrameBus | null;
+  frameKey?: string;
   expectingVideo?: boolean;
   muted?: boolean;
   name: string;
@@ -136,7 +144,36 @@ function VideoStreamTile({
   onReconnect?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [trackRev, setTrackRev] = useState(0);
+  const [hasFallback, setHasFallback] = useState<boolean>(() =>
+    Boolean(frameBus && frameKey && frameBus.has(frameKey))
+  );
+
+  // Subscribe imperatively to FallbackFrameBus -> updates img.src directly with ZERO React re-renders per frame!
+  useEffect(() => {
+    if (!frameBus || !frameKey) {
+      setHasFallback(false);
+      return;
+    }
+    setHasFallback(frameBus.has(frameKey));
+    return frameBus.subscribe(frameKey, (src) => {
+      if (src) {
+        if (imgRef.current) imgRef.current.src = src;
+        setHasFallback((prev) => (prev ? prev : true));
+      } else {
+        if (imgRef.current) imgRef.current.removeAttribute('src');
+        setHasFallback((prev) => (prev ? false : prev));
+      }
+    });
+  }, [frameBus, frameKey]);
+
+  useEffect(() => {
+    if (hasFallback && imgRef.current && frameBus && frameKey) {
+      const latest = frameBus.get(frameKey);
+      if (latest && imgRef.current.src !== latest) imgRef.current.src = latest;
+    }
+  }, [hasFallback, frameBus, frameKey]);
 
   useEffect(() => {
     if (!stream) return;
@@ -168,7 +205,6 @@ function VideoStreamTile({
     if (stream && hasLiveVideo) {
       if (el.srcObject !== stream) el.srcObject = stream;
       el.play().catch(() => {
-        // On strict mobile autoplay, fall back to muted playback so video displays immediately
         if (!el.muted) {
           el.muted = true;
           el.play().catch(() => {});
@@ -179,7 +215,7 @@ function VideoStreamTile({
     }
   }, [stream, hasLiveVideo, trackRev]);
 
-  const showingFallback = !hasLiveVideo && Boolean(fallbackFrame);
+  const showingFallback = !hasLiveVideo && hasFallback;
 
   return (
     <div
@@ -197,8 +233,9 @@ function VideoStreamTile({
         />
       ) : showingFallback ? (
         <img
-          src={fallbackFrame!}
+          ref={imgRef}
           alt={name}
+          decoding="async"
           className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
         />
       ) : (
@@ -337,8 +374,37 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [remoteScreens, setRemoteScreens] = useState<Record<string, MediaStream>>({});
   // Strict-NAT / double-CGNAT port-443 fallback frames + audio unlock state
-  const [fallbackCamFrames, setFallbackCamFrames] = useState<Record<string, string>>({});
-  const [fallbackScreenFrames, setFallbackScreenFrames] = useState<Record<string, string>>({});
+  // Strict Class-Start / Waiting-Room state (guests CANNOT enter before teacher starts class!)
+  const [classStarted, setClassStarted] = useState(false);
+  const [waitingCount, setWaitingCount] = useState(0);
+  const [waitingNames, setWaitingNames] = useState<string[]>([]);
+  const [waitingRoom, setWaitingRoom] = useState<{
+    guestName: string;
+    password: string;
+    teacherPresent: boolean;
+    teacherName: string;
+    message: string;
+    asGuest: boolean;
+    authToken?: string;
+  } | null>(null);
+  const waitingRoomRef = useRef<typeof waitingRoom>(null);
+  const cleanupMediaRef = useRef<() => void>(() => {});
+
+  // Imperative fallback video frame bus (0 React re-renders per frame!) + only track active screen SIDs
+  const [activeFallbackScreenSids, setActiveFallbackScreenSids] = useState<string[]>([]);
+  const frameBusRef = useRef<FallbackFrameBus | null>(null);
+  if (!frameBusRef.current) {
+    frameBusRef.current = new FallbackFrameBus((key, active) => {
+      if (!key.endsWith(':screen')) return;
+      const sid = key.slice(0, -7);
+      setActiveFallbackScreenSids((prev) => {
+        const exists = prev.includes(sid);
+        if (active && !exists) return [...prev, sid];
+        if (!active && exists) return prev.filter((x) => x !== sid);
+        return prev;
+      });
+    });
+  }
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [audioUnlockTick, setAudioUnlockTick] = useState(0);
   // Student permission requests (teacher approval workflow)
@@ -355,7 +421,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const demoAnimRef = useRef<number | null>(null);
   const demoAudioCtxRef = useRef<AudioContext | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const peerCreatedAtRef = useRef<Map<string, number>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const iceBatchQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const iceBatchTimersRef = useRef<Map<string, number>>(new Map());
   const iceRestartedRef = useRef<Set<string>>(new Set());
   // Tracks when we first expected media from a peer + who subscribed to our fallback stream
   const missingMediaSinceRef = useRef<Map<string, number>>(new Map());
@@ -364,6 +433,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const fallbackCamSubsRef = useRef<Set<string>>(new Set());
   const fallbackScreenSubsRef = useRef<Set<string>>(new Set());
   const fallbackFrameTimerRef = useRef<number | null>(null);
+  const fallbackLoopActiveRef = useRef(false);
+  const camFrameSeqRef = useRef(0);
+  const screenFrameSeqRef = useRef(0);
+  const lastScreenSigRef = useRef('');
+  const lastScreenSentAtRef = useRef(0);
   const stopVoiceCaptureRef = useRef<(() => void) | null>(null);
   const mulawPlayerRef = useRef<MulawAudioJitterPlayer | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -496,7 +570,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const handleAudioBlocked = useCallback(() => setAudioBlocked(true), []);
   const handleAudioPlaying = useCallback(() => setAudioBlocked(false), []);
 
-  // Refresh the port-443 relay-media fallback publisher (ONLY runs when >=1 remote phone genuinely failed WebRTC!)
+  // Adaptive low-latency port-443 fallback publisher (WebP/JPEG + 150ms mu-law voice + backpressure pacing!)
+  // ONLY runs when >=1 remote phone genuinely failed direct WebRTC!
   const syncFallbackPublisher = useCallback(() => {
     const socket = socketRef.current;
     const me = selfRef.current;
@@ -506,32 +581,77 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     const shouldSendScreenVideo = Boolean(socket && me?.screenOn && needScreenSubs && localScreenRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
     const shouldSendAudio = Boolean(socket && me?.micOn && needCamSubs && localCamRef.current?.getAudioTracks().some((t) => t.readyState === 'live'));
 
-    // Video frame relay loop (~1.6 fps small JPEG <= 22KB, zero bandwidth when WebRTC works!)
+    // Adaptive self-paced frame loop (~6 fps smooth WebP on good link, auto-slows under mobile congestion!)
     if (shouldSendCamVideo || shouldSendScreenVideo) {
-      if (!fallbackFrameTimerRef.current) {
+      if (!fallbackLoopActiveRef.current) {
+        fallbackLoopActiveRef.current = true;
         if (!fallbackCanvasRef.current) fallbackCanvasRef.current = document.createElement('canvas');
-        fallbackFrameTimerRef.current = window.setInterval(() => {
-          const s = socketRef.current;
+        const tick = () => {
+          if (!fallbackLoopActiveRef.current) return;
+          const s = socketRef.current as (RoomSocketLike | Socket | null);
           const cur = selfRef.current;
           const canvas = fallbackCanvasRef.current;
-          if (!s || !cur || !canvas) return;
+          if (!s || !cur || !canvas) {
+            fallbackLoopActiveRef.current = false;
+            fallbackFrameTimerRef.current = null;
+            return;
+          }
+          const getBp = (s as RoomSocketLike).getMediaBackpressure;
+          const buffered = typeof getBp === 'function' ? getBp() : 0;
 
-          if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
-            const data = captureVideoElementFrame(hiddenLocalVideoRef.current, canvas, 320, 0.44);
-            if (data) s.emit('media:frame', { streamType: 'cam', data });
+          // If uplink buffer is congested (>26KB queued), skip this video frame so audio stays instant!
+          if (buffered <= 26_000) {
+            if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
+              const highLoad = buffered > 10_000;
+              const data = captureVideoElementFrame(
+                hiddenLocalVideoRef.current,
+                canvas,
+                highLoad ? 192 : 240,
+                highLoad ? 0.30 : 0.38,
+                highLoad ? 6_500 : 10_000
+              );
+              if (data) {
+                camFrameSeqRef.current++;
+                s.emit('media:frame', { streamType: 'cam', data, seq: camFrameSeqRef.current });
+              }
+            }
+            if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
+              const now = Date.now();
+              if (now - lastScreenSentAtRef.current >= 360) {
+                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 560, 0.44, 18_000);
+                if (data) {
+                  // Skip resending identical static slide/screen frames unless 2.2s elapsed
+                  const mid = Math.floor(data.length / 2);
+                  const sig = `${data.length}:${data.slice(40, 88)}:${data.slice(mid, mid + 48)}:${data.slice(-48)}`;
+                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2200) {
+                    lastScreenSigRef.current = sig;
+                    lastScreenSentAtRef.current = now;
+                    screenFrameSeqRef.current++;
+                    s.emit('media:frame', { streamType: 'screen', data, seq: screenFrameSeqRef.current });
+                  }
+                }
+              }
+            }
           }
-          if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
-            const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 640, 0.50);
-            if (data) s.emit('media:frame', { streamType: 'screen', data });
-          }
-        }, 620);
+
+          // Smooth ~170ms (~6fps) when clear; smoothly back off under cellular congestion
+          const onlyScreen = !cur.camOn && cur.screenOn;
+          const nextDelay =
+            buffered > 26_000 ? 480 : buffered > 10_000 ? 300 : onlyScreen ? 380 : 170;
+          fallbackFrameTimerRef.current = window.setTimeout(tick, nextDelay);
+        };
+        tick();
       }
-    } else if (fallbackFrameTimerRef.current) {
-      clearInterval(fallbackFrameTimerRef.current);
-      fallbackFrameTimerRef.current = null;
+    } else {
+      fallbackLoopActiveRef.current = false;
+      if (fallbackFrameTimerRef.current) {
+        clearTimeout(fallbackFrameTimerRef.current);
+        fallbackFrameTimerRef.current = null;
+      }
+      lastScreenSigRef.current = '';
     }
 
-    // VAD-gated 8 kHz G.711 mu-law voice relay (silent frames send 0 bytes!)
+    // Low-latency (~150ms) VAD-gated 8 kHz G.711 mu-law voice relay (silent frames send 0 bytes!)
     if (shouldSendAudio && localCamRef.current) {
       if (!stopVoiceCaptureRef.current) {
         stopVoiceCaptureRef.current = startMulawVoiceCapture(localCamRef.current, (chunk) => {
@@ -576,16 +696,51 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
     const pc = new RTCPeerConnection(iceConfigRef.current);
     peersRef.current.set(key, pc);
+    peerCreatedAtRef.current.set(key, Date.now());
 
     const localStream = streamType === 'screen' ? localScreenRef.current : localCamRef.current;
     if (localStream) {
       const liveTracks = localStream.getTracks().filter((t) => t.readyState === 'live');
-      liveTracks.forEach((t) => pc.addTrack(t, localStream));
+      liveTracks.forEach((t) => {
+        if (t.kind === 'video' && 'contentHint' in t) {
+          try {
+            t.contentHint = streamType === 'screen' ? 'detail' : 'motion';
+          } catch {}
+        }
+        pc.addTrack(t, localStream);
+      });
+      applyLowLatencySenderParams(pc, streamType);
     }
+
+    // Batch trickle ICE candidates (70ms window) -> cuts 50 relay packets down to 3-4 for instant handshake!
+    const flushIceBatch = () => {
+      const t = iceBatchTimersRef.current.get(key);
+      if (t) {
+        clearTimeout(t);
+        iceBatchTimersRef.current.delete(key);
+      }
+      const list = iceBatchQueuesRef.current.get(key);
+      if (!list || list.length === 0) return;
+      iceBatchQueuesRef.current.delete(key);
+      if (list.length === 1) {
+        socketRef.current?.emit('webrtc:ice', { to: remoteSocketId, candidate: list[0], streamType });
+      } else {
+        socketRef.current?.emit('webrtc:ice', { to: remoteSocketId, candidates: list, streamType });
+      }
+    };
 
     pc.onicecandidate = (e) => {
       if (e.candidate) {
-        socketRef.current?.emit('webrtc:ice', { to: remoteSocketId, candidate: e.candidate, streamType });
+        const q = iceBatchQueuesRef.current.get(key) || [];
+        q.push(typeof e.candidate.toJSON === 'function' ? e.candidate.toJSON() : e.candidate);
+        iceBatchQueuesRef.current.set(key, q);
+        if (q.length >= 8) {
+          flushIceBatch();
+        } else if (!iceBatchTimersRef.current.has(key)) {
+          iceBatchTimersRef.current.set(key, window.setTimeout(flushIceBatch, 70));
+        }
+      } else {
+        flushIceBatch();
       }
     };
 
@@ -599,27 +754,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         setRemoteScreens((prev) => ({ ...prev, [remoteSocketId]: fresh }));
         setHideSharedScreen(false);
         if (fresh.getVideoTracks().length > 0) {
-          setFallbackScreenFrames((prev) => {
-            if (!prev[remoteSocketId]) return prev;
-            const n = { ...prev };
-            delete n[remoteSocketId];
-            return n;
-          });
+          frameBusRef.current?.clear(`${remoteSocketId}:screen`);
         }
       } else {
         setRemoteStreams((prev) => ({ ...prev, [remoteSocketId]: fresh }));
         if (fresh.getVideoTracks().length > 0) {
-          setFallbackCamFrames((prev) => {
-            if (!prev[remoteSocketId]) return prev;
-            const n = { ...prev };
-            delete n[remoteSocketId];
-            return n;
-          });
+          frameBusRef.current?.clear(`${remoteSocketId}:cam`);
         }
       }
     };
 
     pc.ontrack = (e) => {
+      applyLowLatencyReceiverHints(e.receiver);
       const addTrack = (tr: MediaStreamTrack) => {
         collectedTracks.set(tr.id, tr);
         tr.onunmute = () => publishRemoteSnapshot();
@@ -698,7 +844,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     const s = socketRef.current;
     if (!s) return;
     lastMediaReqAtRef.current.set(`${remoteSocketId}:${streamType}`, Date.now());
-    s.emit('webrtc:request-media', { to: remoteSocketId, streamType });
+    s.emit('webrtc:request-media', { to: remoteSocketId, streamType, force: true });
     if (withFallback) {
       subscribedFallbackOutRef.current.add(`${remoteSocketId}:${streamType}`);
       s.emit('media:fallback-sub', { to: remoteSocketId, streamType, enabled: true });
@@ -765,6 +911,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         })
         .catch(() => {});
 
+      if (socketRef.current) {
+        socketRef.current.emit('room:unwatch-status');
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
       const socket: Socket | RoomSocketLike = IS_STATIC_MODE
         ? createStaticRoomSocket()
         : io({ path: '/socket.io', transports: ['websocket', 'polling'], timeout: 12000 });
@@ -791,8 +942,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         socket.disconnect();
       });
 
-      socket.on('connect', () => {
-        socket.emit(
+      const attemptRoomJoin = (activeSock: RoomSocketLike | Socket) => {
+        activeSock.emit(
           'room:join',
           {
             slug,
@@ -800,15 +951,47 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             guestName: asGuest ? cleanGuestName : undefined,
             password: activePassword,
           },
-          (res: { ok: boolean; error?: string; self?: LiveParticipant; room?: Record<string, unknown> }) => {
+          (res: {
+            ok: boolean;
+            code?: string;
+            waiting?: boolean;
+            teacherPresent?: boolean;
+            teacherName?: string;
+            error?: string;
+            self?: LiveParticipant;
+            room?: Record<string, unknown>;
+          }) => {
             setJoining(false);
             if (!res.ok || !res.room || !res.self) {
-              socket.disconnect();
+              // Strict Waiting-Room Gate: keep socket open in read-only waiting status and auto-join once teacher starts!
+              if (res.code === 'CLASS_NOT_STARTED') {
+                const wState = {
+                  guestName: cleanGuestName || user?.name || 'مهمان',
+                  password: activePassword,
+                  teacherPresent: Boolean(res.teacherPresent),
+                  teacherName: String(res.teacherName || ''),
+                  message: res.error || 'کلاس هنوز توسط مدرس شروع نشده است.',
+                  asGuest,
+                  authToken: activeToken,
+                };
+                waitingRoomRef.current = wState;
+                setWaitingRoom(wState);
+                setLobbyError('');
+                activeSock.emit('room:watch-status', {
+                  slug,
+                  guestName: wState.guestName,
+                });
+                return;
+              }
+              activeSock.disconnect();
+              if (socketRef.current === activeSock) socketRef.current = null;
               const msg = res.error || 'ورود به اتاق ناموفق بود.';
               setLobbyError(msg);
               toast(msg, 'error');
               return;
             }
+            waitingRoomRef.current = null;
+            setWaitingRoom(null);
             setLobbyError('');
             const r = res.room;
             setSelf(res.self);
@@ -822,6 +1005,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setRecordingEnabled(Boolean(r.recordingEnabled));
             setChatLocked(Boolean(r.chatLocked));
             setBoardAllowAll(Boolean(r.boardAllowAll));
+            setClassStarted(Boolean(r.classStarted));
+            setWaitingCount(Number(r.waitingCount || 0));
+            setWaitingNames(Array.isArray(r.waitingNames) ? (r.waitingNames as string[]) : []);
             setWbPage(Number(r.wbPage || 1));
             setWbTotalPages(Number(r.wbTotalPages || 3));
             setWbBg((r.wbBg as typeof wbBg) || 'white');
@@ -842,6 +1028,79 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             loadFiles(Number(r.id));
           }
         );
+      };
+
+      socket.on('connect', () => {
+        attemptRoomJoin(socket);
+      });
+
+      // Live waiting-room updates -> automatically enter the millisecond teacher starts the class!
+      let autoJoiningFromWait = false;
+      socket.on(
+        'room:status',
+        (st: { classStarted: boolean; teacherPresent?: boolean; teacherName?: string }) => {
+          if (!waitingRoomRef.current) return;
+          const nextW = {
+            ...waitingRoomRef.current,
+            teacherPresent: Boolean(st.teacherPresent),
+            teacherName: String(st.teacherName || waitingRoomRef.current.teacherName || ''),
+          };
+          waitingRoomRef.current = nextW;
+          setWaitingRoom(nextW);
+          if (st.classStarted && !autoJoiningFromWait) {
+            autoJoiningFromWait = true;
+            setJoining(true);
+            toast('کلاس شروع شد! در حال ورود خودکار...', 'success');
+            attemptRoomJoin(socket);
+            window.setTimeout(() => {
+              autoJoiningFromWait = false;
+            }, 3000);
+          }
+        }
+      );
+
+      socket.on('room:waiting-updated', (d: { waitingCount: number; waitingNames?: string[] }) => {
+        const nextCount = Number(d?.waitingCount || 0);
+        setWaitingCount((prev) => {
+          if (nextCount > prev && isModeratorRef.current) {
+            playGentleNotificationChime();
+          }
+          return nextCount;
+        });
+        setWaitingNames(Array.isArray(d?.waitingNames) ? d.waitingNames : []);
+      });
+
+      socket.on('room:class-state', (d: { started: boolean; by?: string }) => {
+        setClassStarted(Boolean(d.started));
+        if (d.started) {
+          toast(`✅ کلاس توسط ${d.by || 'مدرس'} شروع شد — ورود مهمان‌ها باز است.`, 'success');
+        } else {
+          toast(`⏸ ورود مهمان‌ها توسط ${d.by || 'مدرس'} بسته شد.`, 'info');
+        }
+      });
+
+      socket.on('room:class-ended', (d: { by?: string; reason?: string }) => {
+        const gName = selfRef.current?.name || cleanGuestName || 'مهمان';
+        cleanupMediaRef.current();
+        setJoined(false);
+        setJoining(false);
+        setSelf(null);
+        setClassStarted(false);
+        setUnreadChat(0);
+        const wState = {
+          guestName: gName,
+          password: activePassword,
+          teacherPresent: true,
+          teacherName: String(d?.by || ''),
+          message: d?.reason || 'کلاس توسط مدرس متوقف شد. تا شروع مجدد در اتاق انتظار بمانید.',
+          asGuest,
+          authToken: activeToken,
+        };
+        waitingRoomRef.current = wState;
+        setWaitingRoom(wState);
+        autoJoiningFromWait = false;
+        socket.emit('room:watch-status', { slug, guestName: gName });
+        toast(wState.message, 'info');
       });
 
       socket.on('room:user-joined', (data: { participant: LiveParticipant; participants: LiveParticipant[]; activeVideos: number; globalOnline: number }) => {
@@ -873,19 +1132,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         fallbackCamSubsRef.current.delete(data.socketId);
         fallbackScreenSubsRef.current.delete(data.socketId);
         mulawPlayerRef.current?.clearPeer(data.socketId);
+        frameBusRef.current?.clearPeer(data.socketId);
         syncFallbackPublisher();
-        setFallbackCamFrames((prev) => {
-          if (!prev[data.socketId]) return prev;
-          const next = { ...prev };
-          delete next[data.socketId];
-          return next;
-        });
-        setFallbackScreenFrames((prev) => {
-          if (!prev[data.socketId]) return prev;
-          const next = { ...prev };
-          delete next[data.socketId];
-          return next;
-        });
         setRemoteStreams((prev) => {
           const next = { ...prev };
           delete next[data.socketId];
@@ -926,31 +1174,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           return changed ? next : prev;
         });
 
-        setFallbackScreenFrames((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const sid of Object.keys(next)) {
-            const p = byId.get(sid);
-            if (!p || !p.screenOn) {
-              delete next[sid];
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-
-        setFallbackCamFrames((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const sid of Object.keys(next)) {
-            const p = byId.get(sid);
-            if (!p || !p.camOn) {
-              delete next[sid];
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
+        for (const p of data.participants) {
+          if (!p.screenOn) frameBusRef.current?.clear(`${p.socketId}:screen`);
+          if (!p.camOn) frameBusRef.current?.clear(`${p.socketId}:cam`);
+        }
 
         setRemoteStreams((prev) => {
           let changed = false;
@@ -1136,26 +1363,46 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
       });
 
-      socket.on('webrtc:ice', async (d: { from: string; candidate: RTCIceCandidateInit; streamType: 'cam' | 'screen' }) => {
-        if (!d.candidate) return;
-        const key = `${d.from}:${d.streamType || 'cam'}`;
-        const pc = peersRef.current.get(key);
-        if (pc && pc.remoteDescription && pc.remoteDescription.type) {
-          await pc.addIceCandidate(new RTCIceCandidate(d.candidate)).catch(() => {});
-        } else {
-          // Buffer ICE candidates that arrive across relays before the SDP offer/answer finishes
-          const q = pendingIceRef.current.get(key) || [];
-          if (q.length < 80) {
-            q.push(d.candidate);
+      socket.on(
+        'webrtc:ice',
+        async (d: {
+          from: string;
+          candidate?: RTCIceCandidateInit;
+          candidates?: RTCIceCandidateInit[];
+          streamType?: 'cam' | 'screen';
+        }) => {
+          const list: RTCIceCandidateInit[] = [];
+          if (Array.isArray(d.candidates)) list.push(...d.candidates);
+          else if (d.candidate) list.push(d.candidate);
+          if (list.length === 0) return;
+          const key = `${d.from}:${d.streamType || 'cam'}`;
+          const pc = peersRef.current.get(key);
+          if (pc && pc.remoteDescription && pc.remoteDescription.type) {
+            for (const c of list) {
+              await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+            }
+          } else {
+            const q = pendingIceRef.current.get(key) || [];
+            for (const c of list) {
+              if (q.length < 80) q.push(c);
+            }
             pendingIceRef.current.set(key, q);
           }
         }
-      });
+      );
 
-      // Pull-based media retry: when another phone hasn't received our cam/mic/screen offer yet, re-send immediately!
-      socket.on('webrtc:request-media', (d: { from: string; streamType?: 'cam' | 'screen' }) => {
+      // Pull-based media retry: never destroy a healthy or freshly-negotiating (<5s) peer!
+      socket.on('webrtc:request-media', (d: { from: string; streamType?: 'cam' | 'screen'; force?: boolean }) => {
         if (!d?.from || d.from === socket.id) return;
         const st = d.streamType || 'cam';
+        const key = `${d.from}:${st}`;
+        const existing = peersRef.current.get(key);
+        const age = Date.now() - (peerCreatedAtRef.current.get(key) || 0);
+        if (!d.force && existing) {
+          const iceSt = existing.iceConnectionState;
+          if (iceSt === 'connected' || iceSt === 'completed') return;
+          if ((iceSt === 'new' || iceSt === 'checking') && age < 5000) return;
+        }
         if (st === 'screen' && localScreenRef.current?.getTracks().some((t) => t.readyState === 'live')) {
           createPeer(d.from, 'screen', true);
         } else if (st === 'cam' && localCamRef.current?.getTracks().some((t) => t.readyState === 'live')) {
@@ -1172,32 +1419,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         syncFallbackPublisher();
       });
 
-      socket.on('media:frame', (d: { from: string; streamType?: 'cam' | 'screen'; data: string }) => {
+      // Imperative zero-React-rerender video frame delivery!
+      socket.on('media:frame', (d: { from: string; streamType?: 'cam' | 'screen'; data: string; seq?: number }) => {
         if (!d?.from || typeof d.data !== 'string' || !d.data.startsWith('data:image/')) return;
         if (d.streamType === 'screen') {
-          // Skip overwriting if live WebRTC screen track is already playing cleanly
           const live = remoteScreensRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
           if (live) return;
-          setFallbackScreenFrames((prev) => ({ ...prev, [d.from]: d.data }));
+          frameBusRef.current?.set(`${d.from}:screen`, d.data, d.seq);
           setHideSharedScreen(false);
         } else {
           const live = remoteStreamsRef.current[d.from]?.getVideoTracks().some((t) => t.readyState === 'live');
           if (live) return;
-          setFallbackCamFrames((prev) => ({ ...prev, [d.from]: d.data }));
+          frameBusRef.current?.set(`${d.from}:cam`, d.data, d.seq);
         }
       });
 
-      socket.on('media:audio-chunk', (d: { from: string; pcm: string; sampleRate?: number }) => {
+      socket.on('media:audio-chunk', (d: { from: string; pcm: string; sampleRate?: number; seq?: number }) => {
         if (!d?.from || typeof d.pcm !== 'string') return;
-        // Don't double-play voice if native WebRTC audio track is already connected!
         const pc = peersRef.current.get(`${d.from}:cam`);
         const webrtcConnected = pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
         const hasLiveAudio = remoteStreamsRef.current[d.from]?.getAudioTracks().some((t) => t.readyState === 'live');
         if (webrtcConnected && hasLiveAudio) return;
-        mulawPlayerRef.current?.play(d.from, d.pcm, d.sampleRate || 8000);
+        mulawPlayerRef.current?.play(d.from, d.pcm, d.sampleRate || 8000, d.seq);
       });
     },
-    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, syncFallbackPublisher, toast, token]
+    [createPeer, entryMode, flushPendingIce, guestName, joined, joining, loadFiles, password, slug, syncFallbackPublisher, toast, token, user?.name]
   );
 
   // Teacher inline login + instant room join on the SAME dedicated class link
@@ -1321,14 +1567,20 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     localScreenRef.current = null;
     setLocalCamStream(null);
     setLocalScreenStream(null);
+    fallbackLoopActiveRef.current = false;
     if (fallbackFrameTimerRef.current) {
-      clearInterval(fallbackFrameTimerRef.current);
+      clearTimeout(fallbackFrameTimerRef.current);
       fallbackFrameTimerRef.current = null;
     }
     if (stopVoiceCaptureRef.current) {
       stopVoiceCaptureRef.current();
       stopVoiceCaptureRef.current = null;
     }
+    for (const t of iceBatchTimersRef.current.values()) clearTimeout(t);
+    iceBatchTimersRef.current.clear();
+    iceBatchQueuesRef.current.clear();
+    peerCreatedAtRef.current.clear();
+    lastScreenSigRef.current = '';
     fallbackCamSubsRef.current.clear();
     fallbackScreenSubsRef.current.clear();
     subscribedFallbackOutRef.current.clear();
@@ -1336,8 +1588,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     lastMediaReqAtRef.current.clear();
     mulawPlayerRef.current?.dispose();
     mulawPlayerRef.current = null;
-    setFallbackCamFrames({});
-    setFallbackScreenFrames({});
+    frameBusRef.current?.clearAll();
+    setActiveFallbackScreenSids([]);
     setAudioBlocked(false);
     setPermRequests([]);
     setApprovedBanner(null);
@@ -1349,8 +1601,39 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     iceRestartedRef.current.clear();
   }, []);
 
+  useEffect(() => {
+    cleanupMediaRef.current = cleanupMedia;
+  }, [cleanupMedia]);
+
+  const cancelWaitingRoom = useCallback(() => {
+    waitingRoomRef.current = null;
+    setWaitingRoom(null);
+    setJoining(false);
+    socketRef.current?.emit('room:unwatch-status');
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+  }, []);
+
+  const toggleClassStarted = useCallback(
+    (started: boolean, kickGuests = true) => {
+      const s = socketRef.current;
+      if (!s) return;
+      s.emit('mod:class-state', { started, kickGuests }, (res?: { ok: boolean; error?: string }) => {
+        if (res && !res.ok) {
+          toast(res.error || 'تغییر وضعیت کلاس ناموفق بود.', 'error');
+        }
+      });
+    },
+    [toast]
+  );
+
   const cleanupAndExit = useCallback(() => {
     cleanupMedia();
+    waitingRoomRef.current = null;
+    setWaitingRoom(null);
+    setClassStarted(false);
+    setWaitingCount(0);
+    setWaitingNames([]);
     socketRef.current?.emit('room:leave');
     socketRef.current?.disconnect();
     socketRef.current = null;
@@ -1440,11 +1723,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (!missingMediaSinceRef.current.has(camKey)) missingMediaSinceRef.current.set(camKey, since);
             const waitMs = now - since;
             const lastReq = lastMediaReqAtRef.current.get(camKey) ?? 0;
-            if (waitMs >= 2200 && now - lastReq >= 6500 && (!pc || pc.iceConnectionState !== 'checking')) {
+            const inFallback = subscribedFallbackOutRef.current.has(camKey);
+            // Once in smooth fallback mode, only probe native WebRTC every 28s instead of thrashing every 6.5s!
+            const retryGap = inFallback ? 28_000 : 7_500;
+            if (waitMs >= 2000 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(camKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'cam' });
             }
-            if (waitMs >= 7500 && !subscribedFallbackOutRef.current.has(camKey)) {
+            if (waitMs >= 3600 && !inFallback) {
               subscribedFallbackOutRef.current.add(camKey);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: true });
             }
@@ -1475,11 +1761,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (!missingMediaSinceRef.current.has(scrKey)) missingMediaSinceRef.current.set(scrKey, since);
             const waitMs = now - since;
             const lastReq = lastMediaReqAtRef.current.get(scrKey) ?? 0;
-            if (waitMs >= 2200 && now - lastReq >= 6500 && (!pc || pc.iceConnectionState !== 'checking')) {
+            const inFallback = subscribedFallbackOutRef.current.has(scrKey);
+            const retryGap = inFallback ? 28_000 : 7_500;
+            if (waitMs >= 2000 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(scrKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'screen' });
             }
-            if (waitMs >= 7500 && !subscribedFallbackOutRef.current.has(scrKey)) {
+            if (waitMs >= 3600 && !inFallback) {
               subscribedFallbackOutRef.current.add(scrKey);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: true });
             }
@@ -1492,7 +1780,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           }
         }
       }
-    }, 2800);
+    }, 2000);
     return () => clearInterval(timer);
   }, [joined]);
 
@@ -1664,8 +1952,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       const needAudio = Boolean(cur.micOn && existingAudio.length === 0);
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640, max: 1280 }, height: { ideal: 360, max: 720 }, facingMode },
-          audio: needAudio,
+          video: {
+            width: { ideal: 480, max: 640 },
+            height: { ideal: 270, max: 360 },
+            frameRate: { ideal: 20, max: 24 },
+            facingMode,
+          },
+          audio: needAudio
+            ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            : false,
         });
       } catch (e) {
         if ((e as DOMException)?.name === 'NotAllowedError') throw e;
@@ -1699,7 +1994,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
       localCamRef.current?.getVideoTracks().forEach((t) => t.stop());
       const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640, max: 1280 }, height: { ideal: 360, max: 720 }, facingMode: { ideal: nextMode } },
+        video: {
+          width: { ideal: 480, max: 640 },
+          height: { ideal: 270, max: 360 },
+          frameRate: { ideal: 20, max: 24 },
+          facingMode: { ideal: nextMode },
+        },
         audio: false,
       });
       existingAudio.forEach((t) => newStream.addTrack(t));
@@ -2299,6 +2599,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <button
               type="button"
               onClick={() => {
+                if (waitingRoom) cancelWaitingRoom();
                 setEntryMode('teacher');
                 setLobbyError('');
               }}
@@ -2319,7 +2620,48 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
           )}
 
-          {entryMode === 'guest' ? (
+          {waitingRoom ? (
+            <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-400/40 text-center space-y-4">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                <Clock className="w-7 h-7 animate-pulse" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-base font-black text-amber-200">
+                  کلاس هنوز توسط مدرس شروع نشده است
+                </h2>
+                <p className="text-xs text-slate-300 leading-6">
+                  <b>{waitingRoom.guestName}</b> عزیز، شما اکنون در <b>اتاق انتظار</b> هستید.
+                  <br />
+                  {waitingRoom.teacherPresent
+                    ? `مدرس (${waitingRoom.teacherName || 'استاد'}) در حال آماده‌سازی کلاس است — به محض زدن «شروع کلاس» به‌صورت خودکار وارد می‌شوید.`
+                    : 'به محض ورود مدرس و شروع کلاس، بدون نیاز به رفرش به‌صورت خودکار وارد کلاس می‌شوید.'}
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/70 border border-amber-400/30 text-[11px] text-amber-200 font-bold">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{waitingRoom.teacherPresent ? 'مدرس آنلاین است • منتظر شروع کلاس...' : 'منتظر شروع کلاس توسط مدرس...'}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={cancelWaitingRoom}
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  بازگشت / تغییر نام
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelWaitingRoom();
+                    setEntryMode('teacher');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-violet-600/30 hover:bg-violet-600 text-violet-100 border border-violet-400/40 text-xs font-bold cursor-pointer"
+                >
+                  مدرس هستید؟ ورود مدرس
+                </button>
+              </div>
+            </div>
+          ) : entryMode === 'guest' ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2473,13 +2815,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const hostUser = participants.find((p) => p.role === 'host') || participants[0];
 
   const remoteScreenSharers = participants.filter((p) => p.socketId !== self?.socketId && p.screenOn);
-  const firstRemoteScreenSid = Object.keys(remoteScreens)[0] || Object.keys(fallbackScreenFrames)[0] || remoteScreenSharers[0]?.socketId;
+  const firstRemoteScreenSid = Object.keys(remoteScreens)[0] || activeFallbackScreenSids[0] || remoteScreenSharers[0]?.socketId;
   const activeScreenEntry = localScreenStream
     ? {
         socketId: self?.socketId || '',
         name: self?.name || 'شما',
         stream: localScreenStream,
-        fallbackFrame: null as string | null,
         isLocal: true,
       }
     : firstRemoteScreenSid
@@ -2487,7 +2828,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           socketId: firstRemoteScreenSid,
           name: participants.find((p) => p.socketId === firstRemoteScreenSid)?.name || 'ارائه‌دهنده',
           stream: remoteScreens[firstRemoteScreenSid] || null,
-          fallbackFrame: fallbackScreenFrames[firstRemoteScreenSid] || null,
           isLocal: false,
         }
       : null;
@@ -2608,6 +2948,40 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <span>{toFaDigits(activeVideos)} / {toFaDigits(maxCameras)} دوربین</span>
           </div>
 
+          {isModerator && (
+            <button
+              type="button"
+              onClick={() => toggleClassStarted(!classStarted, true)}
+              title={
+                classStarted
+                  ? 'پایان / توقف کلاس (بستن ورود مهمان‌ها و انتقال مهمان‌ها به اتاق انتظار)'
+                  : 'شروع رسمی کلاس و باز کردن ورود خودکار مهمان‌ها'
+              }
+              className={`px-2.5 py-1.5 rounded-lg font-extrabold text-[11px] flex items-center gap-1.5 border transition cursor-pointer ${
+                classStarted
+                  ? 'bg-emerald-500/20 hover:bg-rose-600/25 border-emerald-400/50 hover:border-rose-400/50 text-emerald-200 hover:text-rose-200'
+                  : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-slate-950 shadow-lg animate-pulse'
+              }`}
+            >
+              {classStarted ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">در حال برگزاری • توقف</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>شروع کلاس</span>
+                  {waitingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-slate-950 text-emerald-300 text-[10px] font-black">
+                      {toFaDigits(waitingCount)}
+                    </span>
+                  )}
+                </>
+              )}
+            </button>
+          )}
+
           {hasRemoteActiveMedia && (
             <button
               type="button"
@@ -2654,6 +3028,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           </button>
         </div>
       </header>
+
+      {/* Teacher Class-Not-Started Waiting-Room Control Banner */}
+      {isModerator && !classStarted && (
+        <div className="shrink-0 px-3 py-2 bg-emerald-500/15 border-b border-emerald-400/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-emerald-100">
+            <Clock className="w-4 h-4 text-emerald-300 shrink-0" />
+            <span>
+              <b>کلاس هنوز شروع نشده است</b> — مهمان‌ها تا زمان زدن دکمه «شروع کلاس» در اتاق انتظار می‌مانند و نمی‌توانند وارد شوند.
+            </span>
+            {waitingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] animate-pulse">
+                {toFaDigits(waitingCount)} مهمان منتظر{waitingNames.length > 0 ? `: ${waitingNames.slice(0, 3).join('، ')}${waitingNames.length > 3 ? '...' : ''}` : ''}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => toggleClassStarted(true)}
+            className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow cursor-pointer shrink-0"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>شروع کلاس و ورود مهمان‌ها</span>
+          </button>
+        </div>
+      )}
 
       {/* Global Mobile Autoplay Audio Unlock Banner */}
       {audioBlocked && (
@@ -2767,7 +3166,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     ? localCamStream
                     : remoteStreams[hostUser.socketId] || null
                 }
-                fallbackFrame={hostUser.socketId === self?.socketId ? null : fallbackCamFrames[hostUser.socketId] || null}
+                frameBus={hostUser.socketId === self?.socketId ? null : frameBusRef.current}
+                frameKey={hostUser.socketId === self?.socketId ? undefined : `${hostUser.socketId}:cam`}
                 expectingVideo={hostUser.camOn}
                 muted
                 name={hostUser.name}
@@ -2793,7 +3193,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <VideoStreamTile
                   key={p.socketId}
                   stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
-                  fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                  frameBus={p.socketId === self?.socketId ? null : frameBusRef.current}
+                  frameKey={p.socketId === self?.socketId ? undefined : `${p.socketId}:cam`}
                   expectingVideo={p.camOn}
                   muted
                   name={p.name}
@@ -2879,7 +3280,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                       <VideoStreamTile
                         key={`mob-${p.socketId}`}
                         stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
-                        fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                        frameBus={p.socketId === self?.socketId ? null : frameBusRef.current}
+                        frameKey={p.socketId === self?.socketId ? undefined : `${p.socketId}:cam`}
                         expectingVideo={p.camOn}
                         muted
                         name={p.name}
@@ -2903,7 +3305,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 {activeScreenEntry && !hideSharedScreen ? (
                   <VideoStreamTile
                     stream={activeScreenEntry.stream}
-                    fallbackFrame={activeScreenEntry.fallbackFrame}
+                    frameBus={activeScreenEntry.isLocal ? null : frameBusRef.current}
+                    frameKey={activeScreenEntry.isLocal ? undefined : `${activeScreenEntry.socketId}:screen`}
                     expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
@@ -2983,7 +3386,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <div className="sm:col-span-2 lg:col-span-3 aspect-video max-h-[420px]">
                   <VideoStreamTile
                     stream={activeScreenEntry.stream}
-                    fallbackFrame={activeScreenEntry.fallbackFrame}
+                    frameBus={activeScreenEntry.isLocal ? null : frameBusRef.current}
+                    frameKey={activeScreenEntry.isLocal ? undefined : `${activeScreenEntry.socketId}:screen`}
                     expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
@@ -3002,7 +3406,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <VideoStreamTile
                   key={p.socketId}
                   stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
-                  fallbackFrame={p.socketId === self?.socketId ? null : fallbackCamFrames[p.socketId] || null}
+                  frameBus={p.socketId === self?.socketId ? null : frameBusRef.current}
+                  frameKey={p.socketId === self?.socketId ? undefined : `${p.socketId}:cam`}
                   expectingVideo={p.camOn}
                   muted
                   name={p.name}
