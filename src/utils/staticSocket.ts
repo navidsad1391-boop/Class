@@ -9,7 +9,12 @@
  * All duplicates are filtered cleanly by `mid`!
  */
 import type {
+  ActivityField,
+  ActivityFieldType,
+  ActivitySubmission,
+  ActivityType,
   ChatMessage,
+  LiveActivity,
   LiveParticipant,
   PermissionKind,
   PermissionRequestItem,
@@ -820,6 +825,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let messages: ChatMessage[] = [];
   let qa: QAItem[] = [];
   let polls: PollItem[] = [];
+  let activities: LiveActivity[] = [];
   let slide: SlideState = {
     mode: 'builtin',
     fileUrl: '',
@@ -1378,9 +1384,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
               classStarted,
               classStartedAt,
               slide,
-              messages: messages.slice(-60),
+              messages: messages
+                .filter((m) => (!m.privateToSocketId && m.channel !== 'teacher') || m.privateToSocketId === p.socketId || m.senderSocketId === p.socketId || (m.channel === 'teacher' && isMod(p)))
+                .slice(-60),
               qa,
               polls,
+              activities,
               permRequests,
               isRecording,
               recordingBy,
@@ -1501,6 +1510,20 @@ export function createStaticRoomSocket(): RoomSocketLike {
           polls = s.polls;
           trigger('poll:updated', polls);
         }
+        if (Array.isArray(s.activities)) {
+          // Merge remote activities while preserving any local submissions already collected
+          const incoming = s.activities as LiveActivity[];
+          const byId = new Map<string, LiveActivity>();
+          for (const a of incoming) byId.set(a.id, { ...a, submissions: { ...(a.submissions || {}) } });
+          for (const prev of activities) {
+            const existing = byId.get(prev.id);
+            if (existing) {
+              existing.submissions = { ...(prev.submissions || {}), ...(existing.submissions || {}) };
+            }
+          }
+          activities = [...byId.values()];
+          trigger('activity:updated', activities);
+        }
         if (Array.isArray(s.permRequests)) {
           const activeIds = new Set(getParticipantsList().map((p) => p.socketId));
           const merged = [...permRequests];
@@ -1545,6 +1568,14 @@ export function createStaticRoomSocket(): RoomSocketLike {
         break;
       case 'chat:message': {
         const msg = env.d as ChatMessage;
+        // Privacy guard: ignore private messages not addressed to us (unless teacher-channel and we're mod)
+        if (msg.privateToSocketId || msg.channel === 'teacher') {
+          const allowed =
+            msg.senderSocketId === id ||
+            msg.privateToSocketId === id ||
+            (msg.channel === 'teacher' && isMod(self));
+          if (!allowed) return;
+        }
         if (!messages.some((m) => m.id === msg.id)) {
           messages = [...messages.slice(-149), msg];
           trigger('chat:message', msg);
@@ -1559,6 +1590,41 @@ export function createStaticRoomSocket(): RoomSocketLike {
         polls = env.d as PollItem[];
         trigger('poll:updated', polls);
         break;
+      case 'activity:create':
+      case 'activity:push': {
+        const sender = peers.get(env.from)?.p;
+        if (sender && !canPresent(sender)) return;
+        const act = env.d as LiveActivity;
+        if (!act?.id) return;
+        const prev = activities.find((x) => x.id === act.id);
+        const merged: LiveActivity = {
+          ...act,
+          submissions: { ...(prev?.submissions || {}), ...(act.submissions || {}) },
+        };
+        activities = [merged, ...activities.filter((x) => x.id !== act.id)].slice(0, 40);
+        trigger('activity:updated', activities);
+        trigger('activity:push', merged);
+        break;
+      }
+      case 'activity:sub': {
+        const { activityId, submission } = env.d as { activityId: string; submission: ActivitySubmission };
+        if (!activityId || !submission?.socketId) return;
+        activities = activities.map((a) =>
+          a.id === activityId
+            ? { ...a, submissions: { ...(a.submissions || {}), [submission.socketId]: submission } }
+            : a
+        );
+        trigger('activity:updated', activities);
+        break;
+      }
+      case 'activity:close': {
+        const sender = peers.get(env.from)?.p;
+        if (sender && !canPresent(sender)) return;
+        const aid = String(env.d?.id || '');
+        activities = activities.map((a) => (a.id === aid ? { ...a, active: false } : a));
+        trigger('activity:updated', activities);
+        break;
+      }
       case 'wb:stroke': {
         const st = env.d as WhiteboardStroke;
         if (!strokes.some((x) => x.id === st.id)) {
@@ -1614,6 +1680,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
         const wasCanMic = self.canMic;
         const wasCanCam = self.canCam;
         const wasCanScreen = self.canScreen;
+        const wasCanBoard = self.canBoard;
         const wasMic = self.micOn;
         const wasCam = self.camOn;
         const wasScreen = self.screenOn;
@@ -1636,17 +1703,31 @@ export function createStaticRoomSocket(): RoomSocketLike {
           self.screenOn = false;
           trigger('mod:force-media', { kind: 'screen' });
         }
-        const gainedMic = !wasCanMic && self.canMic;
-        const gainedCam = !wasCanCam && self.canCam;
-        const gainedScreen = !wasCanScreen && self.canScreen;
-        if (gainedMic || gainedCam) {
+        const gained = {
+          mic: !wasCanMic && self.canMic,
+          cam: !wasCanCam && self.canCam,
+          screen: !wasCanScreen && self.canScreen,
+          board: !wasCanBoard && self.canBoard,
+        };
+        if (gained.mic || gained.cam || gained.screen || gained.board) {
+          const allFour = gained.mic && gained.cam && gained.screen && gained.board;
+          const kind: PermissionKind = allFour
+            ? 'all'
+            : gained.mic && gained.cam
+              ? 'both'
+              : gained.mic
+                ? 'mic'
+                : gained.cam
+                  ? 'cam'
+                  : gained.screen
+                    ? 'screen'
+                    : 'board';
           trigger('perm:result', {
             approve: true,
-            kind: gainedMic && gainedCam ? 'both' : gainedMic ? 'mic' : 'cam',
+            kind,
             by: sender.name,
+            granted: gained,
           });
-        } else if (gainedScreen) {
-          trigger('perm:result', { approve: true, kind: 'screen', by: sender.name });
         }
         // Drop satisfied pending requests locally
         const prevLen = permRequests.length;
@@ -1743,19 +1824,34 @@ export function createStaticRoomSocket(): RoomSocketLike {
         };
         permRequests = permRequests.filter((r) => {
           if (r.socketId !== targetSocketId) return true;
+          if (effectiveKind === 'all') return false;
           if (effectiveKind === 'both' && (r.kind === 'mic' || r.kind === 'cam' || r.kind === 'both')) return false;
           return r.kind !== kind;
         });
         trigger('perm:requests-updated', { requests: permRequests });
         if (targetSocketId === id) {
+          const granted = { mic: false, cam: false, screen: false, board: false };
           if (approve) {
-            if (effectiveKind === 'mic' || effectiveKind === 'both') self.canMic = true;
-            if (effectiveKind === 'cam' || effectiveKind === 'both') self.canCam = true;
-            if (effectiveKind === 'screen') self.canScreen = true;
+            if (effectiveKind === 'mic' || effectiveKind === 'both' || effectiveKind === 'all') {
+              self.canMic = true;
+              granted.mic = true;
+            }
+            if (effectiveKind === 'cam' || effectiveKind === 'both' || effectiveKind === 'all') {
+              self.canCam = true;
+              granted.cam = true;
+            }
+            if (effectiveKind === 'screen' || effectiveKind === 'all') {
+              self.canScreen = true;
+              granted.screen = true;
+            }
+            if (effectiveKind === 'board' || effectiveKind === 'all') {
+              self.canBoard = true;
+              granted.board = true;
+            }
             sendWire('p:update', { participant: self });
             trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
           }
-          trigger('perm:result', { approve: Boolean(approve), kind: effectiveKind, by: sender.name });
+          trigger('perm:result', { approve: Boolean(approve), kind: effectiveKind, by: sender.name, granted });
         } else if (approve) {
           const tp = peers.get(targetSocketId)?.p;
           if (tp) {
@@ -2197,9 +2293,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
               strokes,
               slide,
               participants: getParticipantsList(),
-              messages,
+              messages: messages.filter(
+                (m) => (!m.privateToSocketId && m.channel !== 'teacher') || m.privateToSocketId === id || m.senderSocketId === id || (m.channel === 'teacher' && isMod(self))
+              ),
               qa,
               polls,
+              activities,
               permRequests,
               isRecording,
               recordingBy,
@@ -2358,29 +2457,62 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
 
         case 'chat:send': {
-          if (chatLocked && !isMod(self)) {
-            ack?.({ ok: false, error: 'چت عمومی توسط مدرس قفل شده است.' });
+          const d = payload as {
+            text?: string;
+            fileUrl?: string;
+            fileName?: string;
+            fileMime?: string;
+            toSocketId?: string;
+            channel?: 'public' | 'teacher';
+          };
+          const isTeacherChan = d.channel === 'teacher';
+          const toPeer = d.toSocketId ? peers.get(d.toSocketId)?.p : undefined;
+          const isPrivateToMod = isTeacherChan || Boolean(toPeer && isMod(toPeer));
+          // Allow private chat with teacher even when public chat is locked!
+          if (chatLocked && !isMod(self) && !isPrivateToMod) {
+            ack?.({ ok: false, error: 'چت همگانی توسط مدرس قفل شده است. از تب «چت با مدرس» پیام بفرستید.' });
             return;
           }
-          const d = payload as { text?: string; fileUrl?: string; fileName?: string; fileMime?: string; toSocketId?: string };
-          const toPeer = d.toSocketId ? peers.get(d.toSocketId)?.p : undefined;
+          if (d.toSocketId && !toPeer) {
+            ack?.({ ok: false, error: 'کاربر مقصد دیگر آنلاین نیست.' });
+            return;
+          }
+          const modPeers = [...peers.values()].map((e) => e.p).filter((u) => isMod(u));
+          if (isTeacherChan && !isMod(self) && !toPeer && modPeers.length === 0) {
+            ack?.({ ok: false, error: 'در حال حاضر مدرس در اتاق حضور ندارد.' });
+            return;
+          }
+          const isPrivate = Boolean(d.toSocketId || isTeacherChan);
           const msg: ChatMessage = {
             id: randomId(10),
             senderSocketId: id,
             senderName: self.name,
             senderRole: self.role,
             senderColor: self.avatarColor,
-            text: String(d.text || ''),
+            text: String(d.text || '').trim().slice(0, 2000),
             fileUrl: d.fileUrl,
             fileName: d.fileName,
             fileMime: d.fileMime,
-            privateToSocketId: toPeer?.socketId,
-            privateToName: toPeer?.name,
+            channel: isPrivate ? 'teacher' : 'public',
+            privateToSocketId: toPeer?.socketId || (isTeacherChan && !isMod(self) ? modPeers[0]?.socketId : undefined),
+            privateToName: toPeer?.name || (isTeacherChan && !isMod(self) ? 'مدرس کلاس' : undefined),
             timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
           };
           messages = [...messages.slice(-149), msg];
           trigger('chat:message', msg);
-          sendWire('chat:message', msg, toPeer?.socketId);
+          if (isPrivate) {
+            // Strictly unicast private messages ONLY to intended recipient(s) & moderators (NEVER broadcast publicly!)
+            const targets = new Set<string>();
+            if (toPeer) targets.add(toPeer.socketId);
+            if (isTeacherChan) {
+              for (const m of modPeers) targets.add(m.socketId);
+            }
+            for (const tid of targets) {
+              if (tid !== id) sendWire('chat:message', msg, tid);
+            }
+          } else {
+            sendWire('chat:message', msg);
+          }
           ack?.({ ok: true });
           break;
         }
@@ -2464,6 +2596,126 @@ export function createStaticRoomSocket(): RoomSocketLike {
           polls = polls.map((p) => (p.id === String(payload) ? { ...p, active: false } : p));
           trigger('poll:updated', polls);
           sendWire('poll:updated', polls);
+          break;
+        }
+
+        case 'activity:create': {
+          if (!isMod(self) && !canPresent(self)) {
+            ack?.({ ok: false, error: 'فقط مدرس یا ارائه‌دهنده مجاز است.' });
+            return;
+          }
+          const d = payload as {
+            type?: ActivityType;
+            title?: string;
+            description?: string;
+            fields?: ActivityField[];
+            required?: boolean;
+            showResults?: boolean;
+          };
+          const cleanFields: ActivityField[] = (Array.isArray(d?.fields) ? d.fields.slice(0, 20) : [])
+            .map((f, idx) => ({
+              id: String(f.id || `f_${idx}`).slice(0, 40),
+              label: String(f.label || '').trim().slice(0, 300),
+              type: (['single', 'multi', 'text', 'textarea', 'yesno', 'rating', 'number'].includes(f.type)
+                ? f.type
+                : 'text') as ActivityFieldType,
+              options: Array.isArray(f.options)
+                ? f.options.map((o) => String(o || '').trim().slice(0, 160)).filter(Boolean).slice(0, 12)
+                : undefined,
+              correctOption: f.correctOption ? String(f.correctOption).trim().slice(0, 160) : undefined,
+              required: f.required !== false,
+              placeholder: f.placeholder ? String(f.placeholder).trim().slice(0, 160) : undefined,
+            }))
+            .filter((f) => f.label);
+          if (!cleanFields.length) {
+            ack?.({ ok: false, error: 'حداقل یک سوال یا فیلد وارد کنید.' });
+            return;
+          }
+          const activity: LiveActivity = {
+            id: `act_${randomId(8)}`,
+            type: d.type === 'question' || d.type === 'form' ? d.type : 'poll',
+            title: String(d.title || cleanFields[0].label).trim().slice(0, 160),
+            description: d.description ? String(d.description).trim().slice(0, 400) : undefined,
+            fields: cleanFields,
+            required: d.required !== false,
+            showResults: d.showResults !== false,
+            active: true,
+            pushNonce: 1,
+            createdBy: self.name,
+            createdAt: new Date().toISOString(),
+            submissions: {},
+          };
+          activities = [activity, ...activities].slice(0, 40);
+          trigger('activity:updated', activities);
+          trigger('activity:push', activity);
+          sendWire('activity:create', activity);
+          ack?.({ ok: true, activity });
+          break;
+        }
+
+        case 'activity:submit': {
+          const d = payload as { activityId: string; answers: Record<string, string | string[]> };
+          const act = activities.find((a) => a.id === d?.activityId);
+          if (!act || !act.active) {
+            ack?.({ ok: false, error: 'این فعالیت بسته شده است.' });
+            return;
+          }
+          const cleanAnswers: Record<string, string | string[]> = {};
+          let score = 0;
+          let totalGradable = 0;
+          for (const f of act.fields) {
+            const raw = d.answers?.[f.id];
+            if (Array.isArray(raw)) {
+              cleanAnswers[f.id] = raw.map((x) => String(x || '').slice(0, 200)).filter(Boolean).slice(0, 12);
+            } else {
+              cleanAnswers[f.id] = String(raw ?? '').trim().slice(0, 1200);
+            }
+            if (f.correctOption) {
+              totalGradable++;
+              if (cleanAnswers[f.id] === f.correctOption) score++;
+            }
+          }
+          const submission: ActivitySubmission = {
+            socketId: id,
+            userName: self.name,
+            avatarColor: self.avatarColor,
+            answers: cleanAnswers,
+            ...(totalGradable > 0 ? { score, totalGradable } : {}),
+            submittedAt: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
+          };
+          activities = activities.map((a) =>
+            a.id === act.id ? { ...a, submissions: { ...(a.submissions || {}), [id]: submission } } : a
+          );
+          trigger('activity:updated', activities);
+          // Per-submission wire message so concurrent students never overwrite each other!
+          sendWire('activity:sub', { activityId: act.id, submission });
+          ack?.({ ok: true });
+          break;
+        }
+
+        case 'activity:close': {
+          if (!isMod(self) && !canPresent(self)) return;
+          const aid = String(payload || '');
+          activities = activities.map((a) => (a.id === aid ? { ...a, active: false } : a));
+          trigger('activity:updated', activities);
+          sendWire('activity:close', { id: aid });
+          break;
+        }
+
+        case 'activity:repush': {
+          if (!isMod(self) && !canPresent(self)) return;
+          const aid = String(payload || '');
+          let pushed: LiveActivity | null = null;
+          activities = activities.map((a) => {
+            if (a.id !== aid || !a.active) return a;
+            pushed = { ...a, pushNonce: (a.pushNonce || 1) + 1 };
+            return pushed;
+          });
+          if (pushed) {
+            trigger('activity:updated', activities);
+            trigger('activity:push', pushed);
+            sendWire('activity:push', pushed);
+          }
           break;
         }
 
@@ -2714,22 +2966,28 @@ export function createStaticRoomSocket(): RoomSocketLike {
             kind: PermissionKind;
             approve: boolean;
             grantBoth?: boolean;
+            grantAll?: boolean;
           };
-          const effectiveKind: PermissionKind = d.grantBoth
-            ? 'both'
-            : d.kind === 'cam' || d.kind === 'both' || d.kind === 'screen'
-              ? d.kind
-              : 'mic';
+          const effectiveKind: PermissionKind =
+            d.grantAll || d.kind === 'all'
+              ? 'all'
+              : d.grantBoth
+                ? 'both'
+                : d.kind === 'cam' || d.kind === 'both' || d.kind === 'screen' || d.kind === 'board'
+                  ? d.kind
+                  : 'mic';
           permRequests = permRequests.filter((rq) => {
             if (rq.socketId !== d.targetSocketId) return true;
+            if (effectiveKind === 'all') return false;
             if (effectiveKind === 'both' && (rq.kind === 'mic' || rq.kind === 'cam' || rq.kind === 'both')) return false;
             return rq.kind !== d.kind;
           });
           const target = peers.get(d.targetSocketId)?.p;
           if (target && d.approve) {
-            if (effectiveKind === 'mic' || effectiveKind === 'both') target.canMic = true;
-            if (effectiveKind === 'cam' || effectiveKind === 'both') target.canCam = true;
-            if (effectiveKind === 'screen') target.canScreen = true;
+            if (effectiveKind === 'mic' || effectiveKind === 'both' || effectiveKind === 'all') target.canMic = true;
+            if (effectiveKind === 'cam' || effectiveKind === 'both' || effectiveKind === 'all') target.canCam = true;
+            if (effectiveKind === 'screen' || effectiveKind === 'all') target.canScreen = true;
+            if (effectiveKind === 'board' || effectiveKind === 'all') target.canBoard = true;
             trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
           }
           trigger('perm:requests-updated', { requests: permRequests });
