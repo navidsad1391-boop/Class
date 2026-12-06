@@ -22,6 +22,7 @@ import type {
   QAItem,
   RoomRole,
   SlideState,
+  WhiteboardBg,
   WhiteboardStroke,
 } from '../types';
 import { hashPasswordSalted, randomId } from './hash';
@@ -817,7 +818,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let strokes: WhiteboardStroke[] = [];
   let wbPage = 1;
   let wbTotalPages = 3;
-  let wbBg: 'white' | 'grid' | 'dark' | 'lined' = 'white';
+  let wbBg: WhiteboardBg = 'white';
   let boardAllowAll = false;
   let chatLocked = false;
   let isRecording = false;
@@ -1626,11 +1627,28 @@ export function createStaticRoomSocket(): RoomSocketLike {
         break;
       }
       case 'wb:stroke': {
+        const sender = peers.get(env.from)?.p;
+        if (sender && !canPresent(sender) && !sender.canBoard && !boardAllowAll) return;
         const st = env.d as WhiteboardStroke;
-        if (!strokes.some((x) => x.id === st.id)) {
-          strokes = [...strokes, st];
+        if (st?.id && !strokes.some((x) => x.id === st.id)) {
+          strokes = [...strokes.slice(-1999), st];
           trigger('wb:stroke', st);
         }
+        break;
+      }
+      case 'wb:delete': {
+        const sender = peers.get(env.from)?.p;
+        if (sender && !canPresent(sender) && !sender.canBoard && !boardAllowAll) return;
+        const delId = String(env.d?.id || '');
+        const idx = strokes.findIndex((x) => x.id === delId);
+        if (idx === -1) return;
+        const t = strokes[idx];
+        if (sender && !isMod(sender) && !canPresent(sender)) {
+          const isOwn = t.authorSocketId ? t.authorSocketId === env.from : t.author === sender.name;
+          if (!isOwn) return;
+        }
+        strokes = strokes.filter((x) => x.id !== delId);
+        trigger('wb:sync', { strokes });
         break;
       }
       case 'wb:sync':
@@ -1638,15 +1656,15 @@ export function createStaticRoomSocket(): RoomSocketLike {
         trigger('wb:sync', { strokes });
         break;
       case 'wb:config':
-        wbPage = env.d.wbPage ?? wbPage;
-        wbTotalPages = env.d.wbTotalPages ?? wbTotalPages;
-        wbBg = env.d.wbBg ?? wbBg;
-        boardAllowAll = Boolean(env.d.boardAllowAll);
+        wbTotalPages = env.d.wbTotalPages ?? env.d.totalPages ?? wbTotalPages;
+        wbPage = Math.max(1, Math.min(wbTotalPages, env.d.wbPage ?? env.d.page ?? wbPage));
+        wbBg = (env.d.wbBg ?? env.d.bg ?? wbBg) as WhiteboardBg;
+        if (env.d.boardAllowAll !== undefined) boardAllowAll = Boolean(env.d.boardAllowAll);
         trigger('wb:config', { wbPage, wbTotalPages, wbBg, boardAllowAll });
         break;
       case 'wb:laser': {
         const sender = peers.get(env.from)?.p;
-        if (!sender || canPresent(sender) || boardAllowAll) {
+        if (!sender || canPresent(sender) || sender.canBoard || boardAllowAll) {
           trigger('wb:laser', { ...env.d, socketId: env.from });
         }
         break;
@@ -1675,7 +1693,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'mod:apply': {
         const sender = peers.get(env.from)?.p;
         if (!sender || !isMod(sender)) return;
-        const patch = env.d as Partial<LiveParticipant>;
+        const rawApply = env.d as Partial<LiveParticipant> & {
+          _invite?: { mic?: boolean; cam?: boolean; screen?: boolean; board?: boolean };
+        };
+        const invite = rawApply._invite;
+        const patch: Partial<LiveParticipant> = { ...rawApply };
+        delete (patch as Record<string, unknown>)._invite;
         const prevRole = self.role;
         const wasCanMic = self.canMic;
         const wasCanCam = self.canCam;
@@ -1704,10 +1727,10 @@ export function createStaticRoomSocket(): RoomSocketLike {
           trigger('mod:force-media', { kind: 'screen' });
         }
         const gained = {
-          mic: !wasCanMic && self.canMic,
-          cam: !wasCanCam && self.canCam,
-          screen: !wasCanScreen && self.canScreen,
-          board: !wasCanBoard && self.canBoard,
+          mic: (!wasCanMic && self.canMic) || Boolean(invite?.mic && self.canMic),
+          cam: (!wasCanCam && self.canCam) || Boolean(invite?.cam && self.canCam),
+          screen: (!wasCanScreen && self.canScreen) || Boolean(invite?.screen && self.canScreen),
+          board: (!wasCanBoard && self.canBoard) || Boolean(invite?.board && self.canBoard),
         };
         if (gained.mic || gained.cam || gained.screen || gained.board) {
           const allFour = gained.mic && gained.cam && gained.screen && gained.board;
@@ -2721,10 +2744,29 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
         case 'wb:stroke': {
           if (!canPresent(self) && !self.canBoard && !boardAllowAll) return;
-          const st = payload as WhiteboardStroke;
-          strokes = [...strokes, st];
-          trigger('wb:stroke', st);
+          const rawSt = payload as WhiteboardStroke;
+          if (!rawSt?.id || strokes.some((x) => x.id === rawSt.id)) return;
+          if (rawSt.imageData && rawSt.imageData.length > 260_000) return;
+          const st: WhiteboardStroke = { ...rawSt, author: self.name, authorSocketId: id };
+          strokes = [...strokes.slice(-1999), st];
+          // Do NOT echo wb:stroke back to sender (sender already appended optimistically, matching server/socket.ts socket.to)
           sendWire('wb:stroke', st);
+          break;
+        }
+
+        case 'wb:delete': {
+          if (!canPresent(self) && !self.canBoard && !boardAllowAll) return;
+          const delId = String((payload as { id?: string })?.id || '');
+          const idx = strokes.findIndex((s) => s.id === delId);
+          if (idx === -1) return;
+          const t = strokes[idx];
+          if (!isMod(self) && !canPresent(self)) {
+            const isOwn = t.authorSocketId ? t.authorSocketId === id : t.author === self.name;
+            if (!isOwn) return;
+          }
+          strokes = strokes.filter((s) => s.id !== delId);
+          trigger('wb:sync', { strokes });
+          sendWire('wb:delete', { id: delId });
           break;
         }
 
@@ -2734,7 +2776,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
           const next = [...strokes];
           for (let i = next.length - 1; i >= 0; i--) {
             if ((page === undefined || next[i].page === page) && (!layer || next[i].layer === layer)) {
-              if (isMod(self) || canPresent(self) || next[i].author === self.name) {
+              const isOwn = next[i].authorSocketId ? next[i].authorSocketId === id : next[i].author === self.name;
+              if (isMod(self) || canPresent(self) || isOwn) {
                 next.splice(i, 1);
                 break;
               }
@@ -2757,11 +2800,23 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
         case 'wb:config': {
           if (!canPresent(self) && !isMod(self)) return;
-          const patch = payload as { wbPage?: number; wbTotalPages?: number; wbBg?: typeof wbBg; boardAllowAll?: boolean };
-          if (patch.wbPage !== undefined) wbPage = patch.wbPage;
-          if (patch.wbTotalPages !== undefined) wbTotalPages = patch.wbTotalPages;
-          if (patch.wbBg !== undefined) wbBg = patch.wbBg;
-          if (patch.boardAllowAll !== undefined) boardAllowAll = Boolean(patch.boardAllowAll);
+          // Support BOTH { page, totalPages, bg } (sent by Whiteboard.tsx!) AND { wbPage, wbTotalPages, wbBg }
+          const patch = payload as {
+            page?: number;
+            wbPage?: number;
+            totalPages?: number;
+            wbTotalPages?: number;
+            bg?: WhiteboardBg;
+            wbBg?: WhiteboardBg;
+            boardAllowAll?: boolean;
+          };
+          const nextTotal = patch.totalPages ?? patch.wbTotalPages;
+          const nextPage = patch.page ?? patch.wbPage;
+          const nextBg = patch.bg ?? patch.wbBg;
+          if (nextTotal !== undefined) wbTotalPages = Math.max(1, Math.min(30, nextTotal));
+          if (nextPage !== undefined) wbPage = Math.max(1, Math.min(wbTotalPages, nextPage));
+          if (nextBg) wbBg = nextBg;
+          if (patch.boardAllowAll !== undefined && isMod(self)) boardAllowAll = Boolean(patch.boardAllowAll);
           const cfg = { wbPage, wbTotalPages, wbBg, boardAllowAll };
           trigger('wb:config', cfg);
           sendWire('wb:config', cfg);
@@ -2815,6 +2870,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
             forceMute?: boolean;
             forceCamOff?: boolean;
             lowerHand?: boolean;
+            notify?: boolean;
           };
           const targetSid = d.targetSocketId || d.socketId || '';
           const target = peers.get(targetSid)?.p;
@@ -2882,6 +2938,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
               canBoard: target.canBoard,
               canScreen: target.canScreen,
               handRaised: target.handRaised,
+              ...(d.notify
+                ? {
+                    _invite: {
+                      mic: d.canMic === true,
+                      cam: d.canCam === true,
+                      screen: d.canScreen === true,
+                      board: d.canBoard === true,
+                    },
+                  }
+                : {}),
             },
             targetSid
           );

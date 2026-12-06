@@ -92,6 +92,7 @@ import type {
   RoomRole,
   SlideState,
   UploadedFile,
+  WhiteboardBg,
   WhiteboardStroke,
 } from '../types';
 
@@ -424,7 +425,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   // Whiteboard & Slide state
   const [wbPage, setWbPage] = useState(1);
   const [wbTotalPages, setWbTotalPages] = useState(3);
-  const [wbBg, setWbBg] = useState<'white' | 'dark' | 'grid' | 'dots' | 'lined'>('white');
+  const [wbBg, setWbBg] = useState<WhiteboardBg>('white');
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [remoteLasers, setRemoteLasers] = useState<Record<string, { x: number; y: number; active: boolean }>>({});
   const [slide, setSlide] = useState<SlideState>({
@@ -1498,10 +1499,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
 
       socket.on('wb:stroke', (stroke: WhiteboardStroke) => {
-        setStrokes((prev) => [...prev, stroke]);
+        if (!stroke?.id) return;
+        setStrokes((prev) => (prev.some((x) => x.id === stroke.id) ? prev : [...prev, stroke]));
       });
       socket.on('wb:sync', (data: { strokes: WhiteboardStroke[] }) => setStrokes(data.strokes));
-      socket.on('wb:config', (cfg: { wbPage: number; wbTotalPages: number; wbBg: typeof wbBg; boardAllowAll: boolean }) => {
+      socket.on('wb:config', (cfg: { wbPage: number; wbTotalPages: number; wbBg: WhiteboardBg; boardAllowAll: boolean }) => {
         setWbPage(cfg.wbPage);
         setWbTotalPages(cfg.wbTotalPages);
         setWbBg(cfg.wbBg);
@@ -2322,6 +2324,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       localCamRef.current = stream;
       setLocalCamStream(stream);
       broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
+      syncFallbackPublisher();
     });
   };
 
@@ -2435,6 +2438,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       }
       setApprovedBanner((b) => (b && (b.kind === 'mic' || (b.kind === 'both' && cur.camOn)) ? null : b));
       broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
+      syncFallbackPublisher();
     });
   };
 
@@ -2570,6 +2574,99 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     });
   };
 
+  // 1-tap simultaneous Sound + Camera + Whiteboard activation (for teacher & approved students on desktop/mobile!)
+  const startVoiceCamAndBoard = async (openBoard = true) => {
+    setPermissionPopup(null);
+    setApprovedBanner(null);
+    unlockRemoteAudio();
+    const socket = socketRef.current;
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+
+    const mod = cur.role === 'host' || cur.role === 'operator';
+    const allowedMic = mod || cur.canMic;
+    const allowedCam = mod || cur.canCam;
+    const allowedBoard = mod || cur.role === 'presenter' || cur.canBoard || boardAllowAll;
+
+    if (openBoard) {
+      setLayout('stage');
+      setStageTab('whiteboard');
+      setHideSharedScreen(true);
+      if (mod || cur.role === 'presenter') {
+        socket.emit('slide:update', { mode: 'whiteboard' });
+      }
+    }
+
+    const needCam = allowedCam && !cur.camOn;
+    const needMic = allowedMic && !cur.micOn;
+
+    if (!needCam && !needMic) {
+      if (openBoard && allowedBoard) {
+        toast('🎙️📹✏️ صدا، تصویر و تخته سفید همزمان فعال هستند!', 'success');
+      }
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast('دسترسی دوربین/میکروفون در این مرورگر فعال نیست (HTTPS لازم است).', 'error');
+      return;
+    }
+
+    if (needCam && needMic) {
+      const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+      localCamRef.current?.getVideoTracks().forEach((t) => {
+        try { t.stop(); } catch { /* ignore */ }
+      });
+      try {
+        const stream = await acquireCameraStream(facingMode, existingAudio.length === 0);
+        existingAudio.forEach((t) => {
+          t.enabled = true;
+          if (!stream.getAudioTracks().some((a) => a.id === t.id)) stream.addTrack(t);
+        });
+        const hasVid = stream.getVideoTracks().length > 0;
+        const hasAud = stream.getAudioTracks().length > 0;
+        if (hasVid) {
+          socket.emit('media:toggle', { kind: 'cam', enabled: true }, (rCam: { ok: boolean; error?: string }) => {
+            if (!rCam.ok) {
+              stream.getVideoTracks().forEach((t) => t.stop());
+              toast(rCam.error || 'سقف دوربین پر است.', 'error');
+            }
+            const finalize = () => {
+              const live = stream.getTracks().filter((t) => t.readyState === 'live');
+              if (live.length > 0) {
+                const s = new MediaStream(live);
+                localCamRef.current = s;
+                if (s.getVideoTracks().length > 0) setLocalCamStream(s);
+                broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
+                syncFallbackPublisher();
+              }
+            };
+            if (hasAud) {
+              socket.emit('media:toggle', { kind: 'mic', enabled: true }, (rMic: { ok: boolean }) => {
+                if (!rMic.ok) stream.getAudioTracks().forEach((t) => t.stop());
+                finalize();
+                if (openBoard) toast('✅ صدا، دوربین و تخته سفید همزمان فعال شدند!', 'success');
+              });
+            } else {
+              finalize();
+              void toggleMic();
+            }
+          });
+        } else {
+          await toggleMic();
+        }
+      } catch (err) {
+        toast(describeMediaError(err, 'دوربین و میکروفون'), 'info');
+        if (!cur.micOn && allowedMic) await toggleMic();
+      }
+      return;
+    }
+
+    if (needCam) await toggleCam();
+    if (needMic) await toggleMic();
+    if (openBoard) toast('✅ صدا، تصویر و تخته سفید آماده و همزمان فعال شدند!', 'success');
+  };
+
   // One-tap activation from the student's prominent centered approval popup (preserves mobile touch gesture!)
   const activateApprovedMedia = async (kind: PermissionKind) => {
     setPermissionPopup(null);
@@ -2577,6 +2674,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     if (kind === 'board') {
       setLayout('stage');
       setStageTab('whiteboard');
+      setHideSharedScreen(true);
       toast('✏️ تخته سفید باز شد — اکنون می‌توانید روی آن بنویسید!', 'success');
       return;
     }
@@ -2586,55 +2684,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (!selfRef.current?.camOn) await toggleCam();
     } else if (kind === 'screen') {
       if (!selfRef.current?.screenOn) await toggleScreen();
-    } else if (kind === 'both' || kind === 'all') {
-      unlockRemoteAudio();
-      const socket = socketRef.current;
-      const cur = selfRef.current;
-      if (!socket || !cur) return;
-      if (!navigator.mediaDevices?.getUserMedia) {
-        toast('دسترسی دوربین/میکروفون در این مرورگر فعال نیست (HTTPS لازم است).', 'error');
-        return;
-      }
-      // Release any stale tracks first so mobile Chrome grants both mic & cam cleanly
-      localCamRef.current?.getVideoTracks().forEach((t) => {
-        try { t.stop(); } catch { /* ignore */ }
-      });
-      try {
-        const stream = await acquireCameraStream(facingMode, true);
-        const hasVid = stream.getVideoTracks().length > 0;
-        const hasAud = stream.getAudioTracks().length > 0;
-        if (hasVid) {
-          socket.emit('media:toggle', { kind: 'cam', enabled: true }, (rCam: { ok: boolean; error?: string }) => {
-            if (!rCam.ok) {
-              stream.getVideoTracks().forEach((t) => t.stop());
-              toast(rCam.error || 'سقف دوربین پر است.', 'error');
-            }
-            const finish = () => {
-              const live = stream.getTracks().filter((t) => t.readyState === 'live');
-              if (live.length > 0) {
-                const s = new MediaStream(live);
-                localCamRef.current = s;
-                if (s.getVideoTracks().length > 0) setLocalCamStream(s);
-                broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
-              }
-            };
-            if (hasAud) {
-              socket.emit('media:toggle', { kind: 'mic', enabled: true }, (rMic: { ok: boolean }) => {
-                if (!rMic.ok) stream.getAudioTracks().forEach((t) => t.stop());
-                finish();
-              });
-            } else {
-              finish();
-              if (!cur.micOn) void toggleMic();
-            }
-          });
-        } else if (!cur.micOn) {
-          await toggleMic();
-        }
-      } catch (err) {
-        toast(describeMediaError(err, 'دوربین و میکروفون'), 'info');
-        if (!cur.micOn) await toggleMic();
-      }
+    } else if (kind === 'both') {
+      await startVoiceCamAndBoard(false);
+    } else if (kind === 'all') {
+      await startVoiceCamAndBoard(true);
     }
   };
 
@@ -3672,9 +3725,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
       {/* Main Room Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Right Column: Instructor Spotlight & Multi-Cam Strip (desktop) */}
+        {/* Right Column: Instructor Spotlight & Multi-Cam Strip (desktop & laptops >=1024px alongside Whiteboard!) */}
         {layout === 'stage' && (
-          <aside className="hidden xl:flex w-60 shrink-0 border-l border-white/10 bg-[#070e1c] p-2.5 flex-col gap-2.5 overflow-y-auto">
+          <aside className="hidden lg:flex w-52 xl:w-60 shrink-0 border-l border-white/10 bg-[#070e1c] p-2.5 flex-col gap-2.5 overflow-y-auto">
             <div className="text-[11px] font-bold text-cyan-400 flex items-center justify-between">
               <span>تصویر زنده مدرس</span>
               <span className="text-[10px] text-slate-400">{toFaDigits(activeVideos)}/{toFaDigits(maxCameras)}</span>
@@ -3819,6 +3872,21 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {(canPresent || (canUseMic && canUseCam && canDraw)) &&
+                !(self?.micOn && self?.camOn && layout === 'stage' && stageTab === 'whiteboard') && (
+                  <button
+                    type="button"
+                    onClick={() => void startVoiceCamAndBoard(true)}
+                    title="روشن کردن همزمان میکروفون، دوربین و باز کردن تخته سفید"
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/45 text-amber-200 font-black flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <Mic className="w-3 h-3 text-emerald-300" />
+                    <Video className="w-3 h-3 text-cyan-300" />
+                    <PenTool className="w-3 h-3 text-amber-300" />
+                    <span className="hidden sm:inline">صدا+تصویر+تخته</span>
+                  </button>
+                )}
+
               {canPresent ? (
                 <button
                   type="button"
@@ -3864,9 +3932,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
           {layout === 'stage' ? (
             <>
-              {/* Compact Mobile / Tablet / Laptop (<1280px) Live Camera & Active Mic Strip */}
+              {/* Compact Mobile / Tablet (<1024px) Live Camera & Active Mic Strip */}
               {participants.some((p) => p.camOn || p.micOn) && (
-                <div className="xl:hidden flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
+                <div className="lg:hidden flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
                   {participants
                     .filter((p) => p.camOn || p.micOn)
                     .slice(0, Math.max(maxCameras, 6))
@@ -3922,18 +3990,71 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     strokes={strokes}
                     canDraw={canDraw}
                     isModerator={isModerator}
+                    canPresent={canPresent}
                     boardAllowAll={boardAllowAll}
                     authorName={self?.name || ''}
+                    selfSocketId={self?.socketId}
                     remoteLasers={remoteLasers}
                     canvasRefExternal={wbCanvasRef}
                     onStrokeComplete={(st) => {
-                      setStrokes((prev) => [...prev, st]);
+                      setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
                       socketRef.current?.emit('wb:stroke', st);
+                    }}
+                    onDeleteStroke={(id) => {
+                      setStrokes((prev) => prev.filter((x) => x.id !== id));
+                      socketRef.current?.emit('wb:delete', { id });
                     }}
                     onUndo={() => socketRef.current?.emit('wb:undo', { page: wbPage, layer: 'simple' })}
                     onClear={() => socketRef.current?.emit('wb:clear', { page: wbPage, layer: 'simple' })}
                     onConfigChange={(patch) => socketRef.current?.emit('wb:config', patch)}
                     onLaserMove={(pos) => socketRef.current?.emit('wb:laser', pos)}
+                    floatingOverlay={
+                      <div className="rounded-2xl bg-[#081020]/95 border border-cyan-400/40 p-2 shadow-2xl backdrop-blur-md space-y-1.5 w-56">
+                        {(self?.camOn || hostUser?.camOn) && (
+                          <VideoStreamTile
+                            stream={
+                              self?.camOn
+                                ? localCamStream
+                                : hostUser
+                                  ? remoteStreams[hostUser.socketId] || null
+                                  : null
+                            }
+                            frameBus={self?.camOn ? null : frameBusRef.current}
+                            frameKey={self?.camOn ? undefined : hostUser ? `${hostUser.socketId}:cam` : undefined}
+                            expectingVideo={Boolean(self?.camOn || hostUser?.camOn)}
+                            muted
+                            name={self?.camOn ? self.name : hostUser?.name || ''}
+                            role={self?.camOn ? self.role : hostUser?.role}
+                            micOn={self?.camOn ? self.micOn : hostUser?.micOn}
+                            isLocal={Boolean(self?.camOn)}
+                            accentColor={self?.camOn ? self.avatarColor : hostUser?.avatarColor}
+                            compact
+                          />
+                        )}
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                          <button
+                            type="button"
+                            onClick={toggleMic}
+                            className={`flex-1 py-1.5 rounded-xl flex items-center justify-center gap-1 cursor-pointer ${
+                              self?.micOn ? 'bg-emerald-600 text-white' : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                            }`}
+                          >
+                            {self?.micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5 text-rose-400" />}
+                            {self?.micOn ? 'صدا باز' : 'صدا'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={toggleCam}
+                            className={`flex-1 py-1.5 rounded-xl flex items-center justify-center gap-1 cursor-pointer ${
+                              self?.camOn ? 'bg-cyan-600 text-white' : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                            }`}
+                          >
+                            {self?.camOn ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5 text-rose-400" />}
+                            {self?.camOn ? 'تصویر باز' : 'دوربین'}
+                          </button>
+                        </div>
+                      </div>
+                    }
                   />
                 ) : (
                   <SlideViewer
@@ -3955,13 +4076,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         strokes={strokes}
                         canDraw={canDraw}
                         isModerator={isModerator}
+                        canPresent={canPresent}
                         boardAllowAll={boardAllowAll}
                         authorName={self?.name || ''}
+                        selfSocketId={self?.socketId}
                         remoteLasers={remoteLasers}
                         canvasRefExternal={magicCanvasRef}
                         onStrokeComplete={(st) => {
-                          setStrokes((prev) => [...prev, st]);
+                          setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
                           socketRef.current?.emit('wb:stroke', st);
+                        }}
+                        onDeleteStroke={(id) => {
+                          setStrokes((prev) => prev.filter((x) => x.id !== id));
+                          socketRef.current?.emit('wb:delete', { id });
                         }}
                         onUndo={() => socketRef.current?.emit('wb:undo', { page: slide.page, layer: 'magic' })}
                         onClear={() => socketRef.current?.emit('wb:clear', { page: slide.page, layer: 'magic' })}
@@ -3997,24 +4124,116 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 </div>
               )}
               {participants.map((p) => (
-                <VideoStreamTile
-                  key={p.socketId}
-                  stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
-                  frameBus={p.socketId === self?.socketId ? null : frameBusRef.current}
-                  frameKey={p.socketId === self?.socketId ? undefined : `${p.socketId}:cam`}
-                  expectingVideo={p.camOn}
-                  muted
-                  name={p.name}
-                  role={p.role}
-                  micOn={p.micOn}
-                  isLocal={p.socketId === self?.socketId}
-                  accentColor={p.avatarColor}
-                  onReconnect={
-                    p.socketId === self?.socketId
-                      ? undefined
-                      : () => requestRemotePeerMedia(p.socketId, 'cam', true)
-                  }
-                />
+                <div key={p.socketId} className="flex flex-col gap-1">
+                  <VideoStreamTile
+                    stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
+                    frameBus={p.socketId === self?.socketId ? null : frameBusRef.current}
+                    frameKey={p.socketId === self?.socketId ? undefined : `${p.socketId}:cam`}
+                    expectingVideo={p.camOn}
+                    muted
+                    name={p.name}
+                    role={p.role}
+                    micOn={p.micOn}
+                    isLocal={p.socketId === self?.socketId}
+                    accentColor={p.avatarColor}
+                    onReconnect={
+                      p.socketId === self?.socketId
+                        ? undefined
+                        : () => requestRemotePeerMedia(p.socketId, 'cam', true)
+                    }
+                  />
+                  {isModerator && p.socketId !== self?.socketId && p.role !== 'host' && (
+                    <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 rounded-xl bg-slate-900/90 border border-white/10 text-[10px] font-bold">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            socketRef.current?.emit(
+                              'mod:update-user',
+                              { targetSocketId: p.socketId, canMic: !p.canMic, forceMute: p.canMic, notify: !p.canMic },
+                              (res?: { ok: boolean }) => {
+                                if (res?.ok && !p.canMic) toast(`✅ اجازه صدا به ${p.name} داده شد.`, 'success');
+                              }
+                            )
+                          }
+                          className={`px-1.5 py-0.5 rounded-lg flex items-center gap-0.5 cursor-pointer ${
+                            p.canMic ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45' : 'bg-white/5 text-slate-300 hover:bg-emerald-500/15'
+                          }`}
+                        >
+                          <Mic className="w-2.5 h-2.5" /> صدا
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            socketRef.current?.emit(
+                              'mod:update-user',
+                              { targetSocketId: p.socketId, canCam: !p.canCam, forceCamOff: p.canCam, notify: !p.canCam },
+                              (res?: { ok: boolean }) => {
+                                if (res?.ok && !p.canCam) toast(`✅ اجازه دوربین به ${p.name} داده شد.`, 'success');
+                              }
+                            )
+                          }
+                          className={`px-1.5 py-0.5 rounded-lg flex items-center gap-0.5 cursor-pointer ${
+                            p.canCam ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45' : 'bg-white/5 text-slate-300 hover:bg-cyan-500/15'
+                          }`}
+                        >
+                          <Video className="w-2.5 h-2.5" /> دوربین
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            socketRef.current?.emit(
+                              'mod:update-user',
+                              { targetSocketId: p.socketId, canMic: true, canCam: true, notify: true },
+                              (res?: { ok: boolean }) => {
+                                if (res?.ok) toast(`✅ اجازه صدا و دوربین برای ${p.name} ارسال شد.`, 'success');
+                              }
+                            )
+                          }
+                          className="px-1.5 py-0.5 rounded-lg bg-gradient-to-l from-emerald-600/80 to-cyan-600/80 hover:brightness-110 text-white font-black cursor-pointer"
+                        >
+                          هردو
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            socketRef.current?.emit(
+                              'mod:update-user',
+                              { targetSocketId: p.socketId, canBoard: !p.canBoard, notify: !p.canBoard },
+                              (res?: { ok: boolean }) => {
+                                if (res?.ok && !p.canBoard) toast(`✅ اجازه تخته به ${p.name} داده شد.`, 'success');
+                              }
+                            )
+                          }
+                          className={`px-1.5 py-0.5 rounded-lg flex items-center gap-0.5 cursor-pointer ${
+                            p.canBoard ? 'bg-amber-500/25 text-amber-200 border border-amber-400/45' : 'bg-white/5 text-slate-300 hover:bg-amber-500/15'
+                          }`}
+                        >
+                          <PenTool className="w-2.5 h-2.5" /> تخته
+                        </button>
+                      </div>
+                      {(p.canMic || p.canCam || p.canBoard || p.canScreen) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            socketRef.current?.emit('mod:update-user', {
+                              targetSocketId: p.socketId,
+                              canMic: false,
+                              canCam: false,
+                              canBoard: false,
+                              canScreen: false,
+                              forceMute: true,
+                              forceCamOff: true,
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-200 cursor-pointer"
+                        >
+                          قطع
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}
@@ -4119,7 +4338,28 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   onRespondPermission={respondPermission}
                   onUpdateUser={(payload) =>
                     socketRef.current?.emit('mod:update-user', payload, (res: { ok: boolean; error?: string }) => {
-                      if (!res.ok && res.error) toast(res.error, 'error');
+                      if (!res.ok && res.error) {
+                        toast(res.error, 'error');
+                        return;
+                      }
+                      const targetUser = participantsRef.current.find((u) => u.socketId === payload.targetSocketId);
+                      if (payload.notify && targetUser) {
+                        const parts: string[] = [];
+                        if (payload.canMic) parts.push('صدا');
+                        if (payload.canCam) parts.push('دوربین');
+                        if (payload.canBoard) parts.push('تخته');
+                        if (payload.canScreen) parts.push('صفحه');
+                        if (parts.length) {
+                          toast(`✅ اجازه ${parts.join(' + ')} برای ${targetUser.name} فعال شد و اعلان روی صفحه‌اش رفت.`, 'success');
+                        }
+                      } else if (
+                        targetUser &&
+                        payload.canMic === false &&
+                        payload.canCam === false &&
+                        payload.canBoard === false
+                      ) {
+                        toast(`⛔ همه مجوزهای ${targetUser.name} لغو شد.`, 'info');
+                      }
                     })
                   }
                   onMuteAll={() => {
@@ -4626,12 +4866,29 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
 
             <div className="space-y-2 pt-1">
+              {permissionPopup.granted.mic && permissionPopup.granted.cam && permissionPopup.granted.board && (
+                <button
+                  type="button"
+                  onClick={() => void startVoiceCamAndBoard(true)}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-l from-amber-400 via-emerald-400 to-cyan-400 hover:brightness-110 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Mic className="w-4 h-4" />
+                  <Video className="w-4 h-4" />
+                  <PenTool className="w-4 h-4" />
+                  فعال کردن همزمان صدا + دوربین + تخته
+                </button>
+              )}
+
               {permissionPopup.granted.mic && permissionPopup.granted.cam ? (
                 <>
                   <button
                     type="button"
                     onClick={() => void activateApprovedMedia('both')}
-                    className="w-full py-3 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                    className={`w-full rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer ${
+                      permissionPopup.granted.board
+                        ? 'py-2.5 bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-100'
+                        : 'py-3 bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 shadow-lg'
+                    }`}
                   >
                     <Mic className="w-4 h-4" />
                     <Video className="w-4 h-4" />
