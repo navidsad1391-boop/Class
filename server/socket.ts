@@ -84,6 +84,17 @@ export interface SlideState {
   mediaTime: number;
 }
 
+export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen';
+
+export interface PermissionRequestItem {
+  id: string;
+  socketId: string;
+  userName: string;
+  avatarColor?: string;
+  kind: PermissionKind;
+  createdAt: number;
+}
+
 export interface LiveRoomState {
   roomId: number;
   slug: string;
@@ -97,6 +108,7 @@ export interface LiveRoomState {
   strokes: WhiteboardStroke[];
   slide: SlideState;
   participants: Map<string, LiveParticipant>;
+  permRequests: PermissionRequestItem[];
   messages: ChatMessage[];
   qa: QAItem[];
   polls: PollItem[];
@@ -173,6 +185,7 @@ function getOrCreateLiveRoom(row: {
         mediaTime: 0,
       },
       participants: new Map(),
+      permRequests: [],
       messages: [],
       qa: [],
       polls: [],
@@ -373,6 +386,7 @@ export function setupSocketIO(io: Server) {
               strokes: room.strokes,
               slide: room.slide,
               participants: serializeParticipants(room),
+              permRequests: room.permRequests,
               messages: room.messages.filter(
                 (m) => !m.privateToSocketId || m.privateToSocketId === socket.id || m.senderSocketId === socket.id
               ),
@@ -455,12 +469,18 @@ export function setupSocketIO(io: Server) {
       }
     );
 
-    // WebRTC Mesh Signaling (strictly scoped to members of the SAME active room)
+    // WebRTC Mesh Signaling (strictly scoped to members of the SAME active room + permission enforced)
     socket.on('webrtc:offer', (payload: { to: string; sdp: unknown; streamType?: 'cam' | 'screen' }) => {
       if (!currentSlug || !payload?.to) return;
       const room = liveRooms.get(currentSlug);
-      if (!room || !room.participants.has(payload.to)) return;
-      io.to(payload.to).emit('webrtc:offer', { from: socket.id, sdp: payload.sdp, streamType: payload.streamType || 'cam' });
+      const sender = room?.participants.get(socket.id);
+      if (!room || !sender || !room.participants.has(payload.to)) return;
+      const st = payload.streamType || 'cam';
+      if (!isModerator(sender.role)) {
+        if (st === 'screen' && !sender.canScreen) return;
+        if (st === 'cam' && !sender.canMic && !sender.canCam) return;
+      }
+      io.to(payload.to).emit('webrtc:offer', { from: socket.id, sdp: payload.sdp, streamType: st });
     });
     socket.on('webrtc:answer', (payload: { to: string; sdp: unknown; streamType?: 'cam' | 'screen' }) => {
       if (!currentSlug || !payload?.to) return;
@@ -474,6 +494,174 @@ export function setupSocketIO(io: Server) {
       if (!room || !room.participants.has(payload.to)) return;
       io.to(payload.to).emit('webrtc:ice', { from: socket.id, candidate: payload.candidate, streamType: payload.streamType || 'cam' });
     });
+    socket.on('webrtc:request-media', (payload: { to: string; streamType?: 'cam' | 'screen' }) => {
+      if (!currentSlug || !payload?.to) return;
+      const room = liveRooms.get(currentSlug);
+      if (!room || !room.participants.has(payload.to)) return;
+      io.to(payload.to).emit('webrtc:request-media', { from: socket.id, streamType: payload.streamType || 'cam' });
+    });
+
+    // Strict-NAT Relay Media Fallback (scoped to same room + strictly permission-gated)
+    socket.on('media:fallback-sub', (payload: { to: string; streamType?: 'cam' | 'screen'; enabled: boolean }) => {
+      if (!currentSlug || !payload?.to) return;
+      const room = liveRooms.get(currentSlug);
+      if (!room || !room.participants.has(payload.to)) return;
+      io.to(payload.to).emit('media:fallback-sub', {
+        from: socket.id,
+        streamType: payload.streamType || 'cam',
+        enabled: Boolean(payload.enabled),
+      });
+    });
+    socket.on('media:frame', (payload: { to?: string; streamType?: 'cam' | 'screen'; data: string }) => {
+      if (!currentSlug || typeof payload?.data !== 'string' || payload.data.length > 36_000) return;
+      const room = liveRooms.get(currentSlug);
+      const sender = room?.participants.get(socket.id);
+      if (!room || !sender) return;
+      const st = payload.streamType || 'cam';
+      if (!isModerator(sender.role)) {
+        if (st === 'screen' && !sender.canScreen) return;
+        if (st === 'cam' && !sender.canCam) return;
+      }
+      if (payload.to && room.participants.has(payload.to)) {
+        io.to(payload.to).emit('media:frame', { from: socket.id, streamType: st, data: payload.data });
+      } else {
+        socket.to(currentSlug).emit('media:frame', { from: socket.id, streamType: st, data: payload.data });
+      }
+    });
+    socket.on('media:audio-chunk', (payload: { to?: string; pcm: string; sampleRate?: number }) => {
+      if (!currentSlug || typeof payload?.pcm !== 'string' || payload.pcm.length > 16_000) return;
+      const room = liveRooms.get(currentSlug);
+      const sender = room?.participants.get(socket.id);
+      if (!room || !sender) return;
+      if (!isModerator(sender.role) && !sender.canMic) return;
+      const pkt = { from: socket.id, pcm: payload.pcm, sampleRate: Number(payload.sampleRate) || 8000 };
+      if (payload.to && room.participants.has(payload.to)) {
+        io.to(payload.to).emit('media:audio-chunk', pkt);
+      } else {
+        socket.to(currentSlug).emit('media:audio-chunk', pkt);
+      }
+    });
+
+    // Student Permission Requests for Mic / Camera / Screen Share
+    socket.on(
+      'perm:request',
+      (
+        payload: { kind: PermissionKind },
+        ack?: (res: { ok: boolean; error?: string; request?: PermissionRequestItem }) => void
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const p = room?.participants.get(socket.id);
+        if (!room || !p) return;
+        const kind: PermissionKind =
+          payload?.kind === 'cam' || payload?.kind === 'both' || payload?.kind === 'screen' ? payload.kind : 'mic';
+
+        // If already allowed, return friendly ok
+        if (
+          isModerator(p.role) ||
+          (kind === 'mic' && p.canMic) ||
+          (kind === 'cam' && p.canCam) ||
+          (kind === 'screen' && p.canScreen) ||
+          (kind === 'both' && p.canMic && p.canCam)
+        ) {
+          ack?.({ ok: true });
+          return;
+        }
+
+        // Deduplicate / upgrade mic+cam into 'both' cleanly
+        const existingIdx = room.permRequests.findIndex((r) => r.socketId === socket.id && r.kind === kind);
+        if (existingIdx >= 0) {
+          ack?.({ ok: true, request: room.permRequests[existingIdx] });
+          return;
+        }
+        let finalKind: PermissionKind = kind;
+        if (
+          (kind === 'mic' && room.permRequests.some((r) => r.socketId === socket.id && r.kind === 'cam')) ||
+          (kind === 'cam' && room.permRequests.some((r) => r.socketId === socket.id && r.kind === 'mic'))
+        ) {
+          room.permRequests = room.permRequests.filter(
+            (r) => !(r.socketId === socket.id && (r.kind === 'mic' || r.kind === 'cam'))
+          );
+          finalKind = 'both';
+        } else if (kind === 'both') {
+          room.permRequests = room.permRequests.filter(
+            (r) => !(r.socketId === socket.id && (r.kind === 'mic' || r.kind === 'cam' || r.kind === 'both'))
+          );
+        }
+
+        const item: PermissionRequestItem = {
+          id: `${socket.id}:${finalKind}:${Date.now()}`,
+          socketId: socket.id,
+          userName: p.name,
+          avatarColor: p.avatarColor,
+          kind: finalKind,
+          createdAt: Date.now(),
+        };
+        room.permRequests.push(item);
+        io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+        socket.to(currentSlug).emit('perm:requested', item);
+        ack?.({ ok: true, request: item });
+      }
+    );
+
+    socket.on('perm:cancel', (payload?: { kind?: PermissionKind }) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      if (!room) return;
+      const before = room.permRequests.length;
+      room.permRequests = room.permRequests.filter((r) => {
+        if (r.socketId !== socket.id) return true;
+        if (payload?.kind && r.kind !== payload.kind) return true;
+        return false;
+      });
+      if (room.permRequests.length !== before) {
+        io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+      }
+    });
+
+    socket.on(
+      'perm:respond',
+      (
+        payload: { targetSocketId: string; kind: PermissionKind; approve: boolean; grantBoth?: boolean },
+        ack?: (res: { ok: boolean; error?: string }) => void
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const actor = room?.participants.get(socket.id);
+        const target = room?.participants.get(payload?.targetSocketId);
+        if (!room || !actor || !isModerator(actor.role)) {
+          ack?.({ ok: false, error: 'فقط مدرس یا اپراتور می‌تواند اجازه صادر کند.' });
+          return;
+        }
+        const effectiveKind: PermissionKind =
+          payload.grantBoth ? 'both' : payload.kind === 'cam' || payload.kind === 'both' || payload.kind === 'screen' ? payload.kind : 'mic';
+
+        room.permRequests = room.permRequests.filter((r) => {
+          if (r.socketId !== payload.targetSocketId) return true;
+          if (effectiveKind === 'both' && (r.kind === 'mic' || r.kind === 'cam' || r.kind === 'both')) return false;
+          return r.kind !== payload.kind;
+        });
+
+        if (target && payload.approve) {
+          if (effectiveKind === 'mic' || effectiveKind === 'both') target.canMic = true;
+          if (effectiveKind === 'cam' || effectiveKind === 'both') target.canCam = true;
+          if (effectiveKind === 'screen') target.canScreen = true;
+          io.to(currentSlug).emit('room:participants-updated', {
+            participants: serializeParticipants(room),
+            activeVideos: countActiveVideos(room),
+          });
+        }
+        io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+        if (target) {
+          io.to(target.socketId).emit('perm:result', {
+            approve: Boolean(payload.approve),
+            kind: effectiveKind,
+            by: actor.name,
+          });
+        }
+        ack?.({ ok: true });
+      }
+    );
 
     // Raise hand
     socket.on('user:hand', (raised: boolean) => {
@@ -826,6 +1014,20 @@ export function setupSocketIO(io: Server) {
         }
         if (payload.lowerHand) target.handRaised = false;
 
+        // Auto-clear satisfied permission requests & notify student if teacher manually granted mic/cam/screen
+        const prevReqLen = room.permRequests.length;
+        room.permRequests = room.permRequests.filter((r) => {
+          if (r.socketId !== target.socketId) return true;
+          if (r.kind === 'mic' && target.canMic) return false;
+          if (r.kind === 'cam' && target.canCam) return false;
+          if (r.kind === 'both' && target.canMic && target.canCam) return false;
+          if (r.kind === 'screen' && target.canScreen) return false;
+          return true;
+        });
+        if (room.permRequests.length !== prevReqLen) {
+          io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
+        }
+
         io.to(currentSlug).emit('room:participants-updated', {
           participants: serializeParticipants(room),
           activeVideos: countActiveVideos(room),
@@ -922,6 +1124,11 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
   const p = room.participants.get(socket.id);
   if (!p) return;
   room.participants.delete(socket.id);
+  const prevReqCount = room.permRequests.length;
+  room.permRequests = room.permRequests.filter((r) => r.socketId !== socket.id);
+  if (room.permRequests.length !== prevReqCount) {
+    io.to(slug).emit('perm:requests-updated', { requests: room.permRequests });
+  }
   socket.leave(slug);
 
   const dur = Math.max(1, Math.round((Date.now() - p.joinedAt) / 1000));
