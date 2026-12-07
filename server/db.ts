@@ -16,7 +16,14 @@ for (const dir of [DATA_DIR, UPLOADS_DIR, RECORDINGS_DIR, FILES_DIR, ASSIGNMENTS
 }
 
 export const db = new DatabaseSync(path.join(DATA_DIR, 'navidclass.sqlite'));
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 8000;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA temp_store = MEMORY;
+  PRAGMA cache_size = -32000;
+`);
 
 export function initDatabase() {
   db.exec(`
@@ -48,13 +55,13 @@ export function initDatabase() {
       company_national_id TEXT DEFAULT '۱۴۰۰۹۸۷۶۵۴۳',
       company_address TEXT DEFAULT 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۶',
       -- active subscription state
-      plan_id TEXT DEFAULT 'edu-monthly-100',
-      plan_name TEXT DEFAULT 'ماهانه ۱۰۰ کاربره (سه ماهه)',
+      plan_id TEXT DEFAULT 'edu-monthly-1000',
+      plan_name TEXT DEFAULT 'ماهانه ۱۰۰۰ کاربره سازمانی (پشتیبانی بیش از ۲۰ کلاس همزمان)',
       plan_type TEXT DEFAULT 'monthly', -- monthly | daily | video_conference
-      max_concurrent_users INTEGER DEFAULT 100,
-      max_cameras_edu INTEGER DEFAULT 4,
+      max_concurrent_users INTEGER DEFAULT 1000,
+      max_cameras_edu INTEGER DEFAULT 6,
       max_cameras_vc INTEGER DEFAULT 20,
-      max_rooms INTEGER DEFAULT 500,
+      max_rooms INTEGER DEFAULT 1000,
       plan_expires_at TEXT,
       recording_quota_hours REAL DEFAULT 60,
       recording_used_seconds INTEGER DEFAULT 0,
@@ -426,6 +433,29 @@ export function initDatabase() {
       db.exec(`ALTER TABLE rooms ADD COLUMN ${col} TEXT DEFAULT ''`);
     }
   }
+
+  // Safe migration: upgrade legacy default 100-user seeded plan so 20×40 (800+) concurrent classes never hit an artificial cap
+  try {
+    db.exec(`
+      UPDATE org_settings
+      SET plan_id = 'edu-monthly-1000',
+          plan_name = 'ماهانه ۱۰۰۰ کاربره سازمانی (پشتیبانی بیش از ۲۰ کلاس همزمان)',
+          max_concurrent_users = 1000,
+          max_rooms = CASE WHEN max_rooms < 1000 THEN 1000 ELSE max_rooms END
+      WHERE id = 1 AND plan_id = 'edu-monthly-100' AND max_concurrent_users <= 100;
+    `);
+  } catch {
+    // ignore if table not yet seeded
+  }
+
+  // Hot query indexes for 500-1000+ concurrent joins across dozens of rooms
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_rooms_slug ON rooms(slug);
+    CREATE INDEX IF NOT EXISTS idx_room_members_room_user ON room_members(room_id, user_id);
+    CREATE INDEX IF NOT EXISTS idx_room_attendance_room_joined ON room_attendance(room_id, joined_at);
+    CREATE INDEX IF NOT EXISTS idx_room_attendance_user ON room_attendance(user_id);
+    CREATE INDEX IF NOT EXISTS idx_uploaded_files_room ON uploaded_files(room_id);
+  `);
 
   seedIfEmpty();
 }

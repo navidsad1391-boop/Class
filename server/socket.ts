@@ -190,20 +190,65 @@ export interface LiveRoomState {
   isRecording: boolean;
   recordingBy: string;
   recordingStartedAt: number | null;
+  lastActivityAt: number;
 }
 
 const liveRooms = new Map<string, LiveRoomState>();
 
+// 5-second TTL cache for organization capacity so 500-1000 simultaneous joins don't hammer SQLite
+let cachedOrgLimit: { max_concurrent_users: number; plan_name: string; fetchedAt: number } | null = null;
+function getCachedOrgCapacity(): { max_concurrent_users: number; plan_name: string } {
+  const now = Date.now();
+  if (cachedOrgLimit && now - cachedOrgLimit.fetchedAt < 5_000) {
+    return cachedOrgLimit;
+  }
+  const row = db
+    .prepare('SELECT max_concurrent_users, plan_name FROM org_settings WHERE id = 1')
+    .get() as { max_concurrent_users: number; plan_name: string } | undefined;
+  cachedOrgLimit = {
+    max_concurrent_users: row?.max_concurrent_users || 1000,
+    plan_name: row?.plan_name || 'سازمانی ۱۰۰۰ کاربره',
+    fetchedAt: now,
+  };
+  return cachedOrgLimit;
+}
+
+// Targeted Socket.IO sub-room name for relay media fallback subscribers (eliminates room-wide waste!)
+function fbSubRoom(slug: string, senderSocketId: string, streamType: 'cam' | 'screen'): string {
+  return `fb:${slug}:${senderSocketId}:${streamType}`;
+}
+
+// Periodic garbage collector evicting idle empty rooms (>20 min with 0 participants & 0 waiting guests)
+const ROOM_IDLE_GC_MS = 20 * 60 * 1000;
+const roomGcInterval = setInterval(() => {
+  const now = Date.now();
+  for (const [slug, room] of liveRooms.entries()) {
+    if (
+      room.participants.size === 0 &&
+      room.waitingGuests.size === 0 &&
+      !room.isRecording &&
+      now - room.lastActivityAt > ROOM_IDLE_GC_MS
+    ) {
+      liveRooms.delete(slug);
+    }
+  }
+}, 5 * 60 * 1000);
+if (typeof roomGcInterval.unref === 'function') roomGcInterval.unref();
+
 export function getLiveStats() {
   let totalOnline = 0;
+  let activeRoomsCount = 0;
   const perRoom: Record<string, { online: number; activeVideos: number; isRecording: boolean }> = {};
   for (const [slug, room] of liveRooms.entries()) {
     const online = room.participants.size;
+    if (online > 0) activeRoomsCount++;
     totalOnline += online;
     const activeVideos = countActiveVideos(room);
-    perRoom[slug] = { online, activeVideos, isRecording: room.isRecording };
+    if (online > 0 || room.isRecording) {
+      perRoom[slug] = { online, activeVideos, isRecording: room.isRecording };
+    }
   }
-  return { totalOnline, activeRoomsCount: [...liveRooms.values()].filter((r) => r.participants.size > 0).length, perRoom };
+  return { totalOnline, activeRoomsCount, cachedRoomsCount: liveRooms.size, perRoom };
 }
 
 function countActiveVideos(room: LiveRoomState): number {
@@ -272,11 +317,13 @@ function getOrCreateLiveRoom(row: {
       isRecording: false,
       recordingBy: '',
       recordingStartedAt: null,
+      lastActivityAt: Date.now(),
     };
     liveRooms.set(row.slug, state);
   } else {
     state.maxCameras = row.max_cameras;
     state.recordingEnabled = row.recording_enabled === 1;
+    state.lastActivityAt = Date.now();
   }
   return state;
 }
@@ -320,6 +367,15 @@ export function setupSocketIO(io: Server) {
   io.on('connection', (socket: Socket) => {
     let currentSlug: string | null = null;
     let watchingSlug: string | null = null;
+    // Lightweight per-socket flood guard so one noisy client can never stall 500-1000 concurrent users
+    const lastEventAt = new Map<string, number>();
+    const allowRate = (key: string, minGapMs: number): boolean => {
+      const now = Date.now();
+      const prev = lastEventAt.get(key) || 0;
+      if (now - prev < minGapMs) return false;
+      lastEventAt.set(key, now);
+      return true;
+    };
 
     const leaveWaiting = () => {
       if (!watchingSlug) return;
@@ -431,12 +487,11 @@ export function setupSocketIO(io: Server) {
             currentSlug = null;
           }
 
-          // Check organization concurrent online users limit across ALL rooms!
-          const org = db
-            .prepare('SELECT max_concurrent_users, plan_name FROM org_settings WHERE id = 1')
-            .get() as { max_concurrent_users: number; plan_name: string };
-          const stats = getLiveStats();
-          if (stats.totalOnline >= org.max_concurrent_users) {
+          // Check organization concurrent online users limit across ALL rooms (5s cached for 500-1000+ join bursts!)
+          const org = getCachedOrgCapacity();
+          let totalOnline = 0;
+          for (const lr of liveRooms.values()) totalOnline += lr.participants.size;
+          if (totalOnline >= org.max_concurrent_users) {
             ack?.({
               ok: false,
               error: `ظرفیت کاربران آنلاین همزمان سرویس (${org.max_concurrent_users} کاربر) تکمیل شده است.`,
@@ -763,15 +818,25 @@ export function setupSocketIO(io: Server) {
       });
     });
 
-    // Strict-NAT Relay Media Fallback (scoped to same room + strictly permission-gated)
+    // Strict-NAT / Large-Class Hybrid Relay Media Fallback
+    // Uses targeted Socket.IO sub-rooms (`fb:<slug>:<sender>:<streamType>`) so media ONLY goes to
+    // subscribed relay viewers — ZERO bandwidth wasted on peers already receiving direct WebRTC!
     socket.on('media:fallback-sub', (payload: { to: string; streamType?: 'cam' | 'screen'; enabled: boolean }) => {
       if (!currentSlug || !payload?.to) return;
       const room = liveRooms.get(currentSlug);
       if (!room || !room.participants.has(payload.to)) return;
+      const st = payload.streamType === 'screen' ? 'screen' : 'cam';
+      const enabled = Boolean(payload.enabled);
+      const subRoom = fbSubRoom(currentSlug, payload.to, st);
+      if (enabled) {
+        socket.join(subRoom);
+      } else {
+        socket.leave(subRoom);
+      }
       io.to(payload.to).emit('media:fallback-sub', {
         from: socket.id,
-        streamType: payload.streamType || 'cam',
-        enabled: Boolean(payload.enabled),
+        streamType: st,
+        enabled,
       });
     });
     socket.on('media:frame', (payload: { to?: string; streamType?: 'cam' | 'screen'; data: string; seq?: number }) => {
@@ -779,7 +844,8 @@ export function setupSocketIO(io: Server) {
       const room = liveRooms.get(currentSlug);
       const sender = room?.participants.get(socket.id);
       if (!room || !sender) return;
-      const st = payload.streamType || 'cam';
+      room.lastActivityAt = Date.now();
+      const st = payload.streamType === 'screen' ? 'screen' : 'cam';
       if (!isModerator(sender.role)) {
         if (st === 'screen' && !sender.canScreen) return;
         if (st === 'cam' && !sender.canCam) return;
@@ -789,7 +855,11 @@ export function setupSocketIO(io: Server) {
       if (payload.to && room.participants.has(payload.to)) {
         io.to(payload.to).volatile.emit('media:frame', pkt);
       } else {
-        socket.to(currentSlug).volatile.emit('media:frame', pkt);
+        const subRoom = fbSubRoom(currentSlug, socket.id, st);
+        const subSize = io.sockets.adapter.rooms.get(subRoom)?.size || 0;
+        if (subSize > 0) {
+          socket.to(subRoom).volatile.emit('media:frame', pkt);
+        }
       }
     });
     socket.on('media:audio-chunk', (payload: { to?: string; pcm: string; sampleRate?: number; seq?: number }) => {
@@ -797,6 +867,7 @@ export function setupSocketIO(io: Server) {
       const room = liveRooms.get(currentSlug);
       const sender = room?.participants.get(socket.id);
       if (!room || !sender) return;
+      room.lastActivityAt = Date.now();
       if (!isModerator(sender.role) && !sender.canMic) return;
       const pkt = {
         from: socket.id,
@@ -808,7 +879,11 @@ export function setupSocketIO(io: Server) {
       if (payload.to && room.participants.has(payload.to)) {
         io.to(payload.to).emit('media:audio-chunk', pkt);
       } else {
-        socket.to(currentSlug).emit('media:audio-chunk', pkt);
+        const subRoom = fbSubRoom(currentSlug, socket.id, 'cam');
+        const subSize = io.sockets.adapter.rooms.get(subRoom)?.size || 0;
+        if (subSize > 0) {
+          socket.to(subRoom).emit('media:audio-chunk', pkt);
+        }
       }
     });
 
@@ -974,7 +1049,7 @@ export function setupSocketIO(io: Server) {
 
     // Reactions
     socket.on('room:reaction', (emoji: string) => {
-      if (!currentSlug) return;
+      if (!currentSlug || !allowRate('reaction', 350)) return;
       const room = liveRooms.get(currentSlug);
       const p = room?.participants.get(socket.id);
       if (!p) return;
@@ -1005,6 +1080,11 @@ export function setupSocketIO(io: Server) {
         const room = liveRooms.get(currentSlug);
         const p = room?.participants.get(socket.id);
         if (!room || !p) return;
+        if (!isModerator(p.role) && !allowRate('chat', 250)) {
+          ack?.({ ok: false, error: 'لطفاً کمی آهسته‌تر پیام ارسال کنید.' });
+          return;
+        }
+        room.lastActivityAt = Date.now();
 
         const isTeacherChan = payload.channel === 'teacher';
         const targetParticipant = payload.toSocketId ? room.participants.get(payload.toSocketId) : undefined;
@@ -1050,7 +1130,7 @@ export function setupSocketIO(io: Server) {
           timestamp: new Date().toISOString(),
         };
         room.messages.push(msg);
-        if (room.messages.length > 350) room.messages.shift();
+        if (room.messages.length > 250) room.messages.shift();
 
         if (isPrivate) {
           const recipients = new Set<string>([socket.id]);
@@ -1310,7 +1390,7 @@ export function setupSocketIO(io: Server) {
       // Guard oversized image stamps (>250KB data URL)
       if (cleanStroke.imageData && cleanStroke.imageData.length > 260_000) return;
       room.strokes.push(cleanStroke);
-      if (room.strokes.length > 2000) room.strokes.shift();
+      if (room.strokes.length > 1500) room.strokes.shift();
       // Keep room slide snapshot aligned with active whiteboard so late joiners land right on the board!
       if (canPresent(p.role) && cleanStroke.layer === 'simple' && room.slide.mode !== 'whiteboard') {
         room.slide = {
@@ -1649,6 +1729,62 @@ export function setupSocketIO(io: Server) {
       });
     });
 
+    // 1-tap revoke ALL granted permissions (mic/cam/board/screen) for all non-moderator participants
+    socket.on('mod:revoke-all-perms', (ack?: (res: { ok: boolean; count?: number }) => void) => {
+      if (!currentSlug) {
+        ack?.({ ok: false });
+        return;
+      }
+      const room = liveRooms.get(currentSlug);
+      const actor = room?.participants.get(socket.id);
+      if (!room || !actor || !isModerator(actor.role)) {
+        ack?.({ ok: false });
+        return;
+      }
+      let revokedCount = 0;
+      for (const p of room.participants.values()) {
+        if (isModerator(p.role)) continue;
+        const hadAny =
+          p.canMic || p.canCam || p.canBoard || p.canScreen || p.micOn || p.camOn || p.screenOn || p.handRaised;
+        if (!hadAny) continue;
+        revokedCount++;
+        const wasMic = p.micOn;
+        const wasCam = p.camOn;
+        const wasScreen = p.screenOn;
+        p.canMic = false;
+        p.canCam = false;
+        p.canBoard = false;
+        p.canScreen = false;
+        p.micOn = false;
+        p.camOn = false;
+        p.screenOn = false;
+        p.handRaised = false;
+        if (wasMic) io.to(p.socketId).emit('mod:force-media', { kind: 'mic', enabled: false });
+        if (wasCam) io.to(p.socketId).emit('mod:force-media', { kind: 'cam', enabled: false });
+        if (wasScreen) io.to(p.socketId).emit('mod:force-media', { kind: 'screen', enabled: false });
+      }
+      if (room.boardAllowAll) {
+        room.boardAllowAll = false;
+        io.to(currentSlug).emit('wb:config', { allowAll: false });
+      }
+      if (room.permRequests.length > 0) {
+        room.permRequests = [];
+        io.to(currentSlug).emit('perm:requests-updated', { requests: [] });
+      }
+      if (room.slide.spotlightSocketId) {
+        const spotP = room.participants.get(room.slide.spotlightSocketId);
+        if (spotP && !isModerator(spotP.role)) {
+          room.slide = { ...room.slide, spotlightSocketId: null, syncSeq: (room.slide.syncSeq || 0) + 1 };
+          io.to(currentSlug).emit('slide:update', room.slide);
+        }
+      }
+      io.to(currentSlug).emit('room:participants-updated', {
+        participants: serializeParticipants(room),
+        activeVideos: countActiveVideos(room),
+      });
+      ack?.({ ok: true, count: revokedCount });
+    });
+
     socket.on('mod:chat-lock', (locked: boolean) => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
@@ -1831,7 +1967,14 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
   if (room.permRequests.length !== prevReqCount) {
     io.to(slug).emit('perm:requests-updated', { requests: room.permRequests });
   }
+  room.lastActivityAt = Date.now();
   socket.leave(slug);
+  // Clean up any targeted fallback media sub-rooms joined by this socket
+  for (const joinedRoom of Array.from(socket.rooms)) {
+    if (joinedRoom.startsWith(`fb:${slug}:`)) {
+      socket.leave(joinedRoom);
+    }
+  }
 
   const dur = Math.max(1, Math.round((Date.now() - p.joinedAt) / 1000));
   try {

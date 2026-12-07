@@ -160,6 +160,12 @@ export function ChatPanel({
     );
   }, [chatChannel, publicMessages, privateMessages, isModerator, selectedStudentId]);
 
+  const [msgWindow, setMsgWindow] = useState(100);
+  const renderedMessages = useMemo(
+    () => (visibleMessages.length > msgWindow ? visibleMessages.slice(-msgWindow) : visibleMessages),
+    [visibleMessages, msgWindow]
+  );
+
   const activeTeacher = useMemo(
     () => participants.find((p) => p.role === 'host') || participants.find((p) => p.role === 'operator') || null,
     [participants]
@@ -403,7 +409,16 @@ export function ChatPanel({
                   : 'هنوز پیامی در چت همگانی ارسال نشده است.'}
               </div>
             )}
-            {visibleMessages.map((m) => {
+            {visibleMessages.length > renderedMessages.length && (
+              <button
+                type="button"
+                onClick={() => setMsgWindow((w) => w + 100)}
+                className="w-full py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10.5px] font-bold text-cyan-300 cursor-pointer"
+              >
+                نمایش پیام‌های قدیمی‌تر ({toFaDigits(visibleMessages.length - renderedMessages.length)} پیام دیگر)
+              </button>
+            )}
+            {renderedMessages.map((m) => {
               const isMe = m.senderSocketId === selfSocketId;
               const isSys = m.senderSocketId === 'system';
               if (isSys) {
