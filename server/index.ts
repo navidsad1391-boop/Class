@@ -48,9 +48,10 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Allow iframe embedding for /embed/* and preview hosts
+// Allow iframe embedding for /embed/* and preview hosts + explicitly allow screen-capture/camera/mic permission prompts
 app.use((_req, res, next) => {
   res.removeHeader('X-Frame-Options');
+  res.setHeader('Permissions-Policy', 'camera=*, microphone=*, display-capture=*, fullscreen=*');
   next();
 });
 

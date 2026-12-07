@@ -115,7 +115,14 @@ import {
   PhoneScreenCastModal,
   type MirrorQualityPreset,
   type PhoneCastSlide,
+  type ScreenPermissionFeedback,
 } from '../components/classroom/PhoneScreenCast';
+import {
+  hasDisplayCaptureApi,
+  hasWirelessTvCastApi,
+  requestDisplayCaptureStream,
+  triggerWirelessTvCast,
+} from '../utils/screenCapture';
 import type {
   ActivityField,
   ActivityType,
@@ -557,6 +564,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     tab: 'create',
   });
   const [mobileShareModalOpen, setMobileShareModalOpen] = useState(false);
+  const [screenPermFeedback, setScreenPermFeedback] = useState<ScreenPermissionFeedback | null>(null);
   const [phoneCastSlides, setPhoneCastSlides] = useState<PhoneCastSlide[] | null>(null);
   const [spotlightSocketId, setSpotlightSocketId] = useState<string | null>(null);
   const [followLock, setFollowLock] = useState(true);
@@ -3258,45 +3266,41 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     );
   };
 
-  // Start native OS screen capture (pure feature detection — works on Laptop, Desktop, iOS Safari 27+, enabled mobile browsers!)
-  const startNativeDisplayCapture = async (quality: MirrorQualityPreset = 'balanced') => {
-    setMobileShareModalOpen(false);
-    unlockRemoteAudio();
+  // Start native OS screen capture synchronously inside the user's click gesture so browsers ALWAYS open
+  // the real screen-sharing permission prompt (Chrome, Edge, Firefox, Safari macOS, iOS 27+ Safari, tablets, etc.)!
+  const startNativeDisplayCapture = async (
+    quality: MirrorQualityPreset = 'balanced',
+    includeAudio?: boolean
+  ) => {
     const socket = socketRef.current;
     const cur = selfRef.current || self;
     if (!socket || !cur) return;
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+
+    // Enforce host stage lock even for admins/operators!
+    if (cur.role !== 'host' && (hostOnlyStage || cur.stageBlocked)) {
+      toast('⛔ برگزارکننده دسترسی آمدن روی صفحه را بسته است.', 'error');
+      return;
+    }
+
+    // CRITICAL: Call getDisplayMedia FIRST (before awaiting or heavy state mutations) to preserve transient user activation!
+    const result = await requestDisplayCaptureStream({ quality, includeAudio });
+
+    if (!result.ok || !result.stream) {
+      const fb: ScreenPermissionFeedback = {
+        code: result.code || 'UNKNOWN',
+        message: result.message || 'دریافت مجوز آینه‌سازی صفحه انجام نشد.',
+        detail: result.detail,
+      };
+      setScreenPermFeedback(fb);
       setMobileShareModalOpen(true);
+      toast(fb.message, result.code === 'PERMISSION_DENIED' ? 'info' : 'error');
       return;
     }
 
-    const videoConstraint: MediaTrackConstraints | boolean =
-      quality === 'hd'
-        ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }
-        : quality === 'low'
-          ? { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 18 } }
-          : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
-
-    let stream: MediaStream;
-    try {
-      try {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraint, audio: true });
-      } catch (err) {
-        if ((err as DOMException)?.name === 'NotAllowedError') throw err;
-        try {
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraint });
-        } catch (err2) {
-          if ((err2 as DOMException)?.name === 'NotAllowedError') throw err2;
-          stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        }
-      }
-    } catch (err) {
-      const name = (err as DOMException)?.name;
-      if (name === 'NotSupportedError' || name === 'TypeError') {
-        setMobileShareModalOpen(true);
-      }
-      return;
-    }
+    const stream = result.stream;
+    setScreenPermFeedback(null);
+    setMobileShareModalOpen(false);
+    unlockRemoteAudio();
 
     socket.emit('media:toggle', { kind: 'screen', enabled: true }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok) {
@@ -3320,19 +3324,43 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (canPresent) {
         emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
       }
-      stream.getVideoTracks()[0].onended = () => {
-        localScreenRef.current = null;
-        setLocalScreenStream(null);
-        peersRef.current.forEach((pc, key) => {
-          if (key.endsWith(':screen')) {
-            pc.close();
-            peersRef.current.delete(key);
-          }
-        });
-        socket.emit('media:toggle', { kind: 'screen', enabled: false });
-        syncFallbackPublisher();
-      };
+      toast(
+        result.usedAudio
+          ? '📺 آینه‌سازی زنده صفحه همراه با صدا شروع شد!'
+          : '📺 آینه‌سازی زنده صفحه شروع شد!',
+        'success'
+      );
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onmute = () => {
+          toast('⏸️ تصویر آینه‌سازی موقتاً توسط سیستم متوقف شد (در صورت رفتن به پس‌زمینه، پس از بازگشت ادامه می‌یابد).', 'info');
+        };
+        videoTrack.onended = () => {
+          localScreenRef.current = null;
+          setLocalScreenStream(null);
+          peersRef.current.forEach((pc, key) => {
+            if (key.endsWith(':screen')) {
+              pc.close();
+              peersRef.current.delete(key);
+            }
+          });
+          socket.emit('media:toggle', { kind: 'screen', enabled: false });
+          syncFallbackPublisher();
+        };
+      }
     });
+  };
+
+  const handleWirelessTvCast = async () => {
+    const roomUrl =
+      typeof window !== 'undefined' ? window.location.href : '';
+    const videoEl =
+      hiddenScreenVideoRef.current ||
+      localScreenCaptureVideoRef.current ||
+      hiddenLocalVideoRef.current ||
+      null;
+    const res = await triggerWirelessTvCast(roomUrl, videoEl);
+    toast(res.message, res.ok ? 'success' : 'info');
   };
 
   // Stop any active screen share (native, camera-stage, or live phone screenshot cast)
@@ -3486,11 +3514,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   };
 
   const toggleScreen = async () => {
-    unlockRemoteAudio();
     const cur = selfRef.current || self;
     if (!socketRef.current || !cur) return;
     const mod = cur.role === 'host' || cur.role === 'operator';
     if (cur.screenOn || phoneCastSlides) {
+      unlockRemoteAudio();
       stopActiveScreenShare();
       return;
     }
@@ -3511,13 +3539,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
-    // Pure feature detection (never UA-sniff!): if native OS screen capture isn't exposed (e.g. Android Chrome / Firefox Android / older iOS), open our full Phone Screen Cast Studio!
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+    // Call capture synchronously when API is available so OS permission prompt opens on the very first click!
+    if (!hasDisplayCaptureApi()) {
+      setScreenPermFeedback(null);
       setMobileShareModalOpen(true);
       return;
     }
 
-    await startNativeDisplayCapture();
+    await startNativeDisplayCapture('balanced');
   };
 
   // Share phone's rear or front camera directly onto the main presentation stage (for Android Chrome & iOS!)
@@ -5387,18 +5416,43 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 </button>
               )}
               {canPresent && (
-                <button
-                  type="button"
-                  onClick={() => setMobileShareModalOpen(true)}
-                  title="آینه‌سازی زنده صفحه مثل تلویزیون (لپ‌تاپ / گوشی / دوربین جزوه‌خوان / وب)"
-                  className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
-                    (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
-                      ? 'bg-cyan-400 text-slate-950 shadow font-black'
-                      : 'text-cyan-300 hover:bg-cyan-500/15'
-                  }`}
-                >
-                  <Tv className="w-3.5 h-3.5" /> <span>آینه صفحه</span>
-                </button>
+                <div className="inline-flex items-center rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (self?.screenOn || phoneCastSlides) {
+                        stopActiveScreenShare();
+                        return;
+                      }
+                      if (hasDisplayCaptureApi()) {
+                        void startNativeDisplayCapture('balanced');
+                      } else {
+                        setScreenPermFeedback(null);
+                        setMobileShareModalOpen(true);
+                      }
+                    }}
+                    title="ارسال فوری پیام مجوز و آینه‌سازی زنده صفحه (کل صفحه / پنجره / تب)"
+                    className={`px-2.5 py-1.5 font-bold flex items-center gap-1 cursor-pointer transition ${
+                      (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
+                        ? 'bg-cyan-400 text-slate-950 shadow font-black'
+                        : 'text-cyan-300 hover:bg-cyan-500/15'
+                    }`}
+                  >
+                    <Tv className="w-3.5 h-3.5" />
+                    <span>{self?.screenOn || phoneCastSlides ? 'توقف آینه' : 'آینه صفحه'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScreenPermFeedback(null);
+                      setMobileShareModalOpen(true);
+                    }}
+                    title="تنظیمات آینه‌سازی (کیفیت، صدای سیستم، Cast تلویزیون، QR، دوربین جزوه‌خوان، عکس/وب)"
+                    className="px-1.5 py-1.5 text-cyan-300 hover:bg-cyan-500/20 cursor-pointer transition text-[10px] border-r border-cyan-400/20"
+                  >
+                    ▾
+                  </button>
+                </div>
               )}
               {(canPresent || !followLock) && (
                 <button
@@ -7350,11 +7404,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       {/* PHONE SCREEN CAST & UNIFIED CONTENT SHARE STUDIO */}
       {mobileShareModalOpen && (
         <PhoneScreenCastModal
-          canNativeDisplayMedia={Boolean(
-            typeof navigator !== 'undefined' &&
-              navigator.mediaDevices &&
-              typeof navigator.mediaDevices.getDisplayMedia === 'function'
-          )}
+          canNativeDisplayMedia={hasDisplayCaptureApi()}
+          canWirelessTvCast={hasWirelessTvCastApi(hiddenScreenVideoRef.current || hiddenLocalVideoRef.current)}
+          permissionFeedback={screenPermFeedback}
           companionCastUrl={
             typeof window !== 'undefined'
               ? window.location.hash
@@ -7363,8 +7415,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               : ''
           }
           roomCode={slug}
-          onClose={() => setMobileShareModalOpen(false)}
-          onNativeScreenShare={(q) => void startNativeDisplayCapture(q)}
+          onClose={() => {
+            setMobileShareModalOpen(false);
+            setScreenPermFeedback(null);
+          }}
+          onNativeScreenShare={(q, withAudio) => void startNativeDisplayCapture(q, withAudio)}
+          onWirelessTvCast={() => void handleWirelessTvCast()}
           onStartPhoneSlidesCast={(slides: PhoneCastSlide[]) => {
             setMobileShareModalOpen(false);
             setHideSharedScreen(false);
