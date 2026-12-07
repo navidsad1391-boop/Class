@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'android-app/**'
+      - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -18,25 +19,68 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK (API 35)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | head -n 1 || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            rm -rf /tmp/ct-extract
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/ct-extract
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            mv /tmp/ct-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/ct-extract
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
+      - name: Install Gradle 8.10.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_VER="8.10.2"
+          if command -v gradle >/dev/null 2>&1 && gradle -v | grep -q "Gradle ${GRADLE_VER}"; then
+            echo "Using preinstalled Gradle ${GRADLE_VER}"
+            exit 0
+          fi
+          curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip"
+          rm -rf /tmp/gradle-dist
+          unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+          rm -f /tmp/gradle.zip
+          echo "/tmp/gradle-dist/gradle-${GRADLE_VER}/bin" >> "$GITHUB_PATH"
 
       - name: Build NavidClass Android APK (debug-signed, ready to install)
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Prepare downloadable APK
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk NavidClass-Android.apk
+        run: |
+          set -euo pipefail
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk NavidClass-Android.apk
+          ls -lh NavidClass-Android.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -45,14 +89,23 @@ jobs:
           path: NavidClass-Android.apk
 
       - name: Publish latest GitHub Release (NavidClass-Android.apk)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: android-latest
-          name: NavidClass Android Teacher App (APK)
-          body: |
-            اپلیکیشن اندروید مدرس **NavidClass** (سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پشتیبانی کامل از پنجرهٔ مجوز سیستمی ضبط نمایشگر (`MediaProjection` — دقیقاً مثل AnyDesk).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="android-latest"
+          TITLE="NavidClass Android Teacher App v1.0.0 (APK)"
+          NOTES=$(cat <<'EON'
+          اپلیکیشن اندروید مدرس **NavidClass** (نسخه `1.0.0` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پشتیبانی کامل از پنجرهٔ مجوز سیستمی ضبط نمایشگر (`MediaProjection` — دقیقاً مثل AnyDesk).
 
-            - دانش‌آموزان و مهمان‌ها نیازی به نصب برنامه ندارند و با همان لینک سایت وارد می‌شوند.
-            - مدرس روی لپ‌تاپ/کامپیوتر از خود سایت استفاده می‌کند و روی گوشی در صورت نیاز به اشتراک صفحه، این فایل APK را نصب می‌کند.
-          files: NavidClass-Android.apk
-          make_latest: true
+          - **دانش‌آموزان و مهمان‌ها:** بدون نیاز به نصب هیچ برنامه‌ای، با همان لینک سایت وارد می‌شوند.
+          - **مدرس روی لپ‌تاپ / کامپیوتر:** مستقیم از خود سایت اشتراک صفحه می‌گیرد.
+          - **مدرس روی گوشی اندروید (برای اشتراک کل صفحه حتی داخل تلگرام، شاد، PDF و گالری):** فایل `NavidClass-Android.apk` را نصب کرده و روی دکمهٔ «باز کردن در برنامه اندروید» داخل سایت بزنید.
+          EON
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" NavidClass-Android.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" NavidClass-Android.apk --title "$TITLE" --notes "$NOTES" --latest
+          fi

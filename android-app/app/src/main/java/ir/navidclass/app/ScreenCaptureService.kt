@@ -180,9 +180,7 @@ class ScreenCaptureService : Service() {
         val handler = captureHandler ?: return
         if (stopping.get()) return
 
-        try { virtualDisplay?.release() } catch (_: Throwable) {}
-        virtualDisplay = null
-        try { imageReader?.close() } catch (_: Throwable) {}
+        val prevReader = imageReader
         imageReader = null
 
         activeCapW = capW
@@ -258,16 +256,38 @@ class ScreenCaptureService : Service() {
             }
         }, handler)
 
-        virtualDisplay = projection.createVirtualDisplay(
-            "NavidClassLiveMirror",
-            capW,
-            capH,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            handler
-        )
+        val existingDisplay = virtualDisplay
+        if (existingDisplay != null) {
+            // Android 14/15 safe rotation: resize existing VirtualDisplay & swap Surface without re-calling createVirtualDisplay
+            try {
+                existingDisplay.resize(capW, capH, density)
+                existingDisplay.surface = reader.surface
+            } catch (_: Throwable) {
+                try { existingDisplay.release() } catch (_: Throwable) {}
+                virtualDisplay = projection.createVirtualDisplay(
+                    "NavidClassLiveMirror",
+                    capW,
+                    capH,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    handler
+                )
+            }
+        } else {
+            virtualDisplay = projection.createVirtualDisplay(
+                "NavidClassLiveMirror",
+                capW,
+                capH,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+        }
+        try { prevReader?.close() } catch (_: Throwable) {}
     }
 
     private fun acquireWakeLock() {
