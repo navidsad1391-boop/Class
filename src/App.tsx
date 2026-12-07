@@ -1,3 +1,4 @@
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { IS_STATIC_MODE } from './utils/api';
 import { AuthProvider } from './context/AuthContext';
@@ -24,10 +25,68 @@ import { BillingTab } from './pages/dashboard/BillingTab';
 import { EnterpriseTab } from './pages/dashboard/EnterpriseTab';
 import { SupportTab } from './pages/dashboard/SupportTab';
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'خطای غیرمنتظره در نمایش صفحه' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[NavidClass UI Error]', error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          dir="rtl"
+          className="min-h-screen bg-[#050a14] text-slate-100 flex items-center justify-center p-6"
+        >
+          <div className="max-w-md w-full p-7 rounded-3xl border border-rose-500/35 bg-[#0b1222] text-center space-y-4 shadow-2xl">
+            <h2 className="text-lg font-black text-rose-300">خطا در نمایش صفحه کلاس</h2>
+            <p className="text-xs text-slate-300 leading-6">
+              یک خطای موقت رخ داد. لطفاً صفحه را مجدداً بارگذاری کنید تا بدون قطع اطلاعات دوباره وارد شوید.
+            </p>
+            <div dir="ltr" className="text-[10px] font-mono text-slate-400 bg-black/40 rounded-xl p-2.5 break-all border border-white/10">
+              {this.state.message}
+            </div>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+              >
+                بارگذاری مجدد
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' });
+                  window.location.hash = IS_STATIC_MODE ? '#/' : '';
+                  if (!IS_STATIC_MODE) window.location.href = '/';
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold cursor-pointer"
+              >
+                صفحه اصلی
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   const Router = IS_STATIC_MODE ? HashRouter : BrowserRouter;
   return (
-    <Router>
+    <AppErrorBoundary>
+      <Router>
       <BrandingProvider>
         <AuthProvider>
           <ToastProvider>
@@ -60,7 +119,8 @@ export function App() {
           </ToastProvider>
         </AuthProvider>
       </BrandingProvider>
-    </Router>
+      </Router>
+    </AppErrorBoundary>
   );
 }
 export default App;
