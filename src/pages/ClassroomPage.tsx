@@ -755,7 +755,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const webrtcStableSinceRef = useRef<Map<string, number>>(new Map());
   // Always-accessible floating quick-permissions drawer & compact toolbar menus (0 features removed!)
   const [permDrawerOpen, setPermDrawerOpen] = useState(false);
-  const [permDrawerHideNames, setPermDrawerHideNames] = useState(true);
+  // Teacher & Admin see attendee names by default (optional eye toggle to mask during screen share);
+  // regular users never have access to this drawer or other attendees' names.
+  const [permDrawerHideNames, setPermDrawerHideNames] = useState(false);
   const [stageToolsOpen, setStageToolsOpen] = useState(false);
   const [moreDockOpen, setMoreDockOpen] = useState(false);
   // True online participant count for mega-rooms (>250..5,000 users) + global long-distance network presets
@@ -1840,11 +1842,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             playGentleNotificationChime();
           }
           const previewLabel =
-            msg.senderRole === 'host'
+            isModeratorRef.current || msg.senderRole === 'host'
               ? msg.senderName
-              : isPriv
-                ? 'پیام خصوصی جدید'
-                : 'پیام جدید در چت';
+              : msg.senderRole === 'operator'
+                ? 'ادمین'
+                : isPriv
+                  ? 'پیام خصوصی جدید'
+                  : 'پیام جدید در چت';
           const previewText = msg.text || (msg.fileName ? `📎 ${msg.fileName}` : 'پیام جدید');
           setChatPreview({ label: previewLabel, text: previewText.slice(0, 80), isPrivate: isPriv });
           if (chatPreviewTimerRef.current) window.clearTimeout(chatPreviewTimerRef.current);

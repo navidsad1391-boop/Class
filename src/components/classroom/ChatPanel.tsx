@@ -429,10 +429,16 @@ export function ChatPanel({
                 );
               }
               const priv = isPrivateMsg(m);
+              const visibleSender =
+                isModerator || isMe || m.senderRole === 'host'
+                  ? m.senderName
+                  : m.senderRole === 'operator'
+                    ? 'ادمین'
+                    : 'شرکت‌کننده';
               return (
                 <div key={m.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                   <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mb-0.5 px-1">
-                    <span className="font-bold text-slate-300">{m.senderName}</span>
+                    <span className="font-bold text-slate-300">{visibleSender}</span>
                     {(m.senderRole === 'host' || m.senderRole === 'operator') && (
                       <span className="px-1 py-0 rounded bg-cyan-500/20 text-cyan-300 text-[9px]">{roleLabel(m.senderRole)}</span>
                     )}
@@ -444,7 +450,7 @@ export function ChatPanel({
                         }}
                         className="px-1 rounded bg-amber-500/20 text-amber-300 text-[9px] cursor-pointer"
                       >
-                        خصوصی {isMe ? `به ${m.privateToName || 'مدرس'}` : isModerator ? '(پاسخ)' : 'از مدرس'}
+                        خصوصی {isMe ? `به ${isModerator ? m.privateToName || 'مدرس' : 'مدرس'}` : isModerator ? '(پاسخ)' : 'از مدرس'}
                       </button>
                     )}
                     <span>{formatTimeFa(m.timestamp)}</span>
@@ -467,7 +473,7 @@ export function ChatPanel({
                           type="button"
                           onClick={() =>
                             setReplyTo({
-                              sender: m.senderRole === 'host' ? m.senderName : m.senderName,
+                              sender: visibleSender,
                               snippet: m.text.replace(/\s+/g, ' ').slice(0, 36),
                             })
                           }
@@ -479,7 +485,7 @@ export function ChatPanel({
                         {isModerator && !priv && (
                           <button
                             type="button"
-                            onClick={() => setPinnedMsg({ id: m.id, text: m.text.slice(0, 120), sender: m.senderName })}
+                            onClick={() => setPinnedMsg({ id: m.id, text: m.text.slice(0, 120), sender: visibleSender })}
                             title="سنجاق کردن در بالای چت"
                             className="inline-flex items-center gap-0.5 hover:underline cursor-pointer"
                           >
@@ -620,7 +626,11 @@ export function ChatPanel({
               <div key={item.id} className={`p-3 rounded-xl border ${item.answered ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-white/10 bg-white/5'}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-[10px] text-slate-400">{item.authorName}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {isModerator || participants.find((u) => u.name === item.authorName)?.role === 'host'
+                        ? item.authorName
+                        : 'شرکت‌کننده'}
+                    </div>
                     <p className="font-medium text-slate-100 mt-0.5 leading-5">{item.question}</p>
                   </div>
                   <button
