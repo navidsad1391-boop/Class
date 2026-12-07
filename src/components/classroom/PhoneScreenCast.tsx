@@ -37,6 +37,9 @@ import {
 } from 'lucide-react';
 import { toFaDigits } from '../../utils/format';
 import {
+  detectDevicePlatform,
+  hasAndroidMediaProjectionBridge,
+  openAndroidWirelessDisplayIntent,
   supportsSystemAudioHint,
   type MirrorQualityPreset,
   type ScreenCaptureErrorCode,
@@ -400,6 +403,33 @@ export function PhoneScreenCastModal({
                         باز کردن کلاس در تب جدید
                       </button>
                     )}
+                    {permissionFeedback.code === 'NOT_SUPPORTED_BROWSER' &&
+                      (detectDevicePlatform() === 'samsung' ||
+                        detectDevicePlatform() === 'xiaomi' ||
+                        detectDevicePlatform() === 'android') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openAndroidWirelessDisplayIntent()}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Cast className="w-3.5 h-3.5" />
+                            {detectDevicePlatform() === 'samsung'
+                              ? 'باز کردن Smart View / Cast سامسونگ'
+                              : detectDevicePlatform() === 'xiaomi'
+                                ? 'باز کردن Cast / ارسال بی‌سیم شیائومی'
+                                : 'باز کردن Cast اندروید'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onShareCameraAsStage('environment')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            دوربین پشت روی صفحه (زنده)
+                          </button>
+                        </>
+                      )}
                     {(permissionFeedback.code === 'PERMISSION_DENIED' ||
                       permissionFeedback.code === 'GESTURE_REQUIRED' ||
                       permissionFeedback.code === 'HARDWARE_BUSY' ||
@@ -420,8 +450,26 @@ export function PhoneScreenCastModal({
                 <div className="p-2.5 rounded-xl bg-slate-950/60 border border-white/10 text-[10px] text-slate-300 leading-5 flex items-start gap-2">
                   <Info className="w-3.5 h-3.5 text-cyan-300 shrink-0 mt-0.5" />
                   <span>
-                    مرورگر فعلی شما API استاندارد <code dir="ltr" className="text-cyan-200">getDisplayMedia</code> را گزارش نکرده است (مثلاً Chrome/Firefox اندروید یا iOS زیر ۲۷). همچنان می‌توانید دکمه بالا را بزنید تا بررسی کامل مجوز انجام شود، یا از <b>دوربین زنده</b>، <b>Cast تلویزیون</b>، <b>عکس/وب/PDF</b> یا <b>QR روی لپ‌تاپ</b> استفاده کنید.
+                    {detectDevicePlatform() === 'samsung' ? (
+                      <>
+                        <b>گوشی سامسونگ:</b> رابط <code dir="ltr" className="text-cyan-200">MediaProjection</code> در سایت آماده است، اما مرورگرهای اندروید (Chrome / Samsung Internet) به وب‌سایت‌ها اجازه باز کردن مستقیم آن را نمی‌دهند (نیاز به اپ اندروید یا لپ‌تاپ ویندوز دارد). برای تلویزیون از <b>Smart View / Cast</b> و برای کلاس از <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                      </>
+                    ) : detectDevicePlatform() === 'xiaomi' ? (
+                      <>
+                        <b>گوشی شیائومی:</b> رابط <code dir="ltr" className="text-cyan-200">MediaProjection</code> در سایت آماده است، اما مرورگرهای اندروید (Chrome / Mi Browser) به وب‌سایت‌ها اجازه باز کردن مستقیم آن را نمی‌دهند (نیاز به اپ اندروید یا لپ‌تاپ ویندوز دارد). برای تلویزیون از <b>Cast / ارسال بی‌سیم</b> و برای کلاس از <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                      </>
+                    ) : (
+                      <>
+                        مرورگر فعلی API استاندارد <code dir="ltr" className="text-cyan-200">getDisplayMedia</code> را ارائه نمی‌دهد (پل <code dir="ltr" className="text-emerald-200">MediaProjection</code> برای اپ اندروید فعال است). همچنان می‌توانید دکمه بالا را بزنید تا بررسی مجوز انجام شود، یا از <b>دوربین زنده</b>، <b>Cast تلویزیون</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                      </>
+                    )}
                   </span>
+                </div>
+              )}
+              {hasAndroidMediaProjectionBridge() && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-[10px] text-emerald-200 font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>مجوز بومی اندروید (MediaProjection) متصل است — با زدن دکمه بالا پنجره سیستم باز می‌شود.</span>
                 </div>
               )}
             </div>

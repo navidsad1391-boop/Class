@@ -120,6 +120,7 @@ import {
 import {
   hasDisplayCaptureApi,
   hasWirelessTvCastApi,
+  notifyAndroidBridgeStop,
   requestDisplayCaptureStream,
   triggerWirelessTvCast,
 } from '../utils/screenCapture';
@@ -146,6 +147,42 @@ const REACTIONS = ['👍', '👏', '❤️', '🎉', '🤔', '🔥', '✅'];
 // Hybrid mesh cap: up to 12 direct WebRTC peers per teacher/speaker; peer #13..#500 auto-use single-uplink multiplexed relay
 // so a 40-student class (or 20×40 = 800 concurrent classes!) never chokes the teacher's uplink or CPU!
 const MAX_DIRECT_WEBRTC_PEERS = 12;
+
+// Isolated 1-second timer components so ticking clocks NEVER re-render the entire ClassroomPage tree!
+const LiveElapsedClock = memo(function LiveElapsedClock({ active }: { active: boolean }) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return <>{formatDuration(sec)}</>;
+});
+
+const LiveRecClock = memo(function LiveRecClock({
+  active,
+  startedAtRef,
+}: {
+  active: boolean;
+  startedAtRef: React.MutableRefObject<number>;
+}) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setSec(0);
+      return;
+    }
+    const update = () =>
+      setSec(startedAtRef.current > 0 ? Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)) : 0);
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [active, startedAtRef]);
+  return <>{formatDuration(sec)}</>;
+});
 
 // Hidden audio element for remote participants (tracks autoplay blocks + recovers cleanly on addtrack / unmute!)
 const RemoteAudioPlayer = memo(function RemoteAudioPlayer({
@@ -439,10 +476,9 @@ const VideoStreamTile = memo(function VideoStreamTile({
         </div>
       )}
 
-      {isScreen && (nativeVideoVisible || showingFallback || frozenFrameUrl) && (
-        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-slate-950/80 border border-cyan-400/45 text-cyan-200 font-black text-[9.5px] pointer-events-none flex items-center gap-1 backdrop-blur-sm">
-          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
-          {frozenFrameUrl ? 'تصویر ثابت' : 'LIVE MIRROR'}
+      {isScreen && frozenFrameUrl && (
+        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-slate-950/80 border border-amber-400/45 text-amber-200 font-black text-[9.5px] pointer-events-none backdrop-blur-sm">
+          تصویر ثابت
         </span>
       )}
 
@@ -564,6 +600,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     tab: 'create',
   });
   const [mobileShareModalOpen, setMobileShareModalOpen] = useState(false);
+  const mobileShareModalOpenRef = useRef(false);
+  mobileShareModalOpenRef.current = mobileShareModalOpen;
+  const [castBannerDismissed, setCastBannerDismissed] = useState(false);
   const [screenPermFeedback, setScreenPermFeedback] = useState<ScreenPermissionFeedback | null>(null);
   const [phoneCastSlides, setPhoneCastSlides] = useState<PhoneCastSlide[] | null>(null);
   const [spotlightSocketId, setSpotlightSocketId] = useState<string | null>(null);
@@ -574,6 +613,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const prevSelfPermsRef = useRef<{ mic: boolean; cam: boolean; screen: boolean; board: boolean } | null>(null);
   const lastPermPopupAtRef = useRef(0);
   const prevScreenOnSidsRef = useRef<Set<string>>(new Set());
+  const lastStageNoticeKeyRef = useRef('');
+  const lastScreenMuteToastAtRef = useRef(0);
   const followLockRef = useRef(true);
   const noticeTimerRef = useRef<number | null>(null);
   followLockRef.current = followLock;
@@ -586,8 +627,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [soundMuted, setSoundMuted] = useState(false);
   const soundMutedRef = useRef(false);
   soundMutedRef.current = soundMuted;
-  const [classElapsedSec, setClassElapsedSec] = useState(0);
-  const [micLevel, setMicLevel] = useState(0);
+  // Direct DOM ref for real-time mic VU bar (ZERO React re-renders per second instead of 7x/sec full-page renders!)
+  const micLevelBarRef = useRef<HTMLSpanElement | null>(null);
+  const setMicLevelDom = useCallback((pct: number) => {
+    const el = micLevelBarRef.current;
+    if (el) el.style.width = `${Math.max(8, Math.min(100, Math.round(pct)))}%`;
+  }, []);
   const [broadcastMenuOpen, setBroadcastMenuOpen] = useState(false);
   const [chatPreview, setChatPreview] = useState<{ label: string; text: string; isPrivate: boolean } | null>(null);
   const chatPreviewTimerRef = useRef<number | null>(null);
@@ -736,7 +781,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   // Recording state (Cloud 720p + Separate Audio Track + Client Local)
   const [isRecording, setIsRecording] = useState(false);
   const [recordingBy, setRecordingBy] = useState('');
-  const [recSeconds, setRecSeconds] = useState(0);
   const [recUploading, setRecUploading] = useState(false);
   const [recMenuOpen, setRecMenuOpen] = useState(false);
   const recModeRef = useRef<'cloud' | 'local'>('cloud');
@@ -909,16 +953,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           const getBp = (s as RoomSocketLike).getMediaBackpressure;
           const buffered = typeof getBp === 'function' ? getBp() : 0;
 
-          // If uplink buffer is genuinely congested (>38KB queued), skip this video frame so audio stays instant!
-          if (buffered <= 38_000) {
+          // If uplink buffer is genuinely congested (>28KB queued), skip this video frame so audio stays instant!
+          if (buffered <= 28_000) {
             if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
-              const highLoad = buffered > 16_000 || longDistanceRef.current;
+              const highLoad = buffered > 14_000 || longDistanceRef.current;
               const data = captureVideoElementFrame(
                 hiddenLocalVideoRef.current,
                 canvas,
                 highLoad ? 192 : 256,
-                highLoad ? 0.30 : 0.40,
-                highLoad ? 11_000 : 20_000
+                highLoad ? 0.30 : 0.38,
+                highLoad ? 10_500 : 18_000
               );
               if (data) {
                 camFrameSeqRef.current++;
@@ -927,20 +971,20 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
               const now = Date.now();
-              const screenMinGap = longDistanceRef.current ? 550 : 380;
+              const screenMinGap = longDistanceRef.current ? 480 : 300;
               if (now - lastScreenSentAtRef.current >= screenMinGap) {
                 const data = captureVideoElementFrame(
                   localScreenCaptureVideoRef.current,
                   canvas,
                   longDistanceRef.current ? 448 : 640,
-                  longDistanceRef.current ? 0.42 : 0.50,
-                  longDistanceRef.current ? 18_000 : 28_000
+                  longDistanceRef.current ? 0.40 : 0.48,
+                  longDistanceRef.current ? 17_000 : 25_000
                 );
                 if (data) {
-                  // Skip resending identical static slide/screen frames unless 2.2s elapsed
+                  // Skip resending identical static slide/screen frames unless 2.5s elapsed
                   const mid = Math.floor(data.length / 2);
                   const sig = `${data.length}:${data.slice(40, 88)}:${data.slice(mid, mid + 48)}:${data.slice(-48)}`;
-                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2200) {
+                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2500) {
                     lastScreenSigRef.current = sig;
                     lastScreenSentAtRef.current = now;
                     screenFrameSeqRef.current++;
@@ -951,10 +995,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
           }
 
-          // Smooth ~300ms (~3.3fps) when clear; smoothly back off under cellular congestion
+          // Smooth ~240ms (~4.1fps) when clear; smoothly back off under cellular congestion
           const onlyScreen = !cur.camOn && cur.screenOn;
           const nextDelay =
-            buffered > 38_000 ? 740 : buffered > 16_000 ? 480 : onlyScreen ? 400 : 300;
+            buffered > 28_000 ? 640 : buffered > 14_000 ? 400 : onlyScreen ? 300 : 240;
           fallbackFrameTimerRef.current = window.setTimeout(tick, nextDelay);
         };
         tick();
@@ -987,7 +1031,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (!s || !cur?.micOn || fallbackCamSubsRef.current.size === 0) return;
             s.emit('media:audio-chunk', chunk);
           },
-          (lvl) => setMicLevel(lvl)
+          (lvl) => setMicLevelDom(lvl)
         );
       }
     } else if (stopVoiceCaptureRef.current) {
@@ -996,7 +1040,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       voiceCaptureTrackIdRef.current = null;
       setVoiceCaptureActive(false);
     }
-  }, []);
+  }, [setMicLevelDom]);
 
   const loadFiles = useCallback(async (rid?: number) => {
     try {
@@ -1022,6 +1066,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     const key = `${remoteSocketId}:${streamType}`;
     const existing = peersRef.current.get(key);
     if (existing) existing.close();
+    const pendingTimer = iceBatchTimersRef.current.get(key);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      iceBatchTimersRef.current.delete(key);
+    }
+    iceBatchQueuesRef.current.delete(key);
     pendingIceRef.current.delete(key);
     iceRestartedRef.current.delete(key);
 
@@ -1543,8 +1593,25 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         if (data.participant.role === 'host') {
           toast(`برگزارکننده (${data.participant.name}) وارد کلاس شد.`, 'info');
         }
-        if (localCamRef.current) createPeer(data.participant.socketId, 'cam', true);
-        if (localScreenRef.current) createPeer(data.participant.socketId, 'screen', true);
+        // Respect MAX_DIRECT_WEBRTC_PEERS cap so large classes NEVER spawn 50+ simultaneous WebRTC peers & melt CPU/uplink!
+        const isPriorityJoiner =
+          data.participant.role === 'host' ||
+          data.participant.role === 'operator' ||
+          data.participant.canMic ||
+          data.participant.canCam;
+        const countActiveTypePeers = (st: 'cam' | 'screen') => {
+          let c = 0;
+          for (const [k, pc] of peersRef.current.entries()) {
+            if (k.endsWith(`:${st}`) && pc.connectionState !== 'closed' && pc.connectionState !== 'failed') c++;
+          }
+          return c;
+        };
+        if (localCamRef.current && (isPriorityJoiner || countActiveTypePeers('cam') < MAX_DIRECT_WEBRTC_PEERS)) {
+          createPeer(data.participant.socketId, 'cam', true);
+        }
+        if (localScreenRef.current && (isPriorityJoiner || countActiveTypePeers('screen') < MAX_DIRECT_WEBRTC_PEERS)) {
+          createPeer(data.participant.socketId, 'screen', true);
+        }
       });
 
       socket.on('room:user-left', (data: { socketId: string; participants: LiveParticipant[]; totalParticipants?: number; activeVideos: number; globalOnline: number }) => {
@@ -1559,6 +1626,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             pc.close();
             peersRef.current.delete(k);
           }
+          const bt = iceBatchTimersRef.current.get(k);
+          if (bt) {
+            clearTimeout(bt);
+            iceBatchTimersRef.current.delete(k);
+          }
+          iceBatchQueuesRef.current.delete(k);
+          webrtcStableSinceRef.current.delete(k);
+          peerCreatedAtRef.current.delete(k);
           pendingIceRef.current.delete(k);
           iceRestartedRef.current.delete(k);
           remoteSdpSessRef.current.delete(k);
@@ -1658,7 +1733,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           if (!p.camOn) frameBusRef.current?.clear(`${p.socketId}:cam`);
         }
 
-        // Auto-snap students directly onto any NEWLY started remote phone/desktop screen share!
+        // Auto-snap students quietly onto any NEWLY started remote screen share (no repetitive top banner!)
         const nextScreenSids = new Set(data.participants.filter((u) => u.screenOn).map((u) => u.socketId));
         for (const u of data.participants) {
           if (u.screenOn && u.socketId !== socket.id && !prevScreenOnSidsRef.current.has(u.socketId)) {
@@ -1669,13 +1744,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             if (typeof window !== 'undefined' && window.innerWidth < 768 && sideTabRef.current !== 'chat') {
               setSidebarOpen(false);
             }
-            if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-            setTeacherStageNotice(
-              u.role === 'host'
-                ? `📺 ${u.name} آینه‌سازی زنده صفحه را شروع کرد`
-                : '📺 اشتراک زنده صفحه شروع شد'
-            );
-            noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 4000);
           }
         }
         prevScreenOnSidsRef.current = nextScreenSids;
@@ -1824,10 +1892,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
       });
 
-      const flashStageNotice = (msg: string) => {
+      const flashStageNotice = (msg: string, key?: string) => {
+        const dedupeKey = key || msg;
+        if (lastStageNoticeKeyRef.current === dedupeKey) return;
+        lastStageNoticeKeyRef.current = dedupeKey;
         if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
         setTeacherStageNotice(msg);
-        noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 3800);
+        noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 2200);
       };
 
       const applySyncedStage = (sl: SlideState, force = false) => {
@@ -1842,16 +1913,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
         const byName = sl.updatedBy || 'برگزارکننده';
         const keepChatOpen = sideTabRef.current === 'chat';
+        const stageSig = `${sl.mode}|${sl.layout || 'stage'}|${sl.spotlightSocketId || ''}|${sl.fileUrl || ''}|${sl.page || 1}|${sl.magicBoardOverlay ? 1 : 0}`;
         if (sl.mode === 'gallery' || sl.layout === 'gallery') {
           setLayout('gallery');
           setSpotlightSocketId(null);
-          flashStageNotice(`👥 ${byName} نمای دوربین‌ها را فعال کرد`);
+          flashStageNotice(`👥 ${byName} نمای دوربین‌ها را فعال کرد`, stageSig);
         } else if (sl.mode === 'screen') {
-          setLayout('stage');
-          setHideSharedScreen(false);
-          setSpotlightSocketId(null);
-          if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
-          flashStageNotice(`📺 ${byName} آینه‌سازی صفحه را شروع کرد`);
+          // Only snap silently to screen when someone is ACTUALLY sharing (never show repeated top sharing banner!)
+          const anyActiveScreen = participantsRef.current.some((u) => u.screenOn);
+          if (anyActiveScreen) {
+            setLayout('stage');
+            setHideSharedScreen(false);
+            setSpotlightSocketId(null);
+            if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
+          }
+          lastStageNoticeKeyRef.current = stageSig;
+          setTeacherStageNotice(null);
         } else if (sl.spotlightSocketId) {
           setLayout('stage');
           setHideSharedScreen(true);
@@ -1861,7 +1938,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           flashStageNotice(
             spObj?.role === 'host'
               ? `⭐ دوربین برگزارکننده (${spObj.name}) تمام‌صفحه شد`
-              : '⭐ نمای دوربین تمام‌صفحه شد'
+              : '⭐ نمای دوربین تمام‌صفحه شد',
+            stageSig
           );
         } else if (sl.mode === 'whiteboard') {
           setLayout('stage');
@@ -1869,7 +1947,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           setHideSharedScreen(true);
           setSpotlightSocketId(null);
           if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
-          flashStageNotice(`✏️ ${byName} تخته سفید را باز کرد`);
+          flashStageNotice(`✏️ ${byName} تخته سفید را باز کرد`, stageSig);
         } else {
           setLayout('stage');
           setStageTab('slides');
@@ -1877,13 +1955,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           setSpotlightSocketId(null);
           if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
           if (sl.mode === 'web') {
-            flashStageNotice(`🌐 ${byName} صفحه وب «${sl.fileName || ''}» را باز کرد`);
+            flashStageNotice(`🌐 ${byName} صفحه وب «${sl.fileName || ''}» را باز کرد`, stageSig);
           } else if (sl.magicBoardOverlay) {
-            flashStageNotice(`✨ ${byName} تخته جادویی روی اسلاید را فعال کرد`);
+            flashStageNotice(`✨ ${byName} تخته جادویی روی اسلاید را فعال کرد`, stageSig);
           } else if (sl.mode === 'media') {
-            flashStageNotice(`🎬 ${byName} فایل رسانه‌ای «${sl.fileName}» را پخش کرد`);
+            flashStageNotice(`🎬 ${byName} فایل رسانه‌ای «${sl.fileName}» را پخش کرد`, stageSig);
           } else if (sl.fileName) {
-            flashStageNotice(`📄 ${byName} اسلاید «${sl.fileName}» (ص ${toFaDigits(sl.page || 1)}) را باز کرد`);
+            flashStageNotice(`📄 ${byName} اسلاید «${sl.fileName}» (ص ${toFaDigits(sl.page || 1)}) را باز کرد`, stageSig);
           }
         }
       };
@@ -1973,6 +2051,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
 
       socket.on('rec:status', (d: { isRecording: boolean; recordingBy: string }) => {
+        if (d.isRecording && !recStartRef.current) recStartRef.current = Date.now();
+        if (!d.isRecording) recStartRef.current = 0;
         setIsRecording(d.isRecording);
         setRecordingBy(d.recordingBy);
       });
@@ -2333,7 +2413,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     setStageCamMirror(false);
     setStageCamTorch(false);
     setStageCamFrozenUrl(null);
-    setMicLevel(0);
+    setMicLevelDom(0);
+    setTeacherStageNotice(null);
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    prevScreenOnSidsRef.current.clear();
+    lastStageNoticeKeyRef.current = '';
     mediaBusyRef.current = false;
     setRemoteStreams({});
     setRemoteScreens({});
@@ -2428,28 +2515,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     syncFallbackPublisher();
   }, [self?.micOn, self?.camOn, self?.screenOn, syncFallbackPublisher]);
 
-  // Live Class Elapsed Timer (ticks cleanly while classStarted === true)
-  useEffect(() => {
-    if (!joined || !classStarted) {
-      setClassElapsedSec(0);
-      return;
-    }
-    const id = window.setInterval(() => setClassElapsedSec((s) => s + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [joined, classStarted]);
-
-  // Real-time Microphone Audio VU Level Meter (lets teacher immediately verify live voice!)
-  // NOTE: When fallback voice capture is already active, it drives `setMicLevel` from the SAME AudioContext
+  // Real-time Microphone Audio VU Level Meter driven directly on DOM ref (ZERO ClassroomPage re-renders!)
+  // NOTE: When fallback voice capture is already active, it drives `setMicLevelDom` from the SAME AudioContext
   // so mobile Chrome/Safari never opens 2 competing AudioContexts on the microphone track!
   useEffect(() => {
     if (!joined || !self?.micOn) {
-      setMicLevel(0);
+      setMicLevelDom(0);
       return;
     }
     if (voiceCaptureActive) return;
     const aTrack = localCamRef.current?.getAudioTracks().find((t) => t.readyState === 'live' && t.enabled);
     if (!aTrack) {
-      setMicLevel(0);
+      setMicLevelDom(0);
       return;
     }
     const AudioCtx =
@@ -2472,17 +2549,17 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           sum += v * v;
         }
         const rms = Math.sqrt(sum / bins.length);
-        setMicLevel(Math.min(100, Math.round(rms * 380)));
-      }, 150);
+        setMicLevelDom(Math.min(100, Math.round(rms * 380)));
+      }, 160);
     } catch {
-      setMicLevel(0);
+      setMicLevelDom(0);
     }
     return () => {
       if (timer) window.clearInterval(timer);
       if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
-      setMicLevel(0);
+      setMicLevelDom(0);
     };
-  }, [joined, self?.micOn, localCamStream, voiceCaptureActive]);
+  }, [joined, self?.micOn, localCamStream, voiceCaptureActive, setMicLevelDom]);
 
   // Handy desktop keyboard shortcuts: M = mic, V = cam, C = open/close Chat (ignored while typing!)
   const shortcutHandlersRef = useRef({ mic: () => {}, cam: () => {} });
@@ -2990,7 +3067,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         voiceCaptureTrackIdRef.current = null;
         setVoiceCaptureActive(false);
       }
-      setMicLevel(0);
+      setMicLevelDom(0);
       socket.emit('media:toggle', { kind: 'mic', enabled: false });
       syncFallbackPublisher();
       return;
@@ -3100,7 +3177,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         voiceCaptureTrackIdRef.current = null;
         setVoiceCaptureActive(false);
       }
-      setMicLevel(0);
+      setMicLevelDom(0);
       const liveVid = localCamRef.current?.getVideoTracks().filter((t) => t.readyState === 'live') || [];
       localCamRef.current = liveVid.length > 0 ? new MediaStream(liveVid) : null;
       if (liveVid.length > 0 && localCamRef.current) setLocalCamStream(localCamRef.current);
@@ -3120,11 +3197,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         voiceCaptureTrackIdRef.current = null;
         setVoiceCaptureActive(false);
       }
-      setMicLevel(0);
+      setMicLevelDom(0);
       peersRef.current.forEach((pc, key) => {
         if (key.endsWith(':cam')) {
           pc.close();
           peersRef.current.delete(key);
+          const bt = iceBatchTimersRef.current.get(key);
+          if (bt) {
+            clearTimeout(bt);
+            iceBatchTimersRef.current.delete(key);
+          }
+          iceBatchQueuesRef.current.delete(key);
+          remoteSdpSessRef.current.delete(key);
         }
       });
       if (cur.camOn) socket.emit('media:toggle', { kind: 'cam', enabled: false });
@@ -3291,15 +3375,21 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         message: result.message || 'دریافت مجوز آینه‌سازی صفحه انجام نشد.',
         detail: result.detail,
       };
+      // If user simply pressed Cancel on the OS picker from the 1-tap button, stay quiet & don't pop the modal over their class!
+      if (result.code === 'PERMISSION_DENIED' && !mobileShareModalOpenRef.current) {
+        toast(fb.message, 'info');
+        return;
+      }
       setScreenPermFeedback(fb);
       setMobileShareModalOpen(true);
-      toast(fb.message, result.code === 'PERMISSION_DENIED' ? 'info' : 'error');
+      // Avoid duplicate stacked toast when the exact same message is already shown inline inside the open modal!
       return;
     }
 
     const stream = result.stream;
     setScreenPermFeedback(null);
     setMobileShareModalOpen(false);
+    setCastBannerDismissed(true);
     unlockRemoteAudio();
 
     socket.emit('media:toggle', { kind: 'screen', enabled: true }, (res: { ok: boolean; error?: string }) => {
@@ -3333,18 +3423,36 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.onmute = () => {
-          toast('⏸️ تصویر آینه‌سازی موقتاً توسط سیستم متوقف شد (در صورت رفتن به پس‌زمینه، پس از بازگشت ادامه می‌یابد).', 'info');
+          const now = Date.now();
+          if (now - lastScreenMuteToastAtRef.current < 20_000) return;
+          lastScreenMuteToastAtRef.current = now;
+          toast('⏸️ تصویر صفحه موقتاً متوقف شد و پس از بازگشت ادامه می‌یابد.', 'info');
         };
         videoTrack.onended = () => {
           localScreenRef.current = null;
           setLocalScreenStream(null);
+          notifyAndroidBridgeStop();
           peersRef.current.forEach((pc, key) => {
             if (key.endsWith(':screen')) {
               pc.close();
               peersRef.current.delete(key);
+              const bt = iceBatchTimersRef.current.get(key);
+              if (bt) {
+                clearTimeout(bt);
+                iceBatchTimersRef.current.delete(key);
+              }
+              iceBatchQueuesRef.current.delete(key);
+              remoteSdpSessRef.current.delete(key);
             }
           });
           socket.emit('media:toggle', { kind: 'screen', enabled: false });
+          if (canPresent && slideRef.current.mode === 'screen') {
+            emitStageSync({
+              mode: stageTabRef.current === 'whiteboard' ? 'whiteboard' : slideRef.current.fileUrl ? 'slides' : 'builtin',
+              layout: 'stage',
+              spotlightSocketId: null,
+            });
+          }
           syncFallbackPublisher();
         };
       }
@@ -3372,16 +3480,36 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     setStageCamMirror(false);
     setStageCamTorch(false);
     setStageCamFrozenUrl(null);
-    localScreenRef.current?.getTracks().forEach((t) => t.stop());
+    localScreenRef.current?.getTracks().forEach((t) => {
+      t.onended = null;
+      t.onmute = null;
+      t.stop();
+    });
     localScreenRef.current = null;
     setLocalScreenStream(null);
+    notifyAndroidBridgeStop();
     peersRef.current.forEach((pc, key) => {
       if (key.endsWith(':screen')) {
         pc.close();
         peersRef.current.delete(key);
+        const bt = iceBatchTimersRef.current.get(key);
+        if (bt) {
+          clearTimeout(bt);
+          iceBatchTimersRef.current.delete(key);
+        }
+        iceBatchQueuesRef.current.delete(key);
+        remoteSdpSessRef.current.delete(key);
       }
     });
     socket?.emit('media:toggle', { kind: 'screen', enabled: false });
+    // Reset stale `slide.mode === 'screen'` so late joiners & reconnect sync-res NEVER inherit a phantom screen-share state!
+    if (canPresent && slideRef.current.mode === 'screen') {
+      emitStageSync({
+        mode: stageTabRef.current === 'whiteboard' ? 'whiteboard' : slideRef.current.fileUrl ? 'slides' : 'builtin',
+        layout: 'stage',
+        spotlightSocketId: null,
+      });
+    }
     syncFallbackPublisher();
   };
 
@@ -3517,7 +3645,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     const cur = selfRef.current || self;
     if (!socketRef.current || !cur) return;
     const mod = cur.role === 'host' || cur.role === 'operator';
-    if (cur.screenOn || phoneCastSlides) {
+    if (cur.screenOn || localScreenRef.current || phoneCastSlides) {
       unlockRemoteAudio();
       stopActiveScreenShare();
       return;
@@ -3935,10 +4063,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       }
 
       recStartRef.current = Date.now();
-      setRecSeconds(0);
-      recTimerRef.current = window.setInterval(() => {
-        setRecSeconds(Math.floor((Date.now() - recStartRef.current) / 1000));
-      }, 1000);
 
       toast(
         mode === 'cloud'
@@ -4546,7 +4670,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
               <span>REC 720p</span>
               {recordingBy && <span className="hidden xl:inline text-[10px] text-rose-300/90">({recordingBy})</span>}
-              <span className="font-mono" dir="ltr">{formatDuration(recSeconds)}</span>
+              <span className="font-mono" dir="ltr"><LiveRecClock active={isRecording} startedAtRef={recStartRef} /></span>
             </div>
           )}
           {recUploading && (
@@ -4617,7 +4741,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               dir="ltr"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              {formatDuration(classElapsedSec)}
+              <LiveElapsedClock active={joined && classStarted} />
             </div>
           )}
 
@@ -5420,7 +5544,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (self?.screenOn || phoneCastSlides) {
+                      if (self?.screenOn || localScreenStream || phoneCastSlides) {
                         stopActiveScreenShare();
                         return;
                       }
@@ -5433,13 +5557,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     }}
                     title="ارسال فوری پیام مجوز و آینه‌سازی زنده صفحه (کل صفحه / پنجره / تب)"
                     className={`px-2.5 py-1.5 font-bold flex items-center gap-1 cursor-pointer transition ${
-                      (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
+                      (activeScreenEntry && !hideSharedScreen) || localScreenStream || phoneCastSlides || slide.mode === 'web'
                         ? 'bg-cyan-400 text-slate-950 shadow font-black'
                         : 'text-cyan-300 hover:bg-cyan-500/15'
                     }`}
                   >
                     <Tv className="w-3.5 h-3.5" />
-                    <span>{self?.screenOn || phoneCastSlides ? 'توقف آینه' : 'آینه صفحه'}</span>
+                    <span>{self?.screenOn || localScreenStream || phoneCastSlides ? 'توقف آینه' : 'آینه صفحه'}</span>
                   </button>
                   <button
                     type="button"
@@ -5473,7 +5597,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   <LayoutGrid className="w-3.5 h-3.5" /> دوربین‌ها
                 </button>
               )}
-              {!canPresent && followLock && (
+              {!canPresent && followLock && !(activeScreenEntry && !hideSharedScreen) && (
                 <span className="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-200 font-bold flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   {spotlightSocketId
@@ -5712,19 +5836,30 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
           </div>
 
-          {/* 1-Tap Live Screen-Share Companion Banner when opened with ?cast=1 on teacher's laptop/device */}
-          {searchParams.get('cast') === '1' && canPresent && !self?.screenOn && (
-            <div className="px-3 py-2 rounded-2xl bg-gradient-to-l from-emerald-500/20 to-cyan-500/20 border border-cyan-400/45 flex items-center justify-between gap-2 text-xs shrink-0">
-              <span className="font-bold text-cyan-100">
-                🖥️ آماده پخش زنده صفحه این دستگاه روی کلاس هستید:
+          {/* 1-Tap Live Screen-Share Companion Banner when opened with ?cast=1 on teacher's laptop/device (dismissible!) */}
+          {searchParams.get('cast') === '1' && !castBannerDismissed && canPresent && !self?.screenOn && !localScreenStream && (
+            <div className="px-3 py-1.5 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-cyan-400/40 flex items-center justify-between gap-2 text-xs shrink-0">
+              <span className="font-bold text-cyan-100 truncate">
+                🖥️ آماده پخش زنده صفحه این دستگاه
               </span>
-              <button
-                type="button"
-                onClick={() => void toggleScreen()}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer shrink-0 shadow"
-              >
-                شروع پخش زنده صفحه 🔴
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void toggleScreen()}
+                  className="px-3 py-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer shadow text-[11px]"
+                >
+                  شروع پخش صفحه 🔴
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCastBannerDismissed(true)}
+                  className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+                  title="بستن"
+                  aria-label="بستن"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -5760,10 +5895,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 </div>
               )}
 
-              {/* Live non-blocking toast pill when teacher changes the stage for students */}
-              {teacherStageNotice && (
-                <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-slate-950/95 border border-emerald-400/50 text-emerald-200 text-xs font-black shadow-2xl flex items-center gap-2 whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              {/* Live non-blocking toast pill when teacher switches whiteboard/slides/gallery (never blocks screen sharing!) */}
+              {teacherStageNotice && (!activeScreenEntry || hideSharedScreen) && (
+                <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-slate-950/90 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold shadow-xl flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                   {teacherStageNotice}
                 </div>
               )}
@@ -6483,8 +6618,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           >
             {self?.micOn && (
               <span
-                style={{ width: `${Math.max(8, micLevel)}%` }}
-                className="absolute bottom-0 right-0 h-1 bg-lime-300 transition-all duration-100 pointer-events-none"
+                ref={micLevelBarRef}
+                style={{ width: '8%' }}
+                className="absolute bottom-0 right-0 h-1 bg-lime-300 transition-[width] duration-100 pointer-events-none"
               />
             )}
             {self?.micOn ? <Mic className="w-4 h-4" /> : <MicOff className={`w-4 h-4 ${!canUseMic && myPendingMic ? 'text-amber-300' : 'text-rose-400'}`} />}
@@ -6763,7 +6899,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-rose-600/30 cursor-pointer shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
-              <span className="whitespace-nowrap">توقف ضبط ({formatDuration(recSeconds)})</span>
+              <span className="whitespace-nowrap">توقف ضبط (<LiveRecClock active={isRecording} startedAtRef={recStartRef} />)</span>
             </button>
           )}
 

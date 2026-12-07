@@ -111,8 +111,9 @@ class NostrRelayPool {
     this.onChanged = onChanged;
     this.onPeerChannelOpen = onPeerChannelOpen;
     this.signer = createNostrSigner();
-    // Connect to 6 independent port-443 relays simultaneously so ANY two mobile carriers overlap!
-    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 6);
+    // Connect to 4 independent port-443 relays simultaneously (rotates through all 11 backups on failure)
+    // to keep mobile TLS/CPU lean while guaranteeing overlap across carriers worldwide!
+    this.targetUrls = NOSTR_LIVE_RELAYS.slice(0, 4);
     for (const url of this.targetUrls) this.connectOne(url, 0);
   }
 
@@ -315,6 +316,10 @@ class NostrRelayPool {
       .then((signed) => {
         if (this.closed) return;
         this.seenEventIds.add(signed.id);
+        if (this.seenEventIds.size > 1000) {
+          const oldest = this.seenEventIds.values().next().value;
+          if (oldest) this.seenEventIds.delete(oldest);
+        }
         const frame = JSON.stringify(['EVENT', signed]);
         for (const ws of targets) {
           if (ws.readyState === WebSocket.OPEN && (maxBuf === undefined || (ws.bufferedAmount || 0) <= maxBuf)) {
@@ -1129,12 +1134,18 @@ export function createStaticRoomSocket(): RoomSocketLike {
         if (mCand.some((n) => pickedMqtt.has(n))) covered++;
         if (nCand.some((h) => { const u = nostrPool?.getUrlByHost(h); return u ? pickedNostr.has(u) : false; })) covered++;
 
-        // 1. Add best shared raw-binary MQTT broker (zero Schnorr crypto!)
+        // 1. Add best shared raw-binary MQTT broker (zero Schnorr crypto -> lowest latency & CPU!)
         if (mCand.length > 0 && !mCand.some((n) => pickedMqtt.has(n))) {
           pickedMqtt.add(mCand[0]);
           covered++;
         }
-        // 2. Add best healthy shared port-443 Nostr relay as independent backup path (when preferRedundant or no MQTT)
+        // 2. For redundant voice delivery, prefer a 2nd shared raw-binary MQTT broker FIRST before
+        // spending main-thread CPU on pure-JS secp256k1 Nostr Schnorr signatures!
+        if (preferRedundant && covered < 2 && mCand.length > 1) {
+          if (!pickedMqtt.has(mCand[1])) pickedMqtt.add(mCand[1]);
+          covered++;
+        }
+        // 3. Add best healthy shared port-443 Nostr relay if no MQTT overlap OR voice still wants 2nd path
         if ((covered === 0 || (preferRedundant && covered < 2)) && nCand.length > 0) {
           const u = nostrPool?.getUrlByHost(nCand[0]);
           if (u && !pickedNostr.has(u)) {
@@ -1142,25 +1153,22 @@ export function createStaticRoomSocket(): RoomSocketLike {
             covered++;
           }
         }
-        // 3. If still < 2 paths and we have a 2nd shared Nostr or 2nd shared MQTT, pick one backup
-        if (preferRedundant && covered < 2) {
-          if (nCand.length > 1) {
-            const u2 = nostrPool?.getUrlByHost(nCand[1]);
-            if (u2) {
-              pickedNostr.add(u2);
-              covered++;
-            }
-          } else if (mCand.length > 1) {
-            pickedMqtt.add(mCand[1]);
+        // 4. If still < 2 paths and we have a 2nd shared Nostr relay, use it as backup
+        if (preferRedundant && covered < 2 && nCand.length > 1) {
+          const u2 = nostrPool?.getUrlByHost(nCand[1]);
+          if (u2) {
+            pickedNostr.add(u2);
             covered++;
           }
         }
-        // 4. If no known overlap yet for this subscriber, include top 1 MQTT + top 2 healthy Nostr
+        // 5. If no known overlap yet for this subscriber, prefer MQTT first (+ 1 Nostr only if redundant or no MQTT)
         if (covered === 0) {
           if (myMqtt.length > 0) pickedMqtt.add(myMqtt[0]);
-          for (const h of myNostrHosts.slice(0, 2)) {
-            const u = nostrPool?.getUrlByHost(h);
-            if (u) pickedNostr.add(u);
+          if (myMqtt.length === 0 || preferRedundant) {
+            for (const h of myNostrHosts.slice(0, myMqtt.length > 0 ? 1 : 2)) {
+              const u = nostrPool?.getUrlByHost(h);
+              if (u) pickedNostr.add(u);
+            }
           }
         }
       }
@@ -1216,7 +1224,9 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
       }
 
-      const { mqttNames, nostrUrls } = pickOptimalMediaRelays(to, true);
+      // Audio gets 2 redundant paths (preferring 2 raw-binary MQTT brokers before Nostr signing);
+      // Video uses 1 fast single path (zero redundant upload & zero main-thread Schnorr signing lag when MQTT is up!).
+      const { mqttNames, nostrUrls } = pickOptimalMediaRelays(to, isAudio);
       let anySent = false;
       if (mqttNames.length > 0) {
         if (mqttPool?.publish(frame, { onlyNames: mqttNames, maxBuffered })) anySent = true;
