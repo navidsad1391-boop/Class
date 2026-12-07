@@ -716,12 +716,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return '';
     }
   });
+  const mulawPlayerRef = useRef<MulawAudioJitterPlayer | null>(null);
   const longDistanceRef = useRef(longDistanceMode);
   useEffect(() => {
     longDistanceRef.current = longDistanceMode;
     mulawPlayerRef.current?.setLongDistance(longDistanceMode);
   }, [longDistanceMode]);
-  const mulawPlayerRef = useRef<MulawAudioJitterPlayer | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const localScreenCaptureVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -1146,7 +1146,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           if (shouldInitiateRestart) {
             iceRestartedRef.current.add(key);
             pc.createOffer({ iceRestart: true })
-              .then((offer) => pc.setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current)))
+              .then((offer) =>
+                pc
+                  .setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current))
+                  .catch(() => pc.setLocalDescription(offer))
+              )
               .then(() => {
                 applyLowLatencySenderParams(pc, streamType, peersRef.current.size, longDistanceRef.current);
                 socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
@@ -1159,7 +1163,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
     if (initiator) {
       pc.createOffer()
-        .then((offer) => pc.setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current)))
+        .then((offer) =>
+          pc
+            .setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current))
+            .catch(() => pc.setLocalDescription(offer))
+        )
         .then(() => {
           applyLowLatencySenderParams(pc, streamType, peersRef.current.size, longDistanceRef.current);
           socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
@@ -2032,7 +2040,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
           await flushPendingIce(key, pc);
           const ans = await pc.createAnswer();
-          await pc.setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current));
+          await pc
+            .setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current))
+            .catch(() => pc.setLocalDescription(ans));
           applyLowLatencySenderParams(pc, sType, peersRef.current.size, longDistanceRef.current);
           socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: sType });
         } catch {
@@ -2042,7 +2052,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             await fresh.setRemoteDescription(new RTCSessionDescription(d.sdp));
             await flushPendingIce(key, fresh);
             const ans = await fresh.createAnswer();
-            await fresh.setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current));
+            await fresh
+              .setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current))
+              .catch(() => fresh.setLocalDescription(ans));
             applyLowLatencySenderParams(fresh, sType, peersRef.current.size, longDistanceRef.current);
             socket.emit('webrtc:answer', { to: d.from, sdp: fresh.localDescription, streamType: sType });
           } catch {
@@ -4021,6 +4033,68 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     }
   };
 
+  // NOTE: Keep ALL React hooks strictly BEFORE any early `return` (`metaError` / `!joined`)
+  // so transitioning from the lobby into the live classroom NEVER triggers React error #310!
+  const activeGrantedParticipants = useMemo(
+    () =>
+      participants.filter(
+        (p) =>
+          p.role !== 'host' &&
+          p.role !== 'operator' &&
+          (p.canMic || p.canCam || p.canBoard || p.canScreen || p.micOn || p.camOn || p.screenOn)
+      ),
+    [participants]
+  );
+  const operatorParticipants = useMemo(
+    () => participants.filter((p) => p.role === 'operator' && p.socketId !== self?.socketId),
+    [participants, self?.socketId]
+  );
+  const anonIndexMap = useMemo(() => {
+    const m = new Map<string, number>();
+    let n = 1;
+    for (const p of participants) {
+      if (p.role !== 'host' && p.role !== 'operator') m.set(p.socketId, n++);
+    }
+    return m;
+  }, [participants]);
+  const getPermDrawerLabel = (p: LiveParticipant) => {
+    if (p.role === 'host') return p.name;
+    if (p.role === 'operator') return permDrawerHideNames ? 'ادمین / اپراتور' : p.name;
+    return permDrawerHideNames ? `شرکت‌کننده ${toFaDigits(anonIndexMap.get(p.socketId) || 1)}` : p.name;
+  };
+  const revokeAllStudentPerms = useCallback(() => {
+    socketRef.current?.emit('mod:revoke-all-perms', (res?: { ok: boolean; count?: number }) => {
+      if (res?.ok) {
+        toast(
+          res.count && res.count > 0
+            ? `⛔ همه دسترسی‌های فعال (${toFaDigits(res.count)} کاربر) و تخته همگانی بسته شد.`
+            : 'هیچ دسترسی فعالی برای بستن وجود نداشت.',
+          'info'
+        );
+      }
+    });
+  }, [toast]);
+  const quickUpdatePerm = useCallback(
+    (payload: {
+      targetSocketId: string;
+      canMic?: boolean;
+      canCam?: boolean;
+      canBoard?: boolean;
+      canScreen?: boolean;
+      stageBlocked?: boolean;
+      forceMute?: boolean;
+      forceCamOff?: boolean;
+      lowerHand?: boolean;
+    }) => {
+      socketRef.current?.emit('mod:update-user', payload, (res?: { ok: boolean; error?: string }) => {
+        if (res && !res.ok && res.error) {
+          toast(res.error, 'error');
+        }
+      });
+    },
+    [toast]
+  );
+
   // Pre-join lobby screen
   if (metaError) {
     return (
@@ -4362,66 +4436,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
   const hasRemoteActiveMedia = participants.some(
     (p) => p.socketId !== self?.socketId && (p.camOn || p.micOn || p.screenOn)
-  );
-  // Active granted permissions list for the always-visible top-bar Quick Permissions Drawer
-  const activeGrantedParticipants = useMemo(
-    () =>
-      participants.filter(
-        (p) =>
-          p.role !== 'host' &&
-          p.role !== 'operator' &&
-          (p.canMic || p.canCam || p.canBoard || p.canScreen || p.micOn || p.camOn || p.screenOn)
-      ),
-    [participants]
-  );
-  const operatorParticipants = useMemo(
-    () => participants.filter((p) => p.role === 'operator' && p.socketId !== self?.socketId),
-    [participants, self?.socketId]
-  );
-  const anonIndexMap = useMemo(() => {
-    const m = new Map<string, number>();
-    let n = 1;
-    for (const p of participants) {
-      if (p.role !== 'host' && p.role !== 'operator') m.set(p.socketId, n++);
-    }
-    return m;
-  }, [participants]);
-  const getPermDrawerLabel = (p: LiveParticipant) => {
-    if (p.role === 'host') return p.name;
-    if (p.role === 'operator') return permDrawerHideNames ? 'ادمین / اپراتور' : p.name;
-    return permDrawerHideNames ? `شرکت‌کننده ${toFaDigits(anonIndexMap.get(p.socketId) || 1)}` : p.name;
-  };
-  const revokeAllStudentPerms = useCallback(() => {
-    socketRef.current?.emit('mod:revoke-all-perms', (res?: { ok: boolean; count?: number }) => {
-      if (res?.ok) {
-        toast(
-          res.count && res.count > 0
-            ? `⛔ همه دسترسی‌های فعال (${toFaDigits(res.count)} کاربر) و تخته همگانی بسته شد.`
-            : 'هیچ دسترسی فعالی برای بستن وجود نداشت.',
-          'info'
-        );
-      }
-    });
-  }, [toast]);
-  const quickUpdatePerm = useCallback(
-    (payload: {
-      targetSocketId: string;
-      canMic?: boolean;
-      canCam?: boolean;
-      canBoard?: boolean;
-      canScreen?: boolean;
-      stageBlocked?: boolean;
-      forceMute?: boolean;
-      forceCamOff?: boolean;
-      lowerHand?: boolean;
-    }) => {
-      socketRef.current?.emit('mod:update-user', payload, (res?: { ok: boolean; error?: string }) => {
-        if (res && !res.ok && res.error) {
-          toast(res.error, 'error');
-        }
-      });
-    },
-    [toast]
   );
   const myPendingMic = permRequests.some(
     (r) => r.socketId === self?.socketId && (r.kind === 'mic' || r.kind === 'both')
