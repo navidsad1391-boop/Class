@@ -133,7 +133,7 @@ export interface PollItem {
 }
 
 export interface SlideState {
-  mode: 'whiteboard' | 'slides' | 'media' | 'builtin';
+  mode: 'whiteboard' | 'slides' | 'media' | 'builtin' | 'gallery' | 'screen' | 'web';
   fileUrl: string;
   fileName: string;
   fileMime: string;
@@ -143,6 +143,12 @@ export interface SlideState {
   magicBoardOverlay: boolean;
   mediaPlaying: boolean;
   mediaTime: number;
+  layout?: 'stage' | 'gallery';
+  spotlightSocketId?: string | null;
+  followLock?: boolean;
+  updatedBy?: string;
+  syncSeq?: number;
+  webUrl?: string;
 }
 
 export type PermissionKind = 'mic' | 'cam' | 'both' | 'screen' | 'board' | 'all';
@@ -652,6 +658,32 @@ export function setupSocketIO(io: Server) {
           participants: serializeParticipants(room),
           activeVideos,
         });
+        // Auto-sync students' active stage whenever a presenter/host starts or stops sharing screen/phone!
+        if (payload.kind === 'screen' && canPresent(p.role)) {
+          if (payload.enabled) {
+            room.slide = {
+              ...room.slide,
+              mode: 'screen',
+              layout: 'stage',
+              spotlightSocketId: null,
+              updatedBy: p.name,
+              syncSeq: (room.slide.syncSeq || 0) + 1,
+            };
+            io.to(currentSlug).emit('slide:update', room.slide);
+          } else if (room.slide.mode === 'screen') {
+            const anyOtherScreen = [...room.participants.values()].some((u) => u.screenOn);
+            if (!anyOtherScreen) {
+              room.slide = {
+                ...room.slide,
+                mode: room.slide.fileUrl ? 'slides' : 'whiteboard',
+                layout: 'stage',
+                updatedBy: p.name,
+                syncSeq: (room.slide.syncSeq || 0) + 1,
+              };
+              io.to(currentSlug).emit('slide:update', room.slide);
+            }
+          }
+        }
         ack?.({ ok: true, activeVideos });
       }
     );
@@ -1248,6 +1280,17 @@ export function setupSocketIO(io: Server) {
       if (cleanStroke.imageData && cleanStroke.imageData.length > 260_000) return;
       room.strokes.push(cleanStroke);
       if (room.strokes.length > 2000) room.strokes.shift();
+      // Keep room slide snapshot aligned with active whiteboard so late joiners land right on the board!
+      if (canPresent(p.role) && cleanStroke.layer === 'simple' && room.slide.mode !== 'whiteboard') {
+        room.slide = {
+          ...room.slide,
+          mode: 'whiteboard',
+          layout: 'stage',
+          spotlightSocketId: null,
+          updatedBy: p.name,
+          syncSeq: (room.slide.syncSeq || 0) + 1,
+        };
+      }
       socket.to(currentSlug).emit('wb:stroke', cleanStroke);
     });
 
@@ -1335,13 +1378,20 @@ export function setupSocketIO(io: Server) {
       socket.to(currentSlug).emit('wb:laser', { socketId: socket.id, ...pos });
     });
 
-    // Slide / PDF / Media sync
+    // Slide / PDF / Media / Unified Teacher Stage Sync (every student follows what teacher activates!)
     socket.on('slide:update', (patch: Partial<SlideState>) => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
       const p = room?.participants.get(socket.id);
       if (!room || !p || !canPresent(p.role)) return;
-      room.slide = { ...room.slide, ...patch };
+      const nextSeq = (room.slide.syncSeq || 0) + 1;
+      room.slide = {
+        ...room.slide,
+        ...patch,
+        followLock: patch.followLock !== undefined ? Boolean(patch.followLock) : room.slide.followLock !== false,
+        updatedBy: p.name,
+        syncSeq: nextSeq,
+      };
       io.to(currentSlug).emit('slide:update', room.slide);
     });
 

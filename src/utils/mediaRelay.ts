@@ -602,9 +602,11 @@ export function captureVideoElementFrame(
   let prevW = -1;
   let prevH = -1;
   for (const att of attempts) {
-    const scale = Math.min(1, att.mw / videoEl.videoWidth);
-    const w = Math.max(64, Math.round(videoEl.videoWidth * scale));
-    const h = Math.max(36, Math.round(videoEl.videoHeight * scale));
+    // Scale by longest edge so BOTH landscape AND portrait phone screens stay crisp & within relay byte budget!
+    const maxEdge = Math.max(videoEl.videoWidth, videoEl.videoHeight);
+    const scale = Math.min(1, att.mw / maxEdge);
+    const w = Math.max(48, Math.round(videoEl.videoWidth * scale));
+    const h = Math.max(48, Math.round(videoEl.videoHeight * scale));
     if (w !== prevW || h !== prevH) {
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;

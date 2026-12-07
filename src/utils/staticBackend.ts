@@ -1125,11 +1125,51 @@ export async function handleStaticApi<T = unknown>(
     const room_id = roomIdRaw ? Number(roomIdRaw) || null : null;
     const buf = await file!.arrayBuffer();
     const cat = classifyFile(file!.name, file!.type || '');
-    // Use data URL for small images so they can be shared directly to remote classroom peers over WSS!
-    const url =
-      cat === 'image' && file!.size <= 420 * 1024
-        ? await readFileAsDataUrl(file!)
-        : URL.createObjectURL(file!);
+    // Compress phone screenshots/photos (>120KB) to crisp JPEG data URLs (<=190KB) so EVERY student phone
+    // receives the actual image across WSS relays (never a broken local-only blob: URL!).
+    let url: string;
+    if (cat === 'image') {
+      if (file!.size <= 140 * 1024) {
+        url = await readFileAsDataUrl(file!);
+      } else {
+        url = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof Image === 'undefined' || typeof document === 'undefined') {
+              return resolve(URL.createObjectURL(file!));
+            }
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 1280;
+              const sc = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+              const cw = Math.max(80, Math.round(img.width * sc));
+              const ch = Math.max(80, Math.round(img.height * sc));
+              const c = document.createElement('canvas');
+              c.width = cw;
+              c.height = ch;
+              const ctx = c.getContext('2d');
+              if (!ctx) return resolve(URL.createObjectURL(file!));
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, cw, ch);
+              ctx.drawImage(img, 0, 0, cw, ch);
+              let q = 0.78;
+              let out = c.toDataURL('image/jpeg', q);
+              while (out.length > 240_000 && q > 0.28) {
+                q -= 0.12;
+                out = c.toDataURL('image/jpeg', q);
+              }
+              resolve(out);
+            };
+            img.onerror = () => resolve(URL.createObjectURL(file!));
+            img.src = String(reader.result || '');
+          };
+          reader.onerror = () => resolve(URL.createObjectURL(file!));
+          reader.readAsDataURL(file!);
+        });
+      }
+    } else {
+      url = URL.createObjectURL(file!);
+    }
     memoryFileBuffers.set(url, { buffer: buf, mime: file!.type || 'application/octet-stream', name: file!.name });
 
     const rec: UploadedFile = {

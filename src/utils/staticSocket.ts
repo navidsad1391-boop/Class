@@ -1672,8 +1672,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'slide:update': {
         const sender = peers.get(env.from)?.p;
         if (!sender || canPresent(sender)) {
-          slide = { ...slide, ...env.d };
-          trigger('slide:update', slide);
+          const incoming = env.d as Partial<SlideState>;
+          const incSeq = typeof incoming?.syncSeq === 'number' ? incoming.syncSeq : 0;
+          const curSeq = typeof slide.syncSeq === 'number' ? slide.syncSeq : 0;
+          if (incSeq === 0 || incSeq >= curSeq) {
+            slide = { ...slide, ...incoming };
+            trigger('slide:update', slide);
+          }
         }
         break;
       }
@@ -2457,6 +2462,34 @@ export function createStaticRoomSocket(): RoomSocketLike {
             participants: getParticipantsList(),
             activeVideos: countActiveVideos(),
           });
+          // Auto-sync students' active stage whenever a presenter/host starts or stops sharing screen/phone!
+          if (kind === 'screen' && canPresent(self)) {
+            if (enabled) {
+              slide = {
+                ...slide,
+                mode: 'screen',
+                layout: 'stage',
+                spotlightSocketId: null,
+                updatedBy: self.name,
+                syncSeq: (slide.syncSeq || 0) + 1,
+              };
+              trigger('slide:update', slide);
+              sendWire('slide:update', slide);
+            } else if (slide.mode === 'screen') {
+              const anyOther = [...peers.values()].some((e) => e.p.screenOn);
+              if (!anyOther) {
+                slide = {
+                  ...slide,
+                  mode: slide.fileUrl ? 'slides' : 'whiteboard',
+                  layout: 'stage',
+                  updatedBy: self.name,
+                  syncSeq: (slide.syncSeq || 0) + 1,
+                };
+                trigger('slide:update', slide);
+                sendWire('slide:update', slide);
+              }
+            }
+          }
           ack?.({ ok: true });
           break;
         }
@@ -2749,6 +2782,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
           if (rawSt.imageData && rawSt.imageData.length > 260_000) return;
           const st: WhiteboardStroke = { ...rawSt, author: self.name, authorSocketId: id };
           strokes = [...strokes.slice(-1999), st];
+          if (canPresent(self) && st.layer === 'simple' && slide.mode !== 'whiteboard') {
+            slide = {
+              ...slide,
+              mode: 'whiteboard',
+              layout: 'stage',
+              spotlightSocketId: null,
+              updatedBy: self.name,
+              syncSeq: (slide.syncSeq || 0) + 1,
+            };
+          }
           // Do NOT echo wb:stroke back to sender (sender already appended optimistically, matching server/socket.ts socket.to)
           sendWire('wb:stroke', st);
           break;
@@ -2831,7 +2874,14 @@ export function createStaticRoomSocket(): RoomSocketLike {
 
         case 'slide:update': {
           if (!canPresent(self)) return;
-          slide = { ...slide, ...(payload as Partial<SlideState>) };
+          const patch = payload as Partial<SlideState>;
+          slide = {
+            ...slide,
+            ...patch,
+            followLock: patch.followLock !== undefined ? Boolean(patch.followLock) : slide.followLock !== false,
+            updatedBy: self.name,
+            syncSeq: (slide.syncSeq || 0) + 1,
+          };
           trigger('slide:update', slide);
           sendWire('slide:update', slide);
           break;

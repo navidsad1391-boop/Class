@@ -308,6 +308,31 @@ export function SlideViewer({
           </div>
         )}
 
+        {slide.mode === 'web' && slide.webUrl && (
+          <div className="w-full h-full flex flex-col bg-slate-950">
+            <div className="px-3 py-1.5 bg-violet-500/15 border-b border-violet-400/30 flex items-center justify-between gap-2 text-[11px] shrink-0">
+              <span className="text-violet-200 font-bold truncate" dir="ltr">
+                🌐 {slide.fileName || slide.webUrl}
+              </span>
+              <a
+                href={slide.webUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-0.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white font-bold text-[10px] shrink-0"
+              >
+                باز کردن در تب جدید ↗
+              </a>
+            </div>
+            <iframe
+              src={slide.webUrl}
+              title={slide.fileName || 'صفحه وب اشتراکی'}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              referrerPolicy="no-referrer"
+              className="flex-1 w-full bg-white border-0"
+            />
+          </div>
+        )}
+
         {slide.mode === 'slides' && isImage && (
           <img
             src={slide.fileUrl}
