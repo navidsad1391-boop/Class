@@ -55,6 +55,9 @@ interface Props {
   authorName: string;
   selfSocketId?: string;
   remoteLasers: Record<string, { x: number; y: number; active: boolean }>;
+  /** Real-time in-progress strokes drawn by remote users so guests see lines LIVE mid-stroke! */
+  remoteDrafts?: Record<string, WhiteboardStroke>;
+  onStrokeDraft?: (stroke: WhiteboardStroke | null) => void;
   onStrokeComplete: (stroke: WhiteboardStroke) => void;
   onDeleteStroke?: (id: string) => void;
   onUndo: () => void;
@@ -370,6 +373,8 @@ export function Whiteboard({
   authorName,
   selfSocketId,
   remoteLasers,
+  remoteDrafts,
+  onStrokeDraft,
   onStrokeComplete,
   onDeleteStroke,
   onUndo,
@@ -408,10 +413,44 @@ export function Whiteboard({
   const erasingDragRef = useRef(false);
   const deletedInDragRef = useRef<Set<string>>(new Set());
   const draftStrokeRef = useRef<WhiteboardStroke | null>(null);
+  const lastDraftEmitRef = useRef(0);
   const shiftPressedRef = useRef(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [fitSize, setFitSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [laserTrail, setLaserTrail] = useState<Array<{ x: number; y: number; ts: number }>>([]);
   const lastLaserEmitRef = useRef(0);
   const [textModal, setTextModal] = useState<{ x: number; y: number; val: string; mode: 'text' | 'sticky' } | null>(null);
+
+  // Measure the available viewport with ResizeObserver so teacher (with toolbar) & guest (no toolbar / portrait phone / desktop)
+  // ALWAYS share the EXACT same pixel-perfect 16:9 aspect ratio with ZERO vertical stretching or RTL scroll shift!
+  useEffect(() => {
+    if (layer !== 'simple') return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const compute = () => {
+      const vw = Math.max(0, el.clientWidth - 4);
+      const vh = Math.max(0, el.clientHeight - 4);
+      if (vw <= 0 || vh <= 0) return;
+      const ratio = CANVAS_W / CANVAS_H;
+      let w = vw;
+      let h = w / ratio;
+      if (h > vh) {
+        h = vh;
+        w = h * ratio;
+      }
+      const nextW = Math.max(120, Math.floor(w));
+      const nextH = Math.max(68, Math.floor(h));
+      setFitSize((prev) => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }));
+    };
+    compute();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(compute);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', compute);
+    return () => window.removeEventListener('resize', compute);
+  }, [layer, isFullscreen, canDraw]);
 
   const prevBgDarkRef = useRef(isDarkBg(bg));
   const prevStrokesCountRef = useRef(strokes.length);
@@ -781,10 +820,17 @@ export function Whiteboard({
       ink.height = h;
     }
 
-    // 1. Render all ink strokes on isolated offscreen canvas (so pixel eraser NEVER erases grid/lines!)
+    // 1. Render all ink strokes + live remote mid-stroke drafts on isolated offscreen canvas
     ictx.clearRect(0, 0, w, h);
     for (const s of pageStrokes) {
       drawSingleStroke(ictx, s, w, h, s.id === hoveredStrokeId);
+    }
+    if (remoteDrafts) {
+      for (const rd of Object.values(remoteDrafts)) {
+        if (rd && rd.layer === layer && rd.page === page && !pageStrokes.some((x) => x.id === rd.id)) {
+          drawSingleStroke(ictx, rd, w, h, false);
+        }
+      }
     }
     if (draftStrokeRef.current) {
       drawSingleStroke(ictx, draftStrokeRef.current, w, h, false);
@@ -796,7 +842,7 @@ export function Whiteboard({
       drawBackground(ctx, bg, w, h);
     }
     ctx.drawImage(ink, 0, 0);
-  }, [bg, canvasRef, drawSingleStroke, hoveredStrokeId, layer, pageStrokes]);
+  }, [bg, canvasRef, drawSingleStroke, hoveredStrokeId, layer, page, pageStrokes, remoteDrafts]);
 
   useEffect(() => {
     redraw();
@@ -894,9 +940,12 @@ export function Whiteboard({
 
   const getNormPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / (rect.height || 1)));
+    // 4-decimal rounding gives sub-pixel precision on 1920x1080 while cutting wire payload by ~65%!
     return {
-      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1))),
-      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / (rect.height || 1))),
+      x: Math.round(nx * 10000) / 10000,
+      y: Math.round(ny * 10000) / 10000,
     };
   };
 
@@ -1022,14 +1071,28 @@ export function Whiteboard({
       const pts = draftStrokeRef.current.points;
       const last = pts[pts.length - 1];
       // Smart point filtering -> smoother Bézier curves & ~60% smaller network payload!
-      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.0014) {
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.0018) {
         pts.push(pt);
         redraw();
+        if (onStrokeDraft) {
+          const now = Date.now();
+          if (now - lastDraftEmitRef.current >= 60) {
+            lastDraftEmitRef.current = now;
+            onStrokeDraft({ ...draftStrokeRef.current, points: pts.slice(-260) });
+          }
+        }
       }
     } else {
       const snapped = snapEndPoint(draftStrokeRef.current.points[0], pt, tool);
       draftStrokeRef.current.points = [draftStrokeRef.current.points[0], snapped];
       redraw();
+      if (onStrokeDraft) {
+        const now = Date.now();
+        if (now - lastDraftEmitRef.current >= 60) {
+          lastDraftEmitRef.current = now;
+          onStrokeDraft({ ...draftStrokeRef.current, points: [...draftStrokeRef.current.points] });
+        }
+      }
     }
   };
 
@@ -1054,6 +1117,7 @@ export function Whiteboard({
     const finished = draftStrokeRef.current;
     draftStrokeRef.current = null;
     setDrawing(false);
+    onStrokeDraft?.(null);
     if (finished.points.length >= 1) {
       if (finished.points.length === 1 && ['pen', 'highlighter', 'eraser'].includes(finished.tool)) {
         finished.points.push({ x: finished.points[0].x + 0.0005, y: finished.points[0].y + 0.0005 });
@@ -1077,6 +1141,7 @@ export function Whiteboard({
     erasingDragRef.current = false;
     setDrawing(false);
     setHoveredStrokeId(null);
+    onStrokeDraft?.(null);
     redraw();
   };
 
@@ -1202,32 +1267,37 @@ export function Whiteboard({
         </div>
       )}
 
-      {/* Canvas Viewport (supports crisp Zoom & preserves exact 16:9 geometry so circles never squash!) */}
+      {/* Canvas Viewport — exact pixel-locked 16:9 geometry with dir="ltr" so teacher & guest coordinates match 1:1 on ALL devices! */}
       <div
+        ref={viewportRef}
+        dir="ltr"
         className={`relative flex-1 min-h-0 rounded-xl border ${
           layer === 'magic'
             ? 'border-transparent overflow-hidden'
-            : 'border-white/15 bg-slate-950/90 overflow-auto flex items-center justify-center shadow-inner'
+            : 'border-white/15 bg-slate-950/90 overflow-auto shadow-inner'
         }`}
       >
         <div
-          style={
-            layer === 'simple'
-              ? {
-                  width: `${zoom * 100}%`,
-                  height: `${zoom * 100}%`,
-                  minWidth: '100%',
-                  minHeight: '100%',
-                }
-              : undefined
-          }
-          className={`relative flex items-center justify-center ${layer === 'magic' ? 'w-full h-full' : ''}`}
+          className={`relative flex items-center justify-center ${
+            layer === 'magic' ? 'w-full h-full' : 'min-w-full min-h-full p-0.5'
+          }`}
         >
           <div
+            style={
+              layer === 'simple' && fitSize.w > 0 && fitSize.h > 0
+                ? {
+                    width: `${Math.round(fitSize.w * zoom)}px`,
+                    height: `${Math.round(fitSize.h * zoom)}px`,
+                    flexShrink: 0,
+                  }
+                : undefined
+            }
             className={`relative ${
               layer === 'magic'
                 ? 'w-full h-full'
-                : 'w-full h-full max-w-full max-h-full aspect-video shadow-2xl rounded-lg overflow-hidden'
+                : fitSize.w > 0
+                  ? 'shadow-2xl rounded-lg overflow-hidden'
+                  : 'w-full aspect-video max-h-full shadow-2xl rounded-lg overflow-hidden'
             }`}
           >
             <canvas
@@ -1290,6 +1360,7 @@ export function Whiteboard({
             {/* Inline Multi-line RTL Text & Sticky Note Editor */}
             {textModal && (
               <div
+                dir="rtl"
                 style={{
                   left: `${Math.min(76, Math.max(24, textModal.x * 100))}%`,
                   top: `${Math.min(76, Math.max(20, textModal.y * 100))}%`,
@@ -1565,7 +1636,7 @@ export function Whiteboard({
               </button>
               <button
                 type="button"
-                title="جلو / بازگردانی (Ctrl+Y)"
+                title="انجام مجدد (Ctrl+Y)"
                 onClick={handleRedoClick}
                 disabled={redoStack.length === 0}
                 className="p-1.5 rounded-xl hover:bg-white/10 disabled:opacity-30 cursor-pointer"

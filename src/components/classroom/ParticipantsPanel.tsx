@@ -17,6 +17,8 @@ import {
   BellRing,
   Sparkles,
   Pin,
+  ShieldBan,
+  ShieldOff,
 } from 'lucide-react';
 import type { LiveParticipant, PermissionKind, PermissionRequestItem, RoomRole } from '../../types';
 import { roleLabel, toFaDigits } from '../../utils/format';
@@ -25,6 +27,10 @@ interface Props {
   participants: LiveParticipant[];
   selfSocketId: string;
   isModerator: boolean;
+  /** True ONLY for the actual classroom host (برگزارکننده/مدرس). Allows locking stage even against admins/operators! */
+  isHost?: boolean;
+  hostOnlyStage?: boolean;
+  onToggleStageLock?: (hostOnly: boolean) => void;
   permRequests?: PermissionRequestItem[];
   onRespondPermission?: (payload: {
     targetSocketId: string;
@@ -40,6 +46,7 @@ interface Props {
     canCam?: boolean;
     canBoard?: boolean;
     canScreen?: boolean;
+    stageBlocked?: boolean;
     forceMute?: boolean;
     forceCamOff?: boolean;
     lowerHand?: boolean;
@@ -74,6 +81,9 @@ export function ParticipantsPanel({
   participants,
   selfSocketId,
   isModerator,
+  isHost = false,
+  hostOnlyStage = false,
+  onToggleStageLock,
   permRequests = [],
   onRespondPermission,
   onUpdateUser,
@@ -97,20 +107,46 @@ export function ParticipantsPanel({
   return (
     <div className="flex flex-col h-full min-h-0">
       {isModerator && (
-        <div className="p-2 border-b border-white/10 flex items-center gap-1.5 text-[11px]">
-          <button
-            onClick={onMuteAll}
-            className="flex-1 py-1.5 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-bold flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <VolumeX className="w-3.5 h-3.5" /> میوت همگانی
-          </button>
-          <button
-            onClick={onExportAttendance}
-            className="py-1.5 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 flex items-center gap-1 cursor-pointer"
-            title="دانلود لیست حضور و غیاب (CSV)"
-          >
-            <Download className="w-3.5 h-3.5" /> CSV
-          </button>
+        <div className="p-2 border-b border-white/10 space-y-1.5 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={onMuteAll}
+              className="flex-1 py-1.5 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-bold flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <VolumeX className="w-3.5 h-3.5" /> میوت همگانی
+            </button>
+            <button
+              onClick={onExportAttendance}
+              className="py-1.5 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 flex items-center gap-1 cursor-pointer"
+              title="دانلود لیست حضور و غیاب (CSV)"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+          </div>
+          {isHost && onToggleStageLock && (
+            <button
+              type="button"
+              onClick={() => onToggleStageLock(!hostOnlyStage)}
+              title="بستن دسترسی آمدن روی صفحه (دوربین/اشتراک صفحه) برای همه حتی ادمین و اپراتور"
+              className={`w-full py-1.5 px-2.5 rounded-lg border font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition text-[10.5px] ${
+                hostOnlyStage
+                  ? 'bg-rose-500/25 hover:bg-rose-500/35 text-rose-100 border-rose-400/60 shadow'
+                  : 'bg-white/5 hover:bg-amber-500/15 text-slate-200 hover:text-amber-200 border-white/15'
+              }`}
+            >
+              {hostOnlyStage ? (
+                <>
+                  <ShieldBan className="w-3.5 h-3.5 text-rose-300" />
+                  قفل صفحه فعال (فقط برگزارکننده — ادمین و مهمان بسته)
+                </>
+              ) : (
+                <>
+                  <ShieldOff className="w-3.5 h-3.5 text-slate-300" />
+                  بستن دسترسی آمدن روی صفحه برای همه (حتی ادمین)
+                </>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -295,10 +331,36 @@ export function ParticipantsPanel({
                 </div>
               </div>
 
-              {isModerator && !isMe && p.role !== 'host' && (
+              {isModerator && !isMe && p.role !== 'host' && (p.role !== 'operator' || isHost) && (
                 <div className="mt-2 pt-2 border-t border-white/10 space-y-1.5">
+                  {isHost && (
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateUser({
+                            targetSocketId: p.socketId,
+                            stageBlocked: !p.stageBlocked,
+                          })
+                        }
+                        title="بستن یا باز کردن دسترسی آمدن این کاربر (حتی ادمین/اپراتور) روی صفحه اصلی، دوربین و اشتراک صفحه"
+                        className={`w-full py-1 px-2 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 border cursor-pointer transition ${
+                          p.stageBlocked
+                            ? 'bg-rose-500/30 text-rose-100 border-rose-400/60 hover:bg-rose-500/40'
+                            : 'bg-slate-900/70 text-amber-200 border-amber-400/30 hover:bg-rose-500/20 hover:text-rose-200 hover:border-rose-400/50'
+                        }`}
+                      >
+                        <ShieldBan className="w-3 h-3" />
+                        {p.stageBlocked
+                          ? '⛔ مسدود از صفحه (کلیک برای باز کردن)'
+                          : p.role === 'operator'
+                            ? 'بستن دسترسی صفحه برای این ادمین/اپراتور'
+                            : 'بستن دسترسی آمدن روی صفحه'}
+                      </button>
+                    </div>
+                  )}
                   <div className="text-[9px] text-slate-400 font-bold flex items-center justify-between">
-                    <span>اعطای مستقیم اجازه (پیام روی صفحه دانش‌آموز):</span>
+                    <span>اعطای مستقیم اجازه (پیام روی صفحه کاربر):</span>
                     {((p.canMic && !p.micOn) || (p.canCam && !p.camOn)) && (
                       <button
                         type="button"

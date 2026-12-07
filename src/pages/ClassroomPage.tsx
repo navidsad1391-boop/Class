@@ -54,7 +54,8 @@ import {
   PinOff,
   Radio as LiveSyncIcon,
   Unlock,
-  RotateCcw,
+  ShieldBan,
+  ShieldOff,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -345,19 +346,28 @@ function VideoStreamTile({
         </button>
       )}
 
-      <div className="absolute bottom-1.5 right-1.5 left-1.5 flex items-center justify-between gap-1 text-[10px] pointer-events-none">
-        <span className="px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-white font-semibold truncate flex items-center gap-1">
-          {!isScreen && micOn !== undefined && (
-            micOn ? <Mic className="w-2.5 h-2.5 text-emerald-400 shrink-0" /> : <MicOff className="w-2.5 h-2.5 text-rose-400 shrink-0" />
-          )}
-          <span className="truncate">{isScreen ? `صفحه ${name}` : name} {isLocal ? '(شما)' : ''}</span>
-        </span>
-        {!compact && (
-          <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/30 text-cyan-200 backdrop-blur-sm shrink-0">
-            {roleLabel(role)}
+      {/* ONLY show the Host (برگزارکننده) name badge on video — NEVER stamp guest/participant/other names on screen! */}
+      {role === 'host' ? (
+        <div className="absolute bottom-1.5 right-1.5 left-1.5 flex items-center justify-between gap-1 text-[10px] pointer-events-none">
+          <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-white font-bold truncate flex items-center gap-1">
+            {!isScreen && micOn !== undefined && (
+              micOn ? <Mic className="w-2.5 h-2.5 text-emerald-400 shrink-0" /> : <MicOff className="w-2.5 h-2.5 text-rose-400 shrink-0" />
+            )}
+            <span className="truncate">{isScreen ? `صفحه ${name}` : name}</span>
           </span>
-        )}
-      </div>
+          {!compact && (
+            <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/35 text-cyan-100 font-bold backdrop-blur-sm shrink-0">
+              برگزارکننده
+            </span>
+          )}
+        </div>
+      ) : !isScreen && micOn ? (
+        <div className="absolute bottom-1.5 right-1.5 pointer-events-none">
+          <span className="p-1 rounded-full bg-black/55 backdrop-blur-sm inline-flex items-center justify-center">
+            <Mic className="w-2.5 h-2.5 text-emerald-400" />
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -404,6 +414,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [maxConcurrentUsers, setMaxConcurrentUsers] = useState(100);
   const [recordingEnabled, setRecordingEnabled] = useState(true);
   const [chatLocked, setChatLocked] = useState(false);
+  const [hostOnlyStage, setHostOnlyStage] = useState(false);
+  const [remoteDrafts, setRemoteDrafts] = useState<Record<string, WhiteboardStroke>>({});
   const [boardAllowAll, setBoardAllowAll] = useState(false);
   const [participants, setParticipants] = useState<LiveParticipant[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -420,7 +432,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [spotlightSocketId, setSpotlightSocketId] = useState<string | null>(null);
   const [followLock, setFollowLock] = useState(true);
   const [teacherStageNotice, setTeacherStageNotice] = useState<string | null>(null);
-  const [isFollowingTeacher, setIsFollowingTeacher] = useState(true);
   const [files, setFiles] = useState<UploadedFile[]>([]);
   const seenActivityPushRef = useRef<Set<string>>(new Set());
   const prevSelfPermsRef = useRef<{ mic: boolean; cam: boolean; screen: boolean; board: boolean } | null>(null);
@@ -737,13 +748,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
               const now = Date.now();
-              if (now - lastScreenSentAtRef.current >= 580) {
-                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 560, 0.46, 28_000);
+              if (now - lastScreenSentAtRef.current >= 380) {
+                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 640, 0.50, 28_000);
                 if (data) {
-                  // Skip resending identical static slide/screen frames unless 2.5s elapsed
+                  // Skip resending identical static slide/screen frames unless 2.2s elapsed
                   const mid = Math.floor(data.length / 2);
                   const sig = `${data.length}:${data.slice(40, 88)}:${data.slice(mid, mid + 48)}:${data.slice(-48)}`;
-                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2500) {
+                  if (sig !== lastScreenSigRef.current || now - lastScreenSentAtRef.current >= 2200) {
                     lastScreenSigRef.current = sig;
                     lastScreenSentAtRef.current = now;
                     screenFrameSeqRef.current++;
@@ -757,7 +768,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           // Smooth ~300ms (~3.3fps) when clear; smoothly back off under cellular congestion
           const onlyScreen = !cur.camOn && cur.screenOn;
           const nextDelay =
-            buffered > 38_000 ? 780 : buffered > 16_000 ? 500 : onlyScreen ? 600 : 300;
+            buffered > 38_000 ? 740 : buffered > 16_000 ? 480 : onlyScreen ? 400 : 300;
           fallbackFrameTimerRef.current = window.setTimeout(tick, nextDelay);
         };
         tick();
@@ -1138,6 +1149,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setMaxConcurrentUsers(Number(r.maxConcurrentUsers || 100));
             setRecordingEnabled(Boolean(r.recordingEnabled));
             setChatLocked(Boolean(r.chatLocked));
+            setHostOnlyStage(Boolean(r.hostOnlyStage));
             setBoardAllowAll(Boolean(r.boardAllowAll));
             setClassStarted(Boolean(r.classStarted));
             setWaitingCount(Number(r.waitingCount || 0));
@@ -1169,7 +1181,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             } else if (r.roomType === 'video_conference') {
               setLayout('gallery');
             }
-            setIsFollowingTeacher(true);
             setParticipants(initParts);
             setPermRequests((r.permRequests as PermissionRequestItem[]) || []);
             setApprovedBanner(null);
@@ -1411,7 +1422,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setLayout('stage');
             setHideSharedScreen(false);
             setSpotlightSocketId(null);
-            setIsFollowingTeacher(true);
             if (typeof window !== 'undefined' && window.innerWidth < 768) {
               setSidebarOpen(false);
             }
@@ -1569,11 +1579,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         const amPresenter = me ? ['host', 'operator', 'presenter'].includes(me.role) : false;
         if (amPresenter && !force) return;
         if (!locked && !force) {
-          setIsFollowingTeacher(false);
           return;
         }
-        setIsFollowingTeacher(true);
-        const byName = sl.updatedBy || 'مدرس';
+        const byName = sl.updatedBy || 'برگزارکننده';
         if (sl.mode === 'gallery' || sl.layout === 'gallery') {
           setLayout('gallery');
           setSpotlightSocketId(null);
@@ -1619,7 +1627,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       socket.on('wb:stroke', (stroke: WhiteboardStroke) => {
         if (!stroke?.id) return;
         setStrokes((prev) => (prev.some((x) => x.id === stroke.id) ? prev : [...prev, stroke]));
-        // Even if a student missed slide:update or tapped away, writing on whiteboard auto-brings them right here!
+        if (stroke.authorSocketId) {
+          setRemoteDrafts((prev) => {
+            if (!prev[stroke.authorSocketId!]) return prev;
+            const copy = { ...prev };
+            delete copy[stroke.authorSocketId!];
+            return copy;
+          });
+        }
+        // Even if a student missed slide:update, writing on whiteboard auto-brings them right here!
         const me = selfRef.current;
         const isStudent = me && !['host', 'operator', 'presenter'].includes(me.role);
         if (isStudent && followLockRef.current && stroke.layer === 'simple') {
@@ -1628,9 +1644,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setStageTab('whiteboard');
             setHideSharedScreen(true);
             setSpotlightSocketId(null);
-            setIsFollowingTeacher(true);
             if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
-            flashStageNotice(`✏️ ${stroke.author || 'مدرس'} روی تخته سفید می‌نویسد`);
+            flashStageNotice('✏️ برگزارکننده روی تخته سفید می‌نویسد');
           }
         } else if (isStudent && followLockRef.current && stroke.layer === 'magic') {
           setLayout('stage');
@@ -1639,7 +1654,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           setSpotlightSocketId(null);
         }
       });
-      socket.on('wb:sync', (data: { strokes: WhiteboardStroke[] }) => setStrokes(data.strokes));
+      socket.on('wb:draft', (data: { socketId: string; stroke: WhiteboardStroke | null }) => {
+        if (!data?.socketId) return;
+        setRemoteDrafts((prev) => {
+          if (!data.stroke) {
+            if (!prev[data.socketId]) return prev;
+            const copy = { ...prev };
+            delete copy[data.socketId];
+            return copy;
+          }
+          return { ...prev, [data.socketId]: data.stroke };
+        });
+      });
+      socket.on('wb:sync', (data: { strokes: WhiteboardStroke[] }) => {
+        setStrokes(data.strokes);
+        setRemoteDrafts({});
+      });
       socket.on('wb:config', (cfg: { wbPage: number; wbTotalPages: number; wbBg: WhiteboardBg; boardAllowAll: boolean }) => {
         setWbPage(cfg.wbPage);
         setWbTotalPages(cfg.wbTotalPages);
@@ -1652,7 +1682,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           setStageTab('whiteboard');
           setHideSharedScreen(true);
           setSpotlightSocketId(null);
-          setIsFollowingTeacher(true);
         }
       });
       socket.on('wb:laser', (pos: { socketId: string; x: number; y: number; active: boolean }) => {
@@ -1664,8 +1693,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         applySyncedStage(sl, false);
       });
 
-      socket.on('room:settings-updated', (s: { chatLocked?: boolean }) => {
+      socket.on('room:settings-updated', (s: { chatLocked?: boolean; hostOnlyStage?: boolean }) => {
         if (s.chatLocked !== undefined) setChatLocked(s.chatLocked);
+        if (s.hostOnlyStage !== undefined) setHostOnlyStage(s.hostOnlyStage);
       });
 
       socket.on('room:reaction', (r: { id: string; emoji: string }) => {
@@ -2430,9 +2460,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
+    // Strict host stage lock (blocks even admins/operators!)
+    if (cur.role !== 'host' && (hostOnlyStage || cur.stageBlocked)) {
+      toast('⛔ برگزارکننده دسترسی آمدن روی صفحه را بسته است.', 'error');
+      return;
+    }
+
     // Strict student permission gate: clicking Camera requests teacher approval!
-    if (!cur.canCam && !mod) {
-      requestPermission('cam');
+    if (!cur.canCam && cur.role !== 'host') {
+      if (mod) {
+        toast('⛔ دسترسی دوربین شما توسط برگزارکننده بسته شده است.', 'error');
+      } else {
+        requestPermission('cam');
+      }
       return;
     }
 
@@ -2601,60 +2641,28 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     socketRef.current?.emit('slide:update', next);
   };
 
-  // Force re-sync ALL students straight back to whatever the teacher currently sees on screen!
-  const forceSyncAllStudentsToMe = () => {
-    const mode: SlideState['mode'] =
-      layout === 'gallery'
-        ? 'gallery'
-        : activeScreenEntry && !hideSharedScreen
-          ? 'screen'
-          : spotlightSocketId
-            ? slide.mode
-            : stageTab === 'whiteboard'
-              ? 'whiteboard'
-              : slide.mode === 'web'
-                ? 'web'
-                : slide.fileUrl
-                  ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
-                    ? 'media'
-                    : 'slides'
-                  : 'builtin';
-    emitStageSync({
-      mode,
-      layout,
-      spotlightSocketId: spotlightSocketId || null,
-      followLock: true,
-    });
-    setFollowLock(true);
-    toast('📢 همه دانش‌آموزان دقیقاً به صفحه فعلی شما هدایت شدند!', 'success');
+  // Exclusive HOST stage lock: stops everyone else (including admins/operators!) from appearing on camera/screen/stage
+  const toggleStageLock = (nextHostOnly: boolean) => {
+    socketRef.current?.emit(
+      'mod:stage-lock',
+      nextHostOnly,
+      (res?: { ok: boolean; hostOnlyStage?: boolean; error?: string }) => {
+        if (res && !res.ok) {
+          toast(res.error || 'فقط برگزارکننده می‌تواند این قفل را تغییر دهد.', 'error');
+          return;
+        }
+        setHostOnlyStage(nextHostOnly);
+        toast(
+          nextHostOnly
+            ? '🔒 قفل صفحه فعال شد — فقط برگزارکننده روی صفحه است (دسترسی ادمین و مهمان بسته شد).'
+            : '🔓 قفل صفحه باز شد — کاربران مجاز می‌توانند روی صفحه بیایند.',
+          'info'
+        );
+      }
+    );
   };
 
-  // Student 1-tap return to teacher's active stage (when they manually wandered to another tab/gallery)
-  const snapBackToTeacher = () => {
-    const sl = slideRef.current;
-    setIsFollowingTeacher(true);
-    setSpotlightSocketId(sl.spotlightSocketId || null);
-    if (sl.mode === 'gallery' || sl.layout === 'gallery') {
-      setLayout('gallery');
-    } else if (sl.mode === 'screen') {
-      setLayout('stage');
-      setHideSharedScreen(false);
-    } else if (sl.spotlightSocketId) {
-      setLayout('stage');
-      setHideSharedScreen(true);
-    } else if (sl.mode === 'whiteboard') {
-      setLayout('stage');
-      setStageTab('whiteboard');
-      setHideSharedScreen(true);
-    } else {
-      setLayout('stage');
-      setStageTab('slides');
-      setHideSharedScreen(true);
-    }
-    if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
-  };
-
-  // Start native OS screen capture (pure feature detection — works on Desktop, iOS Safari 27+, enabled mobile browsers!)
+  // Start native OS screen capture (pure feature detection — works on Laptop, Desktop, iOS Safari 27+, enabled mobile browsers!)
   const startNativeDisplayCapture = async () => {
     setMobileShareModalOpen(false);
     unlockRemoteAudio();
@@ -2695,6 +2703,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       setSpotlightSocketId(null);
       setLayout('stage');
       broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      syncFallbackPublisher();
       if (canPresent) {
         emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
       }
@@ -2814,9 +2823,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
+    // Strict host stage lock (blocks even admins/operators!)
+    if (cur.role !== 'host' && (hostOnlyStage || cur.stageBlocked)) {
+      toast('⛔ برگزارکننده دسترسی آمدن روی صفحه را بسته است.', 'error');
+      return;
+    }
+
     // Strict student permission gate: clicking Screen Share requests teacher approval!
-    if (!cur.canScreen && !mod) {
-      requestPermission('screen');
+    if (!cur.canScreen && cur.role !== 'host') {
+      if (mod) {
+        toast('⛔ دسترسی اشتراک صفحه برای شما توسط برگزارکننده بسته شده است.', 'error');
+      } else {
+        requestPermission('screen');
+      }
       return;
     }
 
@@ -2869,6 +2888,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       setSpotlightSocketId(null);
       setLayout('stage');
       broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      syncFallbackPublisher();
       if (canPresent) {
         emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
       }
@@ -3631,23 +3651,39 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const canDraw = Boolean(self?.canBoard || boardAllowAll || canPresent);
   const hostUser = participants.find((p) => p.role === 'host') || participants[0];
 
-  const remoteScreenSharers = participants.filter((p) => p.socketId !== self?.socketId && p.screenOn);
-  const firstRemoteScreenSid = Object.keys(remoteScreens)[0] || activeFallbackScreenSids[0] || remoteScreenSharers[0]?.socketId;
-  const activeScreenEntry = localScreenStream
-    ? {
-        socketId: self?.socketId || '',
-        name: self?.name || 'شما',
-        stream: localScreenStream,
-        isLocal: true,
-      }
-    : firstRemoteScreenSid
+  const isHost = self?.role === 'host';
+  const canAppearOnStage = (p: LiveParticipant) =>
+    p.role === 'host' || (!hostOnlyStage && !p.stageBlocked);
+
+  const remoteScreenSharers = participants.filter(
+    (p) => p.socketId !== self?.socketId && p.screenOn && canAppearOnStage(p)
+  );
+  const firstRemoteScreenSid =
+    remoteScreenSharers.find((p) => Boolean(remoteScreens[p.socketId]))?.socketId ||
+    remoteScreenSharers.find((p) => activeFallbackScreenSids.includes(p.socketId))?.socketId ||
+    remoteScreenSharers[0]?.socketId;
+  const localAllowedOnScreen = self ? canAppearOnStage(self) : false;
+  const remoteSharerObj = firstRemoteScreenSid
+    ? participants.find((p) => p.socketId === firstRemoteScreenSid)
+    : undefined;
+  const activeScreenEntry =
+    localScreenStream && localAllowedOnScreen
       ? {
-          socketId: firstRemoteScreenSid,
-          name: participants.find((p) => p.socketId === firstRemoteScreenSid)?.name || 'ارائه‌دهنده',
-          stream: remoteScreens[firstRemoteScreenSid] || null,
-          isLocal: false,
+          socketId: self?.socketId || '',
+          name: self?.name || '',
+          role: self?.role || 'host',
+          stream: localScreenStream,
+          isLocal: true,
         }
-      : null;
+      : firstRemoteScreenSid && remoteSharerObj
+        ? {
+            socketId: firstRemoteScreenSid,
+            name: remoteSharerObj.name,
+            role: remoteSharerObj.role,
+            stream: remoteScreens[firstRemoteScreenSid] || null,
+            isLocal: false,
+          }
+        : null;
 
   const hasRemoteActiveMedia = participants.some(
     (p) => p.socketId !== self?.socketId && (p.camOn || p.micOn || p.screenOn)
@@ -4070,13 +4106,17 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               />
             )}
 
-            <div className="text-[11px] font-bold text-slate-400 pt-2 border-t border-white/10">
-              سایر ویدیوهای همزمان
-            </div>
-            {participants
-              .filter((p) => p.socketId !== hostUser?.socketId && (p.camOn || p.socketId === self?.socketId))
-              .slice(0, maxCameras)
-              .map((p) => (
+            {!hostOnlyStage &&
+              participants.some((p) => p.socketId !== hostUser?.socketId && p.camOn && !p.stageBlocked) && (
+                <div className="text-[11px] font-bold text-slate-400 pt-2 border-t border-white/10">
+                  سایر دوربین‌های فعال
+                </div>
+              )}
+            {!hostOnlyStage &&
+              participants
+                .filter((p) => p.socketId !== hostUser?.socketId && p.camOn && !p.stageBlocked)
+                .slice(0, maxCameras)
+                .map((p) => (
                 <VideoStreamTile
                   key={p.socketId}
                   stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
@@ -4114,61 +4154,56 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           {/* Always-visible Classroom Tools & Stage Switcher (visible on ALL layouts & mobile!) */}
           <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs overflow-x-auto pb-0.5 shrink-0">
             <div className="inline-flex p-0.5 rounded-xl bg-slate-900 border border-white/15 shrink-0 gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setLayout('stage');
-                  setStageTab('whiteboard');
-                  setHideSharedScreen(true);
-                  setSpotlightSocketId(null);
-                  if (canPresent) {
-                    emitStageSync({ mode: 'whiteboard', layout: 'stage', spotlightSocketId: null });
-                  } else {
-                    setIsFollowingTeacher(slide.mode === 'whiteboard' && !slide.spotlightSocketId);
-                  }
-                }}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
-                  layout === 'stage' && stageTab === 'whiteboard' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
-                    ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <PenTool className="w-3.5 h-3.5" /> تخته سفید
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLayout('stage');
-                  setStageTab('slides');
-                  setHideSharedScreen(true);
-                  setSpotlightSocketId(null);
-                  if (canPresent) {
-                    const nextMode: SlideState['mode'] =
-                      slide.mode === 'web'
-                        ? 'web'
-                        : slide.fileUrl
-                          ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
-                            ? 'media'
-                            : 'slides'
-                          : 'builtin';
-                    emitStageSync({ mode: nextMode, layout: 'stage', spotlightSocketId: null });
-                  } else {
-                    setIsFollowingTeacher(
-                      slide.mode !== 'whiteboard' &&
-                        slide.mode !== 'gallery' &&
-                        slide.mode !== 'screen' &&
-                        !slide.spotlightSocketId
-                    );
-                  }
-                }}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                  layout === 'stage' && stageTab === 'slides' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
-                    ? 'bg-cyan-500 text-white shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <Presentation className="w-3.5 h-3.5" /> اسلاید / PDF
-              </button>
+              {(canPresent || !followLock) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLayout('stage');
+                      setStageTab('whiteboard');
+                      setHideSharedScreen(true);
+                      setSpotlightSocketId(null);
+                      if (canPresent) {
+                        emitStageSync({ mode: 'whiteboard', layout: 'stage', spotlightSocketId: null });
+                      }
+                    }}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+                      layout === 'stage' && stageTab === 'whiteboard' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5" /> تخته سفید
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLayout('stage');
+                      setStageTab('slides');
+                      setHideSharedScreen(true);
+                      setSpotlightSocketId(null);
+                      if (canPresent) {
+                        const nextMode: SlideState['mode'] =
+                          slide.mode === 'web'
+                            ? 'web'
+                            : slide.fileUrl
+                              ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
+                                ? 'media'
+                                : 'slides'
+                              : 'builtin';
+                        emitStageSync({ mode: nextMode, layout: 'stage', spotlightSocketId: null });
+                      }
+                    }}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                      layout === 'stage' && stageTab === 'slides' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
+                        ? 'bg-cyan-500 text-white shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <Presentation className="w-3.5 h-3.5" /> اسلاید / PDF
+                  </button>
+                </>
+              )}
               {canPresent && (
                 <button
                   type="button"
@@ -4204,106 +4239,96 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <button
                   type="button"
                   onClick={() => setMobileShareModalOpen(true)}
-                  title="نمایش صفحه گوشی، استودیو اسکرین‌شات زنده، دوربین پشت یا لینک وب"
+                  title="پخش زنده صفحه (لپ‌تاپ / گوشی)، دوربین پشت یا لینک وب"
                   className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
                     (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
                       ? 'bg-cyan-400 text-slate-950 shadow font-black'
                       : 'text-cyan-300 hover:bg-cyan-500/15'
                   }`}
                 >
-                  <Smartphone className="w-3.5 h-3.5" /> <span className="hidden sm:inline">صفحه گوشی</span>
+                  <Smartphone className="w-3.5 h-3.5" /> <span className="hidden sm:inline">اشتراک زنده</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setLayout('gallery');
-                  setSpotlightSocketId(null);
-                  if (canPresent) {
-                    emitStageSync({ mode: 'gallery', layout: 'gallery', spotlightSocketId: null });
-                  } else {
-                    setIsFollowingTeacher(slide.mode === 'gallery' || slide.layout === 'gallery');
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
-                  layout === 'gallery'
-                    ? 'bg-violet-500 text-white shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" /> دوربین‌ها
-              </button>
+              {(canPresent || !followLock) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayout('gallery');
+                    setSpotlightSocketId(null);
+                    if (canPresent) {
+                      emitStageSync({ mode: 'gallery', layout: 'gallery', spotlightSocketId: null });
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
+                    layout === 'gallery'
+                      ? 'bg-violet-500 text-white shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" /> دوربین‌ها
+                </button>
+              )}
+              {!canPresent && followLock && (
+                <span className="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-200 font-bold flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  {spotlightSocketId
+                    ? 'تصویر زنده برگزارکننده'
+                    : activeScreenEntry && !hideSharedScreen
+                      ? 'صفحه اشتراکی زنده'
+                      : layout === 'gallery'
+                        ? 'نمای دوربین‌ها'
+                        : stageTab === 'whiteboard'
+                          ? 'تخته سفید زنده'
+                          : slide.mode === 'web'
+                            ? 'صفحه وب زنده'
+                            : 'اسلاید / محتوای آموزشی'}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* TEACHER AUTO-FOLLOW LOCK + FORCE CALL-ALL-STUDENTS */}
-              {canPresent && (
-                <div className="inline-flex items-center rounded-xl bg-slate-900 border border-white/15 overflow-hidden shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextLock = !followLock;
-                      setFollowLock(nextLock);
-                      emitStageSync({ followLock: nextLock });
-                      toast(
-                        nextLock
-                          ? '🔒 همگام‌سازی خودکار فعال شد — هر صفحه‌ای باز کنید برای همه دانش‌آموزان باز می‌شود!'
-                          : '🔓 حالت آزاد: دانش‌آموزان می‌توانند بین تب‌ها جابجا شوند.',
-                        'info'
-                      );
-                    }}
-                    title="هرچی شما فعال کنید خودکار روی صفحه دانش‌آموز می‌آید"
-                    className={`px-2 py-1.5 text-[10px] font-black flex items-center gap-1 cursor-pointer transition ${
-                      followLock
-                        ? 'bg-emerald-500/20 text-emerald-300 border-l border-emerald-500/30'
-                        : 'text-slate-400 hover:text-white border-l border-white/10'
-                    }`}
-                  >
-                    {followLock ? <LiveSyncIcon className="w-3 h-3 animate-pulse" /> : <Unlock className="w-3 h-3" />}
-                    <span className="hidden xl:inline">{followLock ? 'همگام با من: فعال' : 'همگام: آزاد'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={forceSyncAllStudentsToMe}
-                    title="فراخوانی فوری همه دانش‌آموزان به صفحه فعلی شما"
-                    className="px-2 py-1.5 text-[10px] font-bold text-cyan-300 hover:bg-cyan-500/20 flex items-center gap-1 cursor-pointer transition"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span className="hidden md:inline">فراخوانی همه</span>
-                  </button>
-                </div>
+              {/* Exclusive HOST stage lock (blocks even admins/operators from coming onto the screen!) */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => toggleStageLock(!hostOnlyStage)}
+                  title="بستن دسترسی آمدن روی صفحه (دوربین و اشتراک صفحه) برای همه حتی ادمین"
+                  className={`px-2 py-1.5 rounded-xl text-[10px] font-black flex items-center gap-1 cursor-pointer border transition shrink-0 ${
+                    hostOnlyStage
+                      ? 'bg-rose-500/25 text-rose-100 border-rose-400/60 shadow'
+                      : 'bg-slate-900 text-slate-300 hover:text-amber-200 border-white/15'
+                  }`}
+                >
+                  {hostOnlyStage ? <ShieldBan className="w-3.5 h-3.5 text-rose-300" /> : <ShieldOff className="w-3.5 h-3.5" />}
+                  <span className="hidden lg:inline">{hostOnlyStage ? 'صحنه: فقط برگزارکننده' : 'قفل صحنه'}</span>
+                </button>
               )}
 
-              {/* STUDENT LIVE TEACHER-SYNC PILL + 1-TAP SNAP BACK */}
-              {!canPresent && (
-                isFollowingTeacher ? (
-                  <span className="px-2 py-1 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-[10px] font-bold flex items-center gap-1 shrink-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="hidden sm:inline">
-                      همگام با مدرس:{' '}
-                      {spotlightSocketId
-                        ? 'دوربین تمام‌صفحه'
-                        : slide.mode === 'screen'
-                          ? 'صفحه اشتراکی'
-                          : slide.mode === 'gallery' || slide.layout === 'gallery'
-                            ? 'دوربین‌ها'
-                            : slide.mode === 'whiteboard'
-                              ? 'تخته سفید'
-                              : slide.mode === 'web'
-                                ? 'صفحه وب'
-                                : 'اسلاید'}
-                    </span>
-                    <span className="sm:hidden">همگام ✓</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={snapBackToTeacher}
-                    className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] flex items-center gap-1 cursor-pointer shadow-lg animate-pulse shrink-0"
-                  >
-                    <RotateCcw className="w-3 h-3" /> بازگشت به صفحه مدرس
-                  </button>
-                )
+              {/* TEACHER AUTO-FOLLOW LOCK */}
+              {canPresent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLock = !followLock;
+                    setFollowLock(nextLock);
+                    emitStageSync({ followLock: nextLock });
+                    toast(
+                      nextLock
+                        ? '🔒 همگام‌سازی خودکار فعال شد — همه فقط صفحه فعال شما را می‌بینند.'
+                        : '🔓 حالت آزاد: شرکت‌کنندگان می‌توانند بین تب‌ها جابجا شوند.',
+                      'info'
+                    );
+                  }}
+                  title="هرچی فعال کنید خودکار روی صفحه همه نمایش داده می‌شود"
+                  className={`px-2 py-1.5 rounded-xl text-[10px] font-black flex items-center gap-1 cursor-pointer border transition shrink-0 ${
+                    followLock
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+                      : 'bg-slate-900 text-slate-400 hover:text-white border-white/15'
+                  }`}
+                >
+                  {followLock ? <LiveSyncIcon className="w-3 h-3 animate-pulse" /> : <Unlock className="w-3 h-3" />}
+                  <span className="hidden xl:inline">{followLock ? 'همگام خودکار: فعال' : 'همگام: آزاد'}</span>
+                </button>
               )}
               {(canPresent || (canUseMic && canUseCam && canDraw)) &&
                 !(self?.micOn && self?.camOn && layout === 'stage' && stageTab === 'whiteboard') && (
@@ -4351,25 +4376,41 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 </button>
               ) : null}
 
-              {activeScreenEntry && (
+              {activeScreenEntry && canPresent && (
                 <button
                   type="button"
                   onClick={() => setHideSharedScreen((h) => !h)}
                   className="text-[11px] px-2.5 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 font-bold cursor-pointer"
                 >
-                  {hideSharedScreen ? 'نمایش صفحه اشتراکی' : 'بازگشت به تخته/اسلاید'}
+                  {hideSharedScreen ? 'نمایش صفحه اشتراکی' : 'تخته / اسلاید'}
                 </button>
               )}
             </div>
           </div>
 
+          {/* 1-Tap Live Screen-Share Companion Banner when opened with ?cast=1 on teacher's laptop/device */}
+          {searchParams.get('cast') === '1' && canPresent && !self?.screenOn && (
+            <div className="px-3 py-2 rounded-2xl bg-gradient-to-l from-emerald-500/20 to-cyan-500/20 border border-cyan-400/45 flex items-center justify-between gap-2 text-xs shrink-0">
+              <span className="font-bold text-cyan-100">
+                🖥️ آماده پخش زنده صفحه این دستگاه روی کلاس هستید:
+              </span>
+              <button
+                type="button"
+                onClick={() => void toggleScreen()}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer shrink-0 shadow"
+              >
+                شروع پخش زنده صفحه 🔴
+              </button>
+            </div>
+          )}
+
           {layout === 'stage' ? (
             <>
-              {/* Compact Mobile / Tablet (<1024px) Live Camera & Active Mic Strip */}
-              {participants.some((p) => p.camOn || p.micOn) && (
+              {/* Compact Mobile / Tablet (<1024px) Live Camera Strip — ONLY host + allowed active cameras (NO guest placeholders!) */}
+              {participants.some((p) => (p.role === 'host' ? p.camOn || p.micOn : p.camOn && canAppearOnStage(p))) && (
                 <div className="lg:hidden flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
                   {participants
-                    .filter((p) => p.camOn || p.micOn)
+                    .filter((p) => (p.role === 'host' ? p.camOn || p.micOn : p.camOn && canAppearOnStage(p)))
                     .slice(0, Math.max(maxCameras, 6))
                     .map((p) => (
                       <VideoStreamTile
@@ -4420,7 +4461,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
-                    role="presenter"
+                    role={activeScreenEntry.role}
                     isScreen
                     large
                     onReconnect={
@@ -4430,7 +4471,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     }
                   />
                 ) : spotlightSocketId ? (() => {
-                  const spUser = participants.find((u) => u.socketId === spotlightSocketId);
+                  const spUser = participants.find((u) => u.socketId === spotlightSocketId && canAppearOnStage(u));
                   if (!spUser) return null;
                   const isMe = spUser.socketId === self?.socketId;
                   return (
@@ -4450,9 +4491,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         onReconnect={isMe ? undefined : () => requestRemotePeerMedia(spUser.socketId, 'cam', true)}
                       />
                       <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
-                        <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black shadow flex items-center gap-1">
-                          <Pin className="w-3 h-3" /> دوربین تمام‌صفحه: {spUser.name}
-                        </span>
+                        {spUser.role === 'host' && (
+                          <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black shadow flex items-center gap-1">
+                            <Pin className="w-3 h-3" /> برگزارکننده: {spUser.name}
+                          </span>
+                        )}
                         {canPresent && (
                           <button
                             type="button"
@@ -4472,13 +4515,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     totalPages={wbTotalPages}
                     bg={wbBg}
                     strokes={strokes}
-                    canDraw={canDraw}
+                    canDraw={canDraw && (self?.role === 'host' || !self?.stageBlocked)}
                     isModerator={isModerator}
                     canPresent={canPresent}
                     boardAllowAll={boardAllowAll}
                     authorName={self?.name || ''}
                     selfSocketId={self?.socketId}
                     remoteLasers={remoteLasers}
+                    remoteDrafts={remoteDrafts}
+                    onStrokeDraft={(st) => socketRef.current?.emit('wb:draft', { stroke: st })}
                     canvasRefExternal={wbCanvasRef}
                     onStrokeComplete={(st) => {
                       setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
@@ -4565,6 +4610,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         authorName={self?.name || ''}
                         selfSocketId={self?.socketId}
                         remoteLasers={remoteLasers}
+                        remoteDrafts={remoteDrafts}
+                        onStrokeDraft={(st) => socketRef.current?.emit('wb:draft', { stroke: st })}
                         canvasRefExternal={magicCanvasRef}
                         onStrokeComplete={(st) => {
                           setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
@@ -4596,7 +4643,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     expectingVideo={!activeScreenEntry.isLocal}
                     muted={activeScreenEntry.isLocal}
                     name={activeScreenEntry.name}
-                    role="presenter"
+                    role={activeScreenEntry.role}
                     isScreen
                     large
                     onReconnect={
@@ -4607,7 +4654,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   />
                 </div>
               )}
-              {participants.map((p) => (
+              {participants
+                .filter((p) =>
+                  p.role === 'host'
+                    ? true
+                    : canAppearOnStage(p) && (isModerator || p.camOn)
+                )
+                .map((p) => (
                 <div key={p.socketId} className="flex flex-col gap-1">
                   <VideoStreamTile
                     stream={p.socketId === self?.socketId ? localCamStream : remoteStreams[p.socketId] || null}
@@ -4818,6 +4871,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   participants={participants}
                   selfSocketId={self?.socketId || ''}
                   isModerator={isModerator}
+                  isHost={isHost}
+                  hostOnlyStage={hostOnlyStage}
+                  onToggleStageLock={toggleStageLock}
                   permRequests={permRequests}
                   onRespondPermission={respondPermission}
                   onUpdateUser={(payload) =>
@@ -4827,6 +4883,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         return;
                       }
                       const targetUser = participantsRef.current.find((u) => u.socketId === payload.targetSocketId);
+                      if (payload.stageBlocked !== undefined && targetUser) {
+                        toast(
+                          payload.stageBlocked
+                            ? `⛔ دسترسی آمدن روی صفحه برای «${targetUser.name}» بسته شد.`
+                            : `✅ دسترسی آمدن روی صفحه برای «${targetUser.name}» باز شد.`,
+                          'info'
+                        );
+                        return;
+                      }
                       if (payload.notify && targetUser) {
                         const parts: string[] = [];
                         if (payload.canMic) parts.push('صدا');
@@ -5073,6 +5138,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           <button
             type="button"
             onClick={() => {
+              if (!canPresent && followLock) {
+                toast('صفحه کلاس به‌صورت خودکار با برگزارکننده همگام است.', 'info');
+                return;
+              }
               const next = stageTab === 'whiteboard' && layout === 'stage' && (!activeScreenEntry || hideSharedScreen) ? 'slides' : 'whiteboard';
               setLayout('stage');
               setStageTab(next);
@@ -5084,12 +5153,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   layout: 'stage',
                   spotlightSocketId: null,
                 });
-              } else {
-                setIsFollowingTeacher(
-                  next === 'whiteboard'
-                    ? slide.mode === 'whiteboard'
-                    : slide.mode !== 'whiteboard' && slide.mode !== 'gallery' && slide.mode !== 'screen'
-                );
               }
             }}
             title="تخته سفید (وایت‌برد) / اسلاید"
@@ -5470,6 +5533,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               navigator.mediaDevices &&
               typeof navigator.mediaDevices.getDisplayMedia === 'function'
           )}
+          companionCastUrl={
+            typeof window !== 'undefined'
+              ? window.location.hash
+                ? `${window.location.origin}${window.location.pathname}#/c/${slug}?cast=1`
+                : `${window.location.origin}/c/${slug}?cast=1`
+              : ''
+          }
           onClose={() => setMobileShareModalOpen(false)}
           onNativeScreenShare={() => void startNativeDisplayCapture()}
           onStartPhoneSlidesCast={(slides: PhoneCastSlide[]) => {

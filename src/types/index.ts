@@ -166,6 +166,8 @@ export interface LiveParticipant {
   canCam: boolean;
   canBoard: boolean;
   canScreen: boolean;
+  /** When true (set by Host), user (including admin/operator) is blocked from coming onto camera/screen/stage. */
+  stageBlocked?: boolean;
   joinedAt: number;
 }
 
