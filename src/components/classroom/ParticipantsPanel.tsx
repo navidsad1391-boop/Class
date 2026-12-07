@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -104,7 +104,13 @@ export function ParticipantsPanel({
   spotlightSocketId,
   onSpotlight,
 }: Props) {
-  const [hideStudentNames, setHideStudentNames] = useState(true);
+  // Teacher (host) & Admin (operator) see real attendee names by default (with optional 1-tap eye toggle for screen-sharing);
+  // regular users/students NEVER see other attendees' names or list!
+  const [hideStudentNames, setHideStudentNames] = useState(!isModerator);
+  useEffect(() => {
+    setHideStudentNames(!isModerator);
+  }, [isModerator]);
+  const effectiveHideNames = !isModerator || hideStudentNames;
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(40);
 
@@ -119,9 +125,17 @@ export function ParticipantsPanel({
       ),
     [participants]
   );
+  // Strict privacy: regular users only see the teacher (host), admin (operator) badge, and themselves — NEVER other students!
+  const visibleSource = useMemo(() => {
+    if (isModerator) return participants;
+    return participants.filter(
+      (p) => p.socketId === selfSocketId || p.role === 'host' || p.role === 'operator'
+    );
+  }, [participants, isModerator, selfSocketId]);
+
   const sorted = useMemo(
     () =>
-      [...participants].sort((a, b) => {
+      [...visibleSource].sort((a, b) => {
         const aPend = pendingSet.has(a.socketId);
         const bPend = pendingSet.has(b.socketId);
         if (aPend !== bPend) return aPend ? -1 : 1;
@@ -138,10 +152,10 @@ export function ParticipantsPanel({
         const rank: Record<RoomRole, number> = { host: 0, operator: 1, presenter: 2, participant: 3, guest: 4 };
         return rank[a.role] - rank[b.role];
       }),
-    [participants, pendingSet]
+    [visibleSource, pendingSet]
   );
 
-  // Stable anonymous labels (شرکت‌کننده ۱، ۲...) so teacher never sees student names unless toggled ON
+  // Stable anonymous labels (شرکت‌کننده ۱، ۲...) when moderator enables optional hide toggle
   const anonIndexBySid = useMemo(() => {
     const map = new Map<string, number>();
     let n = 1;
@@ -155,28 +169,29 @@ export function ParticipantsPanel({
 
   const getDisplayName = (p: LiveParticipant) => {
     if (p.role === 'host' || p.socketId === selfSocketId) return p.name;
-    if (p.role === 'operator') return hideStudentNames ? 'ادمین / اپراتور' : p.name;
-    if (hideStudentNames) return `شرکت‌کننده ${toFaDigits(anonIndexBySid.get(p.socketId) || 1)}`;
+    if (p.role === 'operator') return isModerator ? p.name : 'ادمین / اپراتور';
+    if (effectiveHideNames) return isModerator ? `شرکت‌کننده ${toFaDigits(anonIndexBySid.get(p.socketId) || 1)}` : 'شرکت‌کننده';
     return p.name;
   };
 
   const getReqDisplayName = (req: PermissionRequestItem) => {
-    if (!hideStudentNames) return req.userName;
+    if (!effectiveHideNames) return req.userName;
     const p = participants.find((u) => u.socketId === req.socketId);
     if (p) return getDisplayName(p);
     return 'شرکت‌کننده';
   };
 
   const filtered = useMemo(() => {
+    if (!isModerator) return sorted;
     const q = searchQuery.trim().toLowerCase();
     if (!q) return sorted;
     return sorted.filter(
       (p) =>
         getDisplayName(p).toLowerCase().includes(q) ||
-        (!hideStudentNames && p.name.toLowerCase().includes(q)) ||
+        (!effectiveHideNames && p.name.toLowerCase().includes(q)) ||
         roleLabel(p.role).toLowerCase().includes(q)
     );
-  }, [sorted, searchQuery, hideStudentNames, anonIndexBySid]);
+  }, [sorted, searchQuery, effectiveHideNames, isModerator, anonIndexBySid]);
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -218,7 +233,7 @@ export function ParticipantsPanel({
             {toFaDigits(Math.max(participants.length, totalCount || 0))} آنلاین
           </span>
         </div>
-        {participants.length > 4 && (
+        {isModerator && participants.length > 4 && (
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -440,7 +455,7 @@ export function ParticipantsPanel({
           const isStudentRole = p.role === 'guest' || p.role === 'participant';
           const hasAnyMediaPerm = p.canMic || p.canCam || p.canScreen;
           const shownName = getDisplayName(p);
-          const maskAvatar = hideStudentNames && p.role !== 'host' && !isMe;
+          const maskAvatar = effectiveHideNames && p.role !== 'host' && !isMe;
           return (
             <div
               key={p.socketId}
@@ -766,7 +781,18 @@ export function ParticipantsPanel({
             </div>
           );
         })}
-        {filtered.length > visibleLimit && (
+        {!isModerator && (
+          <div className="p-3 rounded-xl bg-slate-900/80 border border-white/10 text-center text-[10.5px] text-slate-400 leading-5 space-y-1">
+            <div className="flex items-center justify-center gap-1.5 text-slate-300 font-bold">
+              <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>اسامی سایر حاضرین مخفی است</span>
+            </div>
+            <p>
+              برای حفظ حریم خصوصی کلاس، لیست و اسامی شرکت‌کنندگان فقط برای <b>مدرس</b> و <b>ادمین</b> نمایش داده می‌شود.
+            </p>
+          </div>
+        )}
+        {isModerator && filtered.length > visibleLimit && (
           <button
             type="button"
             onClick={() => setVisibleLimit((n) => n + 40)}

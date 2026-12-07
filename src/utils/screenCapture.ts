@@ -33,7 +33,7 @@ type LegacyNavigator = Navigator & {
 };
 
 interface NativeAndroidBridge {
-  /** Native APK/WebView handler that launches MediaProjectionManager.createScreenCaptureIntent(). */
+  /** Native APK/WebView handler that launches MediaProjectionManager.createScreenCaptureIntent() (exact AnyDesk popup!). */
   requestScreenCapture?: (quality?: string, includeAudio?: boolean) => Promise<MediaStream | string | boolean> | boolean | void;
   stopScreenCapture?: () => void;
   openCastSettings?: () => void;
@@ -49,8 +49,120 @@ type BridgeWindow = Window & {
       };
     };
   };
-  __navidClassResolveMediaProjection?: (payload: { ok: boolean; error?: string; stream?: MediaStream }) => void;
+  __navidClassResolveMediaProjection?: (payload: {
+    ok: boolean;
+    mode?: 'frames' | 'gdm';
+    width?: number;
+    height?: number;
+    error?: string;
+    stream?: MediaStream;
+  }) => void;
+  __navidClassOnAndroidScreenFrame?: (dataUrlOrBase64: string) => void;
+  __navidClassOnAndroidScreenStopped?: () => void;
 };
+
+let activeAndroidBridgeCleanup: (() => void) | null = null;
+
+/**
+ * Turn live JPEG frames captured by Android's `MediaProjection` + `VirtualDisplay` + `ImageReader`
+ * (`ScreenCaptureService.kt` — identical OS mechanism to AnyDesk!) into a standard live WebRTC `MediaStream`.
+ */
+export function createAndroidFrameBridgeStream(
+  quality: MirrorQualityPreset = 'balanced',
+  initW = 720,
+  initH = 1280
+): MediaStream | null {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+  if (activeAndroidBridgeCleanup) {
+    activeAndroidBridgeCleanup();
+    activeAndroidBridgeCleanup = null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(160, Math.min(1920, initW || 720));
+  canvas.height = Math.max(160, Math.min(1920, initH || 1280));
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return null;
+  ctx.fillStyle = '#020617';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const captureFn =
+    canvas.captureStream ||
+    (canvas as HTMLCanvasElement & { mozCaptureStream?: (fps?: number) => MediaStream }).mozCaptureStream;
+  if (typeof captureFn !== 'function') return null;
+
+  const targetFps = quality === 'hd' ? 18 : quality === 'low' ? 10 : 14;
+  const stream = captureFn.call(canvas, targetFps);
+  const w = window as BridgeWindow;
+  let closed = false;
+  let decoding = false;
+  let queuedFrame: string | null = null;
+
+  const drawDataUrl = (raw: string) => {
+    if (closed || !raw) return;
+    if (decoding) {
+      // Always keep ONLY the freshest screen frame (zero lag backlog!)
+      queuedFrame = raw;
+      return;
+    }
+    decoding = true;
+    const src = raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
+    const img = new Image();
+    img.onload = () => {
+      if (!closed && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      }
+      decoding = false;
+      if (queuedFrame && !closed) {
+        const next = queuedFrame;
+        queuedFrame = null;
+        drawDataUrl(next);
+      }
+    };
+    img.onerror = () => {
+      decoding = false;
+      queuedFrame = null;
+    };
+    img.src = src;
+  };
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    queuedFrame = null;
+    delete w.__navidClassOnAndroidScreenFrame;
+    delete w.__navidClassOnAndroidScreenStopped;
+    if (activeAndroidBridgeCleanup === cleanup) activeAndroidBridgeCleanup = null;
+  };
+
+  w.__navidClassOnAndroidScreenFrame = drawDataUrl;
+  w.__navidClassOnAndroidScreenStopped = () => {
+    cleanup();
+    stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+        t.dispatchEvent?.(new Event('ended'));
+        if (typeof t.onended === 'function') t.onended(new Event('ended'));
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  const vTrack = stream.getVideoTracks()[0];
+  if (vTrack) {
+    const origStop = vTrack.stop.bind(vTrack);
+    vTrack.stop = () => {
+      cleanup();
+      origStop();
+    };
+  }
+  activeAndroidBridgeCleanup = cleanup;
+  return stream;
+}
 
 /** Identify user platform so Samsung (Smart View) & Xiaomi (Cast) get tailored options & guidance. */
 export function detectDevicePlatform(): DevicePlatform {
@@ -248,7 +360,14 @@ async function tryAndroidMediaProjectionBridge(
 
   if (typeof bridge?.requestScreenCapture === 'function') {
     try {
-      const waitCallback = new Promise<{ ok: boolean; error?: string; stream?: MediaStream }>((resolve) => {
+      const waitCallback = new Promise<{
+        ok: boolean;
+        mode?: 'frames' | 'gdm';
+        width?: number;
+        height?: number;
+        error?: string;
+        stream?: MediaStream;
+      }>((resolve) => {
         const timeout = setTimeout(() => {
           delete w.__navidClassResolveMediaProjection;
           resolve({ ok: false, error: 'timeout' });
@@ -273,7 +392,7 @@ async function tryAndroidMediaProjectionBridge(
       }
       if (direct === false) {
         delete w.__navidClassResolveMediaProjection;
-        return { ok: false, code: 'PERMISSION_DENIED', message: 'مجوز MediaProjection اندروید رد شد.' };
+        return { ok: false, code: 'PERMISSION_DENIED', message: 'مجوز ضبط نمایشگر اندروید (MediaProjection) رد شد.' };
       }
 
       const cbRes = await waitCallback;
@@ -281,7 +400,7 @@ async function tryAndroidMediaProjectionBridge(
         return {
           ok: false,
           code: 'PERMISSION_DENIED',
-          message: cbRes.error && cbRes.error !== 'timeout' ? cbRes.error : 'مجوز ضبط صفحه اندروید (MediaProjection) تأیید نشد.',
+          message: cbRes.error && cbRes.error !== 'timeout' ? cbRes.error : 'مجوز ضبط نمایشگر اندروید (MediaProjection) تأیید نشد.',
         };
       }
       if (cbRes.stream) {
@@ -292,6 +411,17 @@ async function tryAndroidMediaProjectionBridge(
           usedAudio: cbRes.stream.getAudioTracks().length > 0,
           source: 'android-bridge',
         };
+      }
+      if (cbRes.mode === 'frames' || !(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function')) {
+        const frameStream = createAndroidFrameBridgeStream(quality, cbRes.width || 720, cbRes.height || 1280);
+        if (frameStream) {
+          return {
+            ok: true,
+            stream: frameStream,
+            usedAudio: false,
+            source: 'android-bridge',
+          };
+        }
       }
       // Native WebView unlocked getDisplayMedia after granting MediaProjection -> continue straight to W3C call below
       return null;
@@ -427,6 +557,10 @@ export async function requestDisplayCaptureStream(opts?: {
 
 /** Notify native Android MediaProjection wrapper to release foreground capture service when stopped. */
 export function notifyAndroidBridgeStop(): void {
+  if (activeAndroidBridgeCleanup) {
+    activeAndroidBridgeCleanup();
+    activeAndroidBridgeCleanup = null;
+  }
   if (typeof window === 'undefined') return;
   const w = window as BridgeWindow;
   try {

@@ -1,10 +1,16 @@
-# NavidClass Android MediaProjection Wrapper (Samsung & Xiaomi)
+# NavidClass Android App (پخش زنده صفحه سامسونگ و شیائومی مثل AnyDesk)
 
-Android browsers (`Chrome`, `Samsung Internet`, `Mi Browser`, `Firefox`) block regular websites from calling Android's OS-level `MediaProjection` screen-capture API.
+پنجرهٔ سیستمی **«آیا اجازه ضبط یا ارسال نمایشگر می‌دهید؟ / شروع اکنون»** در اپلیکیشن‌هایی مثل **AnyDesk**، **Zoom** و **Google Meet** از API بومی اندروید (`MediaProjectionManager` + `VirtualDisplay` + `foregroundServiceType="mediaProjection"`) استفاده می‌کند. مرورگرهای وب اندروید (`Chrome`, `Samsung Internet`, `Mi Browser`, `Firefox`) به هیچ وب‌سایتی اجازهٔ فراخوانی مستقیم این مجوز را نمی‌دهند.
 
-The NavidClass website (`src/utils/screenCapture.ts`) already integrates `window.NavidClassAndroid`. When packaged inside an Android Studio project using the two files in this folder:
+این پوشه یک پروژهٔ **کامل و آمادهٔ بیلد Android Studio / Gradle** است که سایت `https://navidsad1391-boop.github.io/Class/` را باز می‌کند و با لمس دکمهٔ **«آینه صفحه»** دقیقاً همان پنجرهٔ AnyDesk را نمایش می‌دهد و کل صفحهٔ گوشی (حتی هنگام رفتن به تلگرام، شاد، واتساپ، گالری و PDF) را به‌صورت زنده در کلاس پخش می‌کند.
 
-- `AndroidManifest.xml` — declares `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `CAMERA`, `RECORD_AUDIO`, and `INTERNET`.
-- `MainActivity.kt` — opens `https://navidsad1391-boop.github.io/Class/` in a hardware-accelerated `WebView`, exposes `window.NavidClassAndroid.requestScreenCapture(...)` to trigger Samsung One UI / Xiaomi HyperOS `MediaProjectionManager.createScreenCaptureIntent()`, and grants `WebChromeClient.onPermissionRequest` exclusively for the verified `navidsad1391-boop.github.io` origin.
+## ساخت فایل APK در Android Studio (یک‌مرحله‌ای)
+1. پوشهٔ `android-app` را در **Android Studio** باز کنید (Android SDK 35 + Java 17).
+2. از منوی بالا بزنید: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+3. فایل خروجی در مسیر زیر ساخته می‌شود و روی همه گوشی‌های **سامسونگ، شیائومی و اندروید ۸ تا ۱۵** قابل نصب است:
+   `android-app/app/build/outputs/apk/debug/app-debug.apk`
 
-> Note: On Android 10–15+, pair `MainActivity.kt` with a `ScreenCaptureService` foreground service (`foregroundServiceType="mediaProjection"`) started inside the `ActivityResult` callback before feeding the virtual display stream into WebRTC/WebView.
+## ساختار
+- `app/src/main/AndroidManifest.xml` — مجوزهای `FOREGROUND_SERVICE_MEDIA_PROJECTION`، دوربین، میکروفون، اعلان و اینترنت.
+- `app/src/main/java/ir/navidclass/app/MainActivity.kt` — نمایش پنجرهٔ مجوز سیستمی `MediaProjection` و پل `window.NavidClassAndroid`.
+- `app/src/main/java/ir/navidclass/app/ScreenCaptureService.kt` — سرویس پس‌زمینه واقعی (`VirtualDisplay` + `ImageReader`) با ارسال زنده فریم به سایت و دکمهٔ «توقف» در نوتیفیکیشن.

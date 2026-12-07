@@ -452,15 +452,15 @@ export function PhoneScreenCastModal({
                   <span>
                     {detectDevicePlatform() === 'samsung' ? (
                       <>
-                        <b>گوشی سامسونگ:</b> رابط <code dir="ltr" className="text-cyan-200">MediaProjection</code> در سایت آماده است، اما مرورگرهای اندروید (Chrome / Samsung Internet) به وب‌سایت‌ها اجازه باز کردن مستقیم آن را نمی‌دهند (نیاز به اپ اندروید یا لپ‌تاپ ویندوز دارد). برای تلویزیون از <b>Smart View / Cast</b> و برای کلاس از <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                        <b>گوشی سامسونگ (مثل AnyDesk):</b> پنجرهٔ «اجازه ضبط نمایشگر می‌دهید؟» (<code>MediaProjection</code>) در اندروید فقط از داخل <b>اپلیکیشن نصبی (APK)</b> باز می‌شود و خود Chrome / Samsung Internet به هیچ وب‌سایتی این اجازه را نمی‌دهد. پروژهٔ آمادهٔ APK در مخزن (<code>android-app/</code>) مستقیم به این سایت وصل است. در مرورگر فعلی از <b>Smart View / Cast</b>، <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
                       </>
                     ) : detectDevicePlatform() === 'xiaomi' ? (
                       <>
-                        <b>گوشی شیائومی:</b> رابط <code dir="ltr" className="text-cyan-200">MediaProjection</code> در سایت آماده است، اما مرورگرهای اندروید (Chrome / Mi Browser) به وب‌سایت‌ها اجازه باز کردن مستقیم آن را نمی‌دهند (نیاز به اپ اندروید یا لپ‌تاپ ویندوز دارد). برای تلویزیون از <b>Cast / ارسال بی‌سیم</b> و برای کلاس از <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                        <b>گوشی شیائومی (مثل AnyDesk):</b> پنجرهٔ «اجازه ضبط نمایشگر می‌دهید؟» (<code>MediaProjection</code>) در اندروید فقط از داخل <b>اپلیکیشن نصبی (APK)</b> باز می‌شود و خود Chrome / Mi Browser به هیچ وب‌سایتی این اجازه را نمی‌دهد. پروژهٔ آمادهٔ APK در مخزن (<code>android-app/</code>) مستقیم به این سایت وصل است. در مرورگر فعلی از <b>Cast / ارسال بی‌سیم</b>، <b>دوربین زنده</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
                       </>
                     ) : (
                       <>
-                        مرورگر فعلی API استاندارد <code dir="ltr" className="text-cyan-200">getDisplayMedia</code> را ارائه نمی‌دهد (پل <code dir="ltr" className="text-emerald-200">MediaProjection</code> برای اپ اندروید فعال است). همچنان می‌توانید دکمه بالا را بزنید تا بررسی مجوز انجام شود، یا از <b>دوربین زنده</b>، <b>Cast تلویزیون</b>، <b>عکس/وب/PDF</b> یا <b>QR لپ‌تاپ</b> استفاده کنید.
+                        مرورگر فعلی API استاندارد <code dir="ltr" className="text-cyan-200">getDisplayMedia</code> را ارائه نمی‌دهد (پنجرهٔ ضبط نمایشگر مثل AnyDesk در اندروید نیاز به نصب APK از پوشهٔ <code dir="ltr" className="text-emerald-200">android-app/</code> دارد). در ویندوز/لپ‌تاپ مستقیم از همین سایت با ۱ کلیک کار می‌کند.
                       </>
                     )}
                   </span>
