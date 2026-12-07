@@ -280,7 +280,7 @@ export interface PollItem {
 }
 
 export interface SlideState {
-  mode: 'whiteboard' | 'slides' | 'media' | 'builtin';
+  mode: 'whiteboard' | 'slides' | 'media' | 'builtin' | 'gallery' | 'screen' | 'web';
   fileUrl: string;
   fileName: string;
   fileMime: string;
@@ -291,4 +291,11 @@ export interface SlideState {
   mediaPlaying: boolean;
   mediaTime: number;
   inlineDocPages?: string[];
+  /** Unified teacher stage sync — every student automatically follows whatever the teacher activates! */
+  layout?: 'stage' | 'gallery';
+  spotlightSocketId?: string | null;
+  followLock?: boolean;
+  updatedBy?: string;
+  syncSeq?: number;
+  webUrl?: string;
 }

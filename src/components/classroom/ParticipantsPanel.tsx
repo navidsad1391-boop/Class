@@ -16,6 +16,7 @@ import {
   Lock,
   BellRing,
   Sparkles,
+  Pin,
 } from 'lucide-react';
 import type { LiveParticipant, PermissionKind, PermissionRequestItem, RoomRole } from '../../types';
 import { roleLabel, toFaDigits } from '../../utils/format';
@@ -48,6 +49,8 @@ interface Props {
   onKick: (socketId: string) => void;
   onStartPrivateChat: (p: LiveParticipant) => void;
   onExportAttendance: () => void;
+  spotlightSocketId?: string | null;
+  onSpotlight?: (socketId: string | null) => void;
 }
 
 export function permKindLabel(kind: PermissionKind): string {
@@ -78,6 +81,8 @@ export function ParticipantsPanel({
   onKick,
   onStartPrivateChat,
   onExportAttendance,
+  spotlightSocketId,
+  onSpotlight,
 }: Props) {
   const pendingSet = new Set(permRequests.map((r) => r.socketId));
   const sorted = [...participants].sort((a, b) => {
@@ -259,6 +264,24 @@ export function ParticipantsPanel({
                     <Video className="w-3.5 h-3.5 text-cyan-400" />
                   ) : (
                     <VideoOff className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  {isModerator && onSpotlight && (p.camOn || spotlightSocketId === p.socketId) && (
+                    <button
+                      type="button"
+                      onClick={() => onSpotlight(spotlightSocketId === p.socketId ? null : p.socketId)}
+                      title={
+                        spotlightSocketId === p.socketId
+                          ? 'برداشتن از نمای تمام‌صفحه همه'
+                          : 'تمام‌صفحه کردن دوربین برای همه دانش‌آموزان (Spotlight)'
+                      }
+                      className={`p-1 rounded cursor-pointer transition ${
+                        spotlightSocketId === p.socketId
+                          ? 'bg-amber-400 text-slate-950 shadow'
+                          : 'hover:bg-amber-500/20 text-slate-400 hover:text-amber-300'
+                      }`}
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                    </button>
                   )}
                   {!isMe && (
                     <button

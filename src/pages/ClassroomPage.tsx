@@ -50,6 +50,11 @@ import {
   Upload,
   CheckCircle2,
   ShieldCheck,
+  Pin,
+  PinOff,
+  Radio as LiveSyncIcon,
+  Unlock,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -77,6 +82,11 @@ import {
   StudentActivityOverlay,
   TeacherActivityStudioModal,
 } from '../components/classroom/InteractiveActivityModal';
+import {
+  LivePhoneCastPresenter,
+  PhoneScreenCastModal,
+  type PhoneCastSlide,
+} from '../components/classroom/PhoneScreenCast';
 import type {
   ActivityField,
   ActivityType,
@@ -406,10 +416,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     tab: 'create',
   });
   const [mobileShareModalOpen, setMobileShareModalOpen] = useState(false);
+  const [phoneCastSlides, setPhoneCastSlides] = useState<PhoneCastSlide[] | null>(null);
+  const [spotlightSocketId, setSpotlightSocketId] = useState<string | null>(null);
+  const [followLock, setFollowLock] = useState(true);
+  const [teacherStageNotice, setTeacherStageNotice] = useState<string | null>(null);
+  const [isFollowingTeacher, setIsFollowingTeacher] = useState(true);
   const [files, setFiles] = useState<UploadedFile[]>([]);
   const seenActivityPushRef = useRef<Set<string>>(new Set());
   const prevSelfPermsRef = useRef<{ mic: boolean; cam: boolean; screen: boolean; board: boolean } | null>(null);
   const lastPermPopupAtRef = useRef(0);
+  const prevScreenOnSidsRef = useRef<Set<string>>(new Set());
+  const followLockRef = useRef(true);
+  const noticeTimerRef = useRef<number | null>(null);
+  followLockRef.current = followLock;
 
   // Stage state
   const [stageTab, setStageTab] = useState<'slides' | 'whiteboard'>('slides');
@@ -1129,8 +1148,29 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setStrokes((r.strokes as WhiteboardStroke[]) || []);
             const sl = r.slide as SlideState;
             setSlide(sl);
-            if (sl.mode === 'whiteboard') setStageTab('whiteboard');
-            setParticipants((r.participants as LiveParticipant[]) || []);
+            setFollowLock(sl.followLock !== false);
+            setSpotlightSocketId(sl.spotlightSocketId || null);
+            const initParts = (r.participants as LiveParticipant[]) || [];
+            prevScreenOnSidsRef.current = new Set(initParts.filter((u) => u.screenOn).map((u) => u.socketId));
+            const anyScreenActive = initParts.some((u) => u.screenOn);
+            if (sl.mode === 'gallery' || sl.layout === 'gallery') {
+              setLayout('gallery');
+            } else if (sl.mode === 'screen' || anyScreenActive) {
+              setLayout('stage');
+              setHideSharedScreen(false);
+            } else if (sl.mode === 'whiteboard') {
+              setLayout('stage');
+              setStageTab('whiteboard');
+              setHideSharedScreen(true);
+            } else if (sl.syncSeq && sl.syncSeq > 0) {
+              setLayout('stage');
+              setStageTab('slides');
+              setHideSharedScreen(true);
+            } else if (r.roomType === 'video_conference') {
+              setLayout('gallery');
+            }
+            setIsFollowingTeacher(true);
+            setParticipants(initParts);
             setPermRequests((r.permRequests as PermissionRequestItem[]) || []);
             setApprovedBanner(null);
             setPermissionPopup(null);
@@ -1156,7 +1196,6 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             setIsRecording(Boolean(r.isRecording));
             setRecordingBy(String(r.recordingBy || ''));
-            if (r.roomType === 'video_conference') setLayout('gallery');
             setJoined(true);
             loadFiles(Number(r.id));
             // Immediately request live media from any user already streaming when we enter (e.g. after waiting room!)
@@ -1365,6 +1404,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           if (!p.camOn) frameBusRef.current?.clear(`${p.socketId}:cam`);
         }
 
+        // Auto-snap students directly onto any NEWLY started remote phone/desktop screen share!
+        const nextScreenSids = new Set(data.participants.filter((u) => u.screenOn).map((u) => u.socketId));
+        for (const u of data.participants) {
+          if (u.screenOn && u.socketId !== socket.id && !prevScreenOnSidsRef.current.has(u.socketId)) {
+            setLayout('stage');
+            setHideSharedScreen(false);
+            setSpotlightSocketId(null);
+            setIsFollowingTeacher(true);
+            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+              setSidebarOpen(false);
+            }
+            if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+            setTeacherStageNotice(`📱 ${u.name} اشتراک صفحه را شروع کرد`);
+            noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 4000);
+          }
+        }
+        prevScreenOnSidsRef.current = nextScreenSids;
+
         setRemoteStreams((prev) => {
           let changed = false;
           const next = { ...prev };
@@ -1498,9 +1555,89 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         }
       });
 
+      const flashStageNotice = (msg: string) => {
+        if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+        setTeacherStageNotice(msg);
+        noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 3800);
+      };
+
+      const applySyncedStage = (sl: SlideState, force = false) => {
+        const locked = sl.followLock !== false;
+        setFollowLock(locked);
+        setSpotlightSocketId(sl.spotlightSocketId || null);
+        const me = selfRef.current;
+        const amPresenter = me ? ['host', 'operator', 'presenter'].includes(me.role) : false;
+        if (amPresenter && !force) return;
+        if (!locked && !force) {
+          setIsFollowingTeacher(false);
+          return;
+        }
+        setIsFollowingTeacher(true);
+        const byName = sl.updatedBy || 'مدرس';
+        if (sl.mode === 'gallery' || sl.layout === 'gallery') {
+          setLayout('gallery');
+          setSpotlightSocketId(null);
+          flashStageNotice(`👥 ${byName} نمای دوربین‌ها را فعال کرد`);
+        } else if (sl.mode === 'screen') {
+          setLayout('stage');
+          setHideSharedScreen(false);
+          setSpotlightSocketId(null);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          flashStageNotice(`📱 ${byName} صفحه خود را به اشتراک گذاشت`);
+        } else if (sl.spotlightSocketId) {
+          setLayout('stage');
+          setHideSharedScreen(true);
+          setSpotlightSocketId(sl.spotlightSocketId);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          const spName = participantsRef.current.find((u) => u.socketId === sl.spotlightSocketId)?.name || 'سخنران';
+          flashStageNotice(`⭐ ${byName} دوربین «${spName}» را تمام‌صفحه کرد`);
+        } else if (sl.mode === 'whiteboard') {
+          setLayout('stage');
+          setStageTab('whiteboard');
+          setHideSharedScreen(true);
+          setSpotlightSocketId(null);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          flashStageNotice(`✏️ ${byName} تخته سفید را باز کرد`);
+        } else {
+          setLayout('stage');
+          setStageTab('slides');
+          setHideSharedScreen(true);
+          setSpotlightSocketId(null);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          if (sl.mode === 'web') {
+            flashStageNotice(`🌐 ${byName} صفحه وب «${sl.fileName || ''}» را باز کرد`);
+          } else if (sl.magicBoardOverlay) {
+            flashStageNotice(`✨ ${byName} تخته جادویی روی اسلاید را فعال کرد`);
+          } else if (sl.mode === 'media') {
+            flashStageNotice(`🎬 ${byName} فایل رسانه‌ای «${sl.fileName}» را پخش کرد`);
+          } else if (sl.fileName) {
+            flashStageNotice(`📄 ${byName} اسلاید «${sl.fileName}» (ص ${toFaDigits(sl.page || 1)}) را باز کرد`);
+          }
+        }
+      };
+
       socket.on('wb:stroke', (stroke: WhiteboardStroke) => {
         if (!stroke?.id) return;
         setStrokes((prev) => (prev.some((x) => x.id === stroke.id) ? prev : [...prev, stroke]));
+        // Even if a student missed slide:update or tapped away, writing on whiteboard auto-brings them right here!
+        const me = selfRef.current;
+        const isStudent = me && !['host', 'operator', 'presenter'].includes(me.role);
+        if (isStudent && followLockRef.current && stroke.layer === 'simple') {
+          if (stageTabRef.current !== 'whiteboard') {
+            setLayout('stage');
+            setStageTab('whiteboard');
+            setHideSharedScreen(true);
+            setSpotlightSocketId(null);
+            setIsFollowingTeacher(true);
+            if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+            flashStageNotice(`✏️ ${stroke.author || 'مدرس'} روی تخته سفید می‌نویسد`);
+          }
+        } else if (isStudent && followLockRef.current && stroke.layer === 'magic') {
+          setLayout('stage');
+          setStageTab('slides');
+          setHideSharedScreen(true);
+          setSpotlightSocketId(null);
+        }
       });
       socket.on('wb:sync', (data: { strokes: WhiteboardStroke[] }) => setStrokes(data.strokes));
       socket.on('wb:config', (cfg: { wbPage: number; wbTotalPages: number; wbBg: WhiteboardBg; boardAllowAll: boolean }) => {
@@ -1508,6 +1645,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         setWbTotalPages(cfg.wbTotalPages);
         setWbBg(cfg.wbBg);
         setBoardAllowAll(cfg.boardAllowAll);
+        const me = selfRef.current;
+        const isStudent = me && !['host', 'operator', 'presenter'].includes(me.role);
+        if (isStudent && followLockRef.current && stageTabRef.current !== 'whiteboard' && slideRef.current.mode === 'whiteboard') {
+          setLayout('stage');
+          setStageTab('whiteboard');
+          setHideSharedScreen(true);
+          setSpotlightSocketId(null);
+          setIsFollowingTeacher(true);
+        }
       });
       socket.on('wb:laser', (pos: { socketId: string; x: number; y: number; active: boolean }) => {
         setRemoteLasers((prev) => ({ ...prev, [pos.socketId]: { x: pos.x, y: pos.y, active: pos.active } }));
@@ -1515,7 +1661,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
       socket.on('slide:update', (sl: SlideState) => {
         setSlide(sl);
-        setStageTab(sl.mode === 'whiteboard' ? 'whiteboard' : 'slides');
+        applySyncedStage(sl, false);
       });
 
       socket.on('room:settings-updated', (s: { chatLocked?: boolean }) => {
@@ -2442,41 +2588,84 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     });
   };
 
-  const toggleScreen = async () => {
+  // Unified teacher stage broadcaster — guarantees EVERY student immediately sees what the teacher opens!
+  const emitStageSync = (patch: Partial<SlideState>) => {
+    const next: Partial<SlideState> = {
+      followLock: patch.followLock !== undefined ? patch.followLock : followLockRef.current,
+      ...patch,
+    };
+    setSlide((prev) => ({ ...prev, ...next }));
+    if (next.spotlightSocketId !== undefined) {
+      setSpotlightSocketId(next.spotlightSocketId || null);
+    }
+    socketRef.current?.emit('slide:update', next);
+  };
+
+  // Force re-sync ALL students straight back to whatever the teacher currently sees on screen!
+  const forceSyncAllStudentsToMe = () => {
+    const mode: SlideState['mode'] =
+      layout === 'gallery'
+        ? 'gallery'
+        : activeScreenEntry && !hideSharedScreen
+          ? 'screen'
+          : spotlightSocketId
+            ? slide.mode
+            : stageTab === 'whiteboard'
+              ? 'whiteboard'
+              : slide.mode === 'web'
+                ? 'web'
+                : slide.fileUrl
+                  ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
+                    ? 'media'
+                    : 'slides'
+                  : 'builtin';
+    emitStageSync({
+      mode,
+      layout,
+      spotlightSocketId: spotlightSocketId || null,
+      followLock: true,
+    });
+    setFollowLock(true);
+    toast('📢 همه دانش‌آموزان دقیقاً به صفحه فعلی شما هدایت شدند!', 'success');
+  };
+
+  // Student 1-tap return to teacher's active stage (when they manually wandered to another tab/gallery)
+  const snapBackToTeacher = () => {
+    const sl = slideRef.current;
+    setIsFollowingTeacher(true);
+    setSpotlightSocketId(sl.spotlightSocketId || null);
+    if (sl.mode === 'gallery' || sl.layout === 'gallery') {
+      setLayout('gallery');
+    } else if (sl.mode === 'screen') {
+      setLayout('stage');
+      setHideSharedScreen(false);
+    } else if (sl.spotlightSocketId) {
+      setLayout('stage');
+      setHideSharedScreen(true);
+    } else if (sl.mode === 'whiteboard') {
+      setLayout('stage');
+      setStageTab('whiteboard');
+      setHideSharedScreen(true);
+    } else {
+      setLayout('stage');
+      setStageTab('slides');
+      setHideSharedScreen(true);
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+  };
+
+  // Start native OS screen capture (pure feature detection — works on Desktop, iOS Safari 27+, enabled mobile browsers!)
+  const startNativeDisplayCapture = async () => {
+    setMobileShareModalOpen(false);
     unlockRemoteAudio();
     const socket = socketRef.current;
     const cur = selfRef.current || self;
     if (!socket || !cur) return;
-    const mod = cur.role === 'host' || cur.role === 'operator';
-    if (cur.screenOn) {
-      localScreenRef.current?.getTracks().forEach((t) => t.stop());
-      localScreenRef.current = null;
-      setLocalScreenStream(null);
-      peersRef.current.forEach((pc, key) => {
-        if (key.endsWith(':screen')) {
-          pc.close();
-          peersRef.current.delete(key);
-        }
-      });
-      socket.emit('media:toggle', { kind: 'screen', enabled: false });
-      syncFallbackPublisher();
-      return;
-    }
-
-    // Strict student permission gate: clicking Screen Share requests teacher approval!
-    if (!cur.canScreen && !mod) {
-      requestPermission('screen');
-      return;
-    }
-
-    // Mobile Chrome (Android) & iOS Safari do NOT expose getDisplayMedia in web browsers.
-    // Open an interactive modal with 1-tap mobile alternatives (rear cam on stage, front cam, upload image/PDF/Word, whiteboard)!
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
       setMobileShareModalOpen(true);
       return;
     }
 
-    // Call getDisplayMedia DIRECTLY inside user click gesture
     let stream: MediaStream;
     try {
       try {
@@ -2503,8 +2692,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       localScreenRef.current = stream;
       setLocalScreenStream(stream);
       setHideSharedScreen(false);
+      setSpotlightSocketId(null);
       setLayout('stage');
       broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      if (canPresent) {
+        emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
+      }
       stream.getVideoTracks()[0].onended = () => {
         localScreenRef.current = null;
         setLocalScreenStream(null);
@@ -2518,6 +2711,122 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         syncFallbackPublisher();
       };
     });
+  };
+
+  // Stop any active screen share (native, camera-stage, or live phone screenshot cast)
+  const stopActiveScreenShare = () => {
+    const socket = socketRef.current;
+    setPhoneCastSlides(null);
+    localScreenRef.current?.getTracks().forEach((t) => t.stop());
+    localScreenRef.current = null;
+    setLocalScreenStream(null);
+    peersRef.current.forEach((pc, key) => {
+      if (key.endsWith(':screen')) {
+        pc.close();
+        peersRef.current.delete(key);
+      }
+    });
+    socket?.emit('media:toggle', { kind: 'screen', enabled: false });
+    syncFallbackPublisher();
+  };
+
+  // Attach LivePhoneCastPresenter's captureStream(12) directly into WebRTC + fallback frame relay!
+  const attachPhoneCastStream = (stream: MediaStream) => {
+    const socket = socketRef.current;
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+    socket.emit('media:toggle', { kind: 'screen', enabled: true }, (res: { ok: boolean; error?: string }) => {
+      if (!res.ok) {
+        stream.getTracks().forEach((t) => t.stop());
+        setPhoneCastSlides(null);
+        toast(res.error || 'امکان شروع پخش زنده گوشی نیست.', 'error');
+        return;
+      }
+      setApprovedBanner((b) => (b && b.kind === 'screen' ? null : b));
+      localScreenRef.current = stream;
+      setLocalScreenStream(stream);
+      setHideSharedScreen(false);
+      setSpotlightSocketId(null);
+      setLayout('stage');
+      broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      syncFallbackPublisher();
+      if (canPresent) {
+        emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
+      }
+      toast('📱 پخش زنده صفحه گوشی با نشانگر لمس شروع شد — همه دانش‌آموزان می‌بینند!', 'success');
+    });
+  };
+
+  // Share a synchronized live web page iframe directly on every student's screen!
+  const shareWebUrlOnStage = (rawUrl: string, label?: string) => {
+    let url = rawUrl.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    setMobileShareModalOpen(false);
+    setLayout('stage');
+    setStageTab('slides');
+    setHideSharedScreen(true);
+    setSpotlightSocketId(null);
+    const title = label || url.replace(/^https?:\/\//i, '').split('/')[0];
+    emitStageSync({
+      mode: 'web',
+      layout: 'stage',
+      webUrl: url,
+      fileName: title,
+      fileUrl: '',
+      fileMime: 'text/html',
+      spotlightSocketId: null,
+      magicBoardOverlay: false,
+    });
+    toast(`🌐 صفحه «${title}» روی صفحه همه دانش‌آموزان باز شد!`, 'success');
+  };
+
+  const toggleSpotlightUser = (targetSocketId: string | null) => {
+    if (!canPresent) return;
+    const nextId = spotlightSocketId === targetSocketId ? null : targetSocketId;
+    setSpotlightSocketId(nextId);
+    if (nextId) {
+      setLayout('stage');
+      setHideSharedScreen(true);
+      const uName = participantsRef.current.find((u) => u.socketId === nextId)?.name || 'سخنران';
+      emitStageSync({
+        layout: 'stage',
+        spotlightSocketId: nextId,
+      });
+      toast(`⭐ دوربین «${uName}» برای همه دانش‌آموزان تمام‌صفحه شد!`, 'success');
+    } else {
+      emitStageSync({
+        layout: 'stage',
+        mode: stageTab === 'whiteboard' ? 'whiteboard' : slide.fileUrl ? 'slides' : 'builtin',
+        spotlightSocketId: null,
+      });
+      toast('نمای تمام‌صفحه دوربین برداشته شد.', 'info');
+    }
+  };
+
+  const toggleScreen = async () => {
+    unlockRemoteAudio();
+    const cur = selfRef.current || self;
+    if (!socketRef.current || !cur) return;
+    const mod = cur.role === 'host' || cur.role === 'operator';
+    if (cur.screenOn || phoneCastSlides) {
+      stopActiveScreenShare();
+      return;
+    }
+
+    // Strict student permission gate: clicking Screen Share requests teacher approval!
+    if (!cur.canScreen && !mod) {
+      requestPermission('screen');
+      return;
+    }
+
+    // Pure feature detection (never UA-sniff!): if native OS screen capture isn't exposed (e.g. Android Chrome / Firefox Android / older iOS), open our full Phone Screen Cast Studio!
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setMobileShareModalOpen(true);
+      return;
+    }
+
+    await startNativeDisplayCapture();
   };
 
   // Share phone's rear or front camera directly onto the main presentation stage (for Android Chrome & iOS!)
@@ -2557,12 +2866,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       localScreenRef.current = stream;
       setLocalScreenStream(stream);
       setHideSharedScreen(false);
+      setSpotlightSocketId(null);
       setLayout('stage');
       broadcastStreamToPeers('screen', participantsRef.current, cur.socketId);
+      if (canPresent) {
+        emitStageSync({ mode: 'screen', layout: 'stage', spotlightSocketId: null });
+      }
       toast(
         mode === 'environment'
-          ? '✅ دوربین پشت گوشی روی صحنه اصلی در حال پخش است!'
-          : '✅ دوربین جلو گوشی روی صحنه اصلی در حال پخش است!',
+          ? '✅ دوربین پشت گوشی روی صفحه همه دانش‌آموزان در حال پخش است!'
+          : '✅ دوربین جلو گوشی روی صفحه همه دانش‌آموزان در حال پخش است!',
         'success'
       );
       stream.getVideoTracks()[0].onended = () => {
@@ -2592,8 +2905,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       setLayout('stage');
       setStageTab('whiteboard');
       setHideSharedScreen(true);
+      setSpotlightSocketId(null);
       if (mod || cur.role === 'presenter') {
-        socket.emit('slide:update', { mode: 'whiteboard' });
+        emitStageSync({ mode: 'whiteboard', layout: 'stage', spotlightSocketId: null });
       }
     }
 
@@ -3805,10 +4119,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 onClick={() => {
                   setLayout('stage');
                   setStageTab('whiteboard');
-                  if (canPresent) socketRef.current?.emit('slide:update', { mode: 'whiteboard' });
+                  setHideSharedScreen(true);
+                  setSpotlightSocketId(null);
+                  if (canPresent) {
+                    emitStageSync({ mode: 'whiteboard', layout: 'stage', spotlightSocketId: null });
+                  } else {
+                    setIsFollowingTeacher(slide.mode === 'whiteboard' && !slide.spotlightSocketId);
+                  }
                 }}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
-                  layout === 'stage' && stageTab === 'whiteboard'
+                  layout === 'stage' && stageTab === 'whiteboard' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
                     ? 'bg-emerald-500 text-slate-950 shadow'
                     : 'text-slate-300 hover:text-white hover:bg-white/5'
                 }`}
@@ -3820,18 +4140,29 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 onClick={() => {
                   setLayout('stage');
                   setStageTab('slides');
+                  setHideSharedScreen(true);
+                  setSpotlightSocketId(null);
                   if (canPresent) {
-                    socketRef.current?.emit('slide:update', {
-                      mode: slide.fileUrl
-                        ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
-                          ? 'media'
-                          : 'slides'
-                        : 'builtin',
-                    });
+                    const nextMode: SlideState['mode'] =
+                      slide.mode === 'web'
+                        ? 'web'
+                        : slide.fileUrl
+                          ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
+                            ? 'media'
+                            : 'slides'
+                          : 'builtin';
+                    emitStageSync({ mode: nextMode, layout: 'stage', spotlightSocketId: null });
+                  } else {
+                    setIsFollowingTeacher(
+                      slide.mode !== 'whiteboard' &&
+                        slide.mode !== 'gallery' &&
+                        slide.mode !== 'screen' &&
+                        !slide.spotlightSocketId
+                    );
                   }
                 }}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                  layout === 'stage' && stageTab === 'slides'
+                  layout === 'stage' && stageTab === 'slides' && (!activeScreenEntry || hideSharedScreen) && !spotlightSocketId
                     ? 'bg-cyan-500 text-white shadow'
                     : 'text-slate-300 hover:text-white hover:bg-white/5'
                 }`}
@@ -3845,8 +4176,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     const nextOverlay = !(layout === 'stage' && stageTab === 'slides' && slide.magicBoardOverlay);
                     setLayout('stage');
                     setStageTab('slides');
-                    setSlide((s) => ({ ...s, magicBoardOverlay: nextOverlay }));
-                    socketRef.current?.emit('slide:update', { magicBoardOverlay: nextOverlay });
+                    setHideSharedScreen(true);
+                    setSpotlightSocketId(null);
+                    const nextMode: SlideState['mode'] = slide.fileUrl
+                      ? slide.fileMime.startsWith('video/') || slide.fileMime.startsWith('audio/')
+                        ? 'media'
+                        : 'slides'
+                      : 'builtin';
+                    emitStageSync({
+                      mode: nextMode,
+                      layout: 'stage',
+                      magicBoardOverlay: nextOverlay,
+                      spotlightSocketId: null,
+                    });
                   }}
                   title="نوشتن و هایلایت زنده روی اسلاید و PDF"
                   className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
@@ -3858,9 +4200,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   <Sparkles className="w-3.5 h-3.5" /> تخته جادویی
                 </button>
               )}
+              {canPresent && (
+                <button
+                  type="button"
+                  onClick={() => setMobileShareModalOpen(true)}
+                  title="نمایش صفحه گوشی، استودیو اسکرین‌شات زنده، دوربین پشت یا لینک وب"
+                  className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
+                    (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
+                      ? 'bg-cyan-400 text-slate-950 shadow font-black'
+                      : 'text-cyan-300 hover:bg-cyan-500/15'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" /> <span className="hidden sm:inline">صفحه گوشی</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setLayout('gallery')}
+                onClick={() => {
+                  setLayout('gallery');
+                  setSpotlightSocketId(null);
+                  if (canPresent) {
+                    emitStageSync({ mode: 'gallery', layout: 'gallery', spotlightSocketId: null });
+                  } else {
+                    setIsFollowingTeacher(slide.mode === 'gallery' || slide.layout === 'gallery');
+                  }
+                }}
                 className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
                   layout === 'gallery'
                     ? 'bg-violet-500 text-white shadow'
@@ -3872,6 +4236,75 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {/* TEACHER AUTO-FOLLOW LOCK + FORCE CALL-ALL-STUDENTS */}
+              {canPresent && (
+                <div className="inline-flex items-center rounded-xl bg-slate-900 border border-white/15 overflow-hidden shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextLock = !followLock;
+                      setFollowLock(nextLock);
+                      emitStageSync({ followLock: nextLock });
+                      toast(
+                        nextLock
+                          ? '🔒 همگام‌سازی خودکار فعال شد — هر صفحه‌ای باز کنید برای همه دانش‌آموزان باز می‌شود!'
+                          : '🔓 حالت آزاد: دانش‌آموزان می‌توانند بین تب‌ها جابجا شوند.',
+                        'info'
+                      );
+                    }}
+                    title="هرچی شما فعال کنید خودکار روی صفحه دانش‌آموز می‌آید"
+                    className={`px-2 py-1.5 text-[10px] font-black flex items-center gap-1 cursor-pointer transition ${
+                      followLock
+                        ? 'bg-emerald-500/20 text-emerald-300 border-l border-emerald-500/30'
+                        : 'text-slate-400 hover:text-white border-l border-white/10'
+                    }`}
+                  >
+                    {followLock ? <LiveSyncIcon className="w-3 h-3 animate-pulse" /> : <Unlock className="w-3 h-3" />}
+                    <span className="hidden xl:inline">{followLock ? 'همگام با من: فعال' : 'همگام: آزاد'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={forceSyncAllStudentsToMe}
+                    title="فراخوانی فوری همه دانش‌آموزان به صفحه فعلی شما"
+                    className="px-2 py-1.5 text-[10px] font-bold text-cyan-300 hover:bg-cyan-500/20 flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span className="hidden md:inline">فراخوانی همه</span>
+                  </button>
+                </div>
+              )}
+
+              {/* STUDENT LIVE TEACHER-SYNC PILL + 1-TAP SNAP BACK */}
+              {!canPresent && (
+                isFollowingTeacher ? (
+                  <span className="px-2 py-1 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-[10px] font-bold flex items-center gap-1 shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="hidden sm:inline">
+                      همگام با مدرس:{' '}
+                      {spotlightSocketId
+                        ? 'دوربین تمام‌صفحه'
+                        : slide.mode === 'screen'
+                          ? 'صفحه اشتراکی'
+                          : slide.mode === 'gallery' || slide.layout === 'gallery'
+                            ? 'دوربین‌ها'
+                            : slide.mode === 'whiteboard'
+                              ? 'تخته سفید'
+                              : slide.mode === 'web'
+                                ? 'صفحه وب'
+                                : 'اسلاید'}
+                    </span>
+                    <span className="sm:hidden">همگام ✓</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={snapBackToTeacher}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] flex items-center gap-1 cursor-pointer shadow-lg animate-pulse shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" /> بازگشت به صفحه مدرس
+                  </button>
+                )
+              )}
               {(canPresent || (canUseMic && canUseCam && canDraw)) &&
                 !(self?.micOn && self?.camOn && layout === 'stage' && stageTab === 'whiteboard') && (
                   <button
@@ -3962,9 +4395,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 </div>
               )}
 
+              {/* Live non-blocking toast pill when teacher changes the stage for students */}
+              {teacherStageNotice && (
+                <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-slate-950/95 border border-emerald-400/50 text-emerald-200 text-xs font-black shadow-2xl flex items-center gap-2 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  {teacherStageNotice}
+                </div>
+              )}
+
               {/* Active Stage Surface */}
               <div className="flex-1 min-h-0 relative">
-                {activeScreenEntry && !hideSharedScreen ? (
+                {phoneCastSlides && phoneCastSlides.length > 0 && !hideSharedScreen ? (
+                  <LivePhoneCastPresenter
+                    slides={phoneCastSlides}
+                    onAddSlides={(more) => setPhoneCastSlides((prev) => (prev ? [...prev, ...more] : more))}
+                    onStreamReady={attachPhoneCastStream}
+                    onStop={stopActiveScreenShare}
+                  />
+                ) : activeScreenEntry && !hideSharedScreen ? (
                   <VideoStreamTile
                     stream={activeScreenEntry.stream}
                     frameBus={activeScreenEntry.isLocal ? null : frameBusRef.current}
@@ -3981,7 +4429,43 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
                     }
                   />
-                ) : stageTab === 'whiteboard' ? (
+                ) : spotlightSocketId ? (() => {
+                  const spUser = participants.find((u) => u.socketId === spotlightSocketId);
+                  if (!spUser) return null;
+                  const isMe = spUser.socketId === self?.socketId;
+                  return (
+                    <div className="w-full h-full relative rounded-2xl overflow-hidden bg-slate-950 border border-amber-400/40">
+                      <VideoStreamTile
+                        stream={isMe ? localCamStream : remoteStreams[spUser.socketId] || null}
+                        frameBus={isMe ? null : frameBusRef.current}
+                        frameKey={isMe ? undefined : `${spUser.socketId}:cam`}
+                        expectingVideo={spUser.camOn}
+                        muted
+                        name={spUser.name}
+                        role={spUser.role}
+                        micOn={spUser.micOn}
+                        isLocal={isMe}
+                        large
+                        accentColor={spUser.avatarColor}
+                        onReconnect={isMe ? undefined : () => requestRemotePeerMedia(spUser.socketId, 'cam', true)}
+                      />
+                      <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black shadow flex items-center gap-1">
+                          <Pin className="w-3 h-3" /> دوربین تمام‌صفحه: {spUser.name}
+                        </span>
+                        {canPresent && (
+                          <button
+                            type="button"
+                            onClick={() => toggleSpotlightUser(null)}
+                            className="px-2.5 py-1 rounded-full bg-slate-950/90 hover:bg-rose-500 text-white border border-white/20 text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow"
+                          >
+                            <PinOff className="w-3 h-3" /> برداشتن تمرکز
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })() : stageTab === 'whiteboard' ? (
                   <Whiteboard
                     layer="simple"
                     page={wbPage}
@@ -4367,6 +4851,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     toast('میکروفون همه کاربران قطع شد.', 'info');
                   }}
                   onKick={(sid) => socketRef.current?.emit('mod:kick', sid)}
+                  spotlightSocketId={spotlightSocketId}
+                  onSpotlight={canPresent ? (sid) => toggleSpotlightUser(sid) : undefined}
                   onStartPrivateChat={(p) => {
                     setPrivateTarget({ socketId: p.socketId, name: p.name });
                     setSideTab('chat');
@@ -4402,6 +4888,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                                   const isMedia = f.mime_type.startsWith('video/') || f.mime_type.startsWith('audio/');
                                   const patch: Partial<SlideState> = {
                                     mode: isMedia ? 'media' : 'slides',
+                                    layout: 'stage',
+                                    spotlightSocketId: null,
                                     fileUrl: f.url,
                                     fileName: f.original_name,
                                     fileMime: f.mime_type,
@@ -4409,9 +4897,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                                     totalPages: 1,
                                     inlineDocPages: undefined,
                                   };
+                                  setLayout('stage');
                                   setStageTab('slides');
-                                  setSlide((prev) => ({ ...prev, ...patch }));
-                                  socketRef.current?.emit('slide:update', patch);
+                                  setHideSharedScreen(true);
+                                  setSpotlightSocketId(null);
+                                  emitStageSync(patch);
+                                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                                    setSidebarOpen(false);
+                                  }
                                 }}
                                 className="text-cyan-400 hover:underline font-bold cursor-pointer"
                               >
@@ -4580,16 +5073,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           <button
             type="button"
             onClick={() => {
+              const next = stageTab === 'whiteboard' && layout === 'stage' && (!activeScreenEntry || hideSharedScreen) ? 'slides' : 'whiteboard';
               setLayout('stage');
-              setStageTab((cur) => {
-                const next = cur === 'whiteboard' ? 'slides' : 'whiteboard';
-                if (canPresent) {
-                  socketRef.current?.emit('slide:update', {
-                    mode: next === 'whiteboard' ? 'whiteboard' : slide.fileUrl ? 'slides' : 'builtin',
-                  });
-                }
-                return next;
-              });
+              setStageTab(next);
+              setHideSharedScreen(true);
+              setSpotlightSocketId(null);
+              if (canPresent) {
+                emitStageSync({
+                  mode: next === 'whiteboard' ? 'whiteboard' : slide.fileUrl ? 'slides' : 'builtin',
+                  layout: 'stage',
+                  spotlightSocketId: null,
+                });
+              } else {
+                setIsFollowingTeacher(
+                  next === 'whiteboard'
+                    ? slide.mode === 'whiteboard'
+                    : slide.mode !== 'whiteboard' && slide.mode !== 'gallery' && slide.mode !== 'screen'
+                );
+              }
             }}
             title="تخته سفید (وایت‌برد) / اسلاید"
             className={`px-2.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1 transition cursor-pointer shrink-0 ${
@@ -4961,119 +5462,62 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         </div>
       )}
 
-      {/* MOBILE SCREEN-SHARE ALTERNATIVES MODAL (Android Chrome & iOS do not support getDisplayMedia in browser!) */}
+      {/* PHONE SCREEN CAST & UNIFIED CONTENT SHARE STUDIO */}
       {mobileShareModalOpen && (
-        <div
-          dir="rtl"
-          onClick={() => setMobileShareModalOpen(false)}
-          className="fixed inset-0 z-[85] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-[#0b1326] border border-cyan-500/35 p-5 space-y-4 text-xs text-slate-200 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2 font-black text-sm text-white">
-                <Smartphone className="w-5 h-5 text-cyan-400" />
-                اشتراک تصویر در مرورگر گوشی
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileShareModalOpen(false)}
-                className="p-1.5 rounded-xl bg-white/5 hover:bg-white/15 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-amber-100 leading-5 text-[11px]">
-              مرورگرهای موبایل (حتی <b>Google Chrome اندروید</b> و <b>Safari آیفون</b>) به دلیل محدودیت سیستم‌عامل اجازه ضبط مستقیم صفحه گوشی از داخل وب‌سایت را نمی‌دهند. یکی از روش‌های زیر را با یک لمس انتخاب کنید:
-            </div>
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => void shareCameraAsStage('environment')}
-                className="w-full p-3 rounded-2xl bg-gradient-to-l from-cyan-500 to-emerald-500 hover:brightness-110 text-slate-950 font-black flex items-center gap-3 text-right cursor-pointer shadow-lg"
-              >
-                <Camera className="w-5 h-5 shrink-0" />
-                <div>
-                  <div className="text-xs font-black">پخش دوربین پشت روی صحنه اصلی</div>
-                  <div className="text-[10px] opacity-80 font-bold">مناسب نمایش جزوه، کتاب، تخته یا صفحه لپ‌تاپ</div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void shareCameraAsStage('user')}
-                className="w-full p-3 rounded-2xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-white font-bold flex items-center gap-3 text-right cursor-pointer"
-              >
-                <Video className="w-5 h-5 shrink-0 text-cyan-300" />
-                <div>
-                  <div className="text-xs font-bold">پخش دوربین جلو روی صحنه اصلی</div>
-                  <div className="text-[10px] text-slate-400">نمایش تمام‌صفحه تصویر شما برای کلاس</div>
-                </div>
-              </button>
-
-              <label className="w-full p-3 rounded-2xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-white font-bold flex items-center gap-3 text-right cursor-pointer">
-                <Upload className="w-5 h-5 shrink-0 text-amber-300" />
-                <div>
-                  <div className="text-xs font-bold">آپلود عکس، اسکرین‌شات، PDF یا Word</div>
-                  <div className="text-[10px] text-slate-400">نمایش مستقیم روی تخته اسلاید با امکان خط‌کشیدن رویش</div>
-                </div>
-                <input
-                  type="file"
-                  accept="image/*,.pdf,.doc,.docx,video/*,audio/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    setMobileShareModalOpen(false);
-                    if (!f) return;
-                    const up = await handleUploadFile(f);
-                    if (up) {
-                      setLayout('stage');
-                      setStageTab('slides');
-                      const nextMode =
-                        up.mime_type.startsWith('video/') || up.mime_type.startsWith('audio/') ? 'media' : 'slides';
-                      const nextSlide: Partial<SlideState> = {
-                        mode: nextMode,
-                        fileUrl: up.url,
-                        fileName: up.original_name,
-                        fileMime: up.mime_type,
-                        page: 1,
-                      };
-                      setSlide((s) => ({ ...s, ...nextSlide }));
-                      socketRef.current?.emit('slide:update', nextSlide);
-                      toast(`✅ «${up.original_name}» روی صحنه نمایش داده شد!`, 'success');
-                    }
-                  }}
-                />
-              </label>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileShareModalOpen(false);
-                  setLayout('stage');
-                  setStageTab('whiteboard');
-                  if (canPresent) socketRef.current?.emit('slide:update', { mode: 'whiteboard' });
-                }}
-                className="w-full p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 font-bold flex items-center gap-3 text-right cursor-pointer"
-              >
-                <PenTool className="w-5 h-5 shrink-0" />
-                <div>
-                  <div className="text-xs font-bold">باز کردن تخته سفید مشترک</div>
-                  <div className="text-[10px] text-emerald-200/80">نوشتن و رسم شکل با انگشت روی صفحه</div>
-                </div>
-              </button>
-            </div>
-
-            <p className="text-[10px] text-slate-400 text-center">
-              نکته: برای اشتراک مستقیم صفحه نمایش (Desktop/Tab)، از مرورگر Chrome یا Edge روی کامپیوتر/لپ‌تاپ استفاده کنید.
-            </p>
-          </div>
-        </div>
+        <PhoneScreenCastModal
+          canNativeDisplayMedia={Boolean(
+            typeof navigator !== 'undefined' &&
+              navigator.mediaDevices &&
+              typeof navigator.mediaDevices.getDisplayMedia === 'function'
+          )}
+          onClose={() => setMobileShareModalOpen(false)}
+          onNativeScreenShare={() => void startNativeDisplayCapture()}
+          onStartPhoneSlidesCast={(slides: PhoneCastSlide[]) => {
+            setMobileShareModalOpen(false);
+            setHideSharedScreen(false);
+            setSpotlightSocketId(null);
+            setLayout('stage');
+            setPhoneCastSlides(slides);
+          }}
+          onShareCameraAsStage={(mode: 'environment' | 'user') => void shareCameraAsStage(mode)}
+          onShareWebUrl={(url: string, label?: string) => shareWebUrlOnStage(url, label)}
+          onUploadStageFile={async (f: File) => {
+            setMobileShareModalOpen(false);
+            const up = await handleUploadFile(f);
+            if (up) {
+              setLayout('stage');
+              setStageTab('slides');
+              setHideSharedScreen(true);
+              setSpotlightSocketId(null);
+              const nextMode: SlideState['mode'] =
+                up.mime_type.startsWith('video/') || up.mime_type.startsWith('audio/') ? 'media' : 'slides';
+              emitStageSync({
+                mode: nextMode,
+                layout: 'stage',
+                spotlightSocketId: null,
+                fileUrl: up.url,
+                fileName: up.original_name,
+                fileMime: up.mime_type,
+                page: 1,
+              });
+              toast(`✅ «${up.original_name}» روی صفحه همه دانش‌آموزان نمایش داده شد!`, 'success');
+            }
+          }}
+          onOpenWhiteboard={() => {
+            setMobileShareModalOpen(false);
+            setLayout('stage');
+            setStageTab('whiteboard');
+            setHideSharedScreen(true);
+            setSpotlightSocketId(null);
+            if (canPresent) {
+              emitStageSync({ mode: 'whiteboard', layout: 'stage', spotlightSocketId: null });
+            }
+          }}
+          onOpenQrInvite={() => {
+            setMobileShareModalOpen(false);
+            setInviteModalOpen(true);
+          }}
+        />
       )}
 
       {/* STUDENT ON-SCREEN INTERACTIVE ACTIVITY POPUP (Poll / Question / Form) */}
