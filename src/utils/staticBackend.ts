@@ -3,8 +3,10 @@ import type { Invoice, OrgSettings, Recording, Room, UploadedFile, User, UserRol
 import { fromBase64Url, hashPasswordSalted, randomId, toBase64Url } from './hash';
 import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './roomLink';
 import { fetchRoomMetaFromCloud, generateShortClassCode, publishRoomMetaToCloud } from './cloudRoomStore';
+import { isRoomLicenseExpired, isTeacherOnlyAndroidApp } from './screenCapture';
 
 const STORAGE_KEY = 'navidclass_static_db_v1';
+const SEEDED_DEMO_SLUGS = new Set(['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live']);
 
 interface StoredUser extends User {
   salt: string;
@@ -346,6 +348,8 @@ export function buildRoomConfigObject(r: StoredRoom): EncodedRoomConfig {
     mc: r.max_cameras,
     ag: r.allow_guest ? 1 : 0,
     re: r.recording_enabled ? 1 : 0,
+    ex: r.expires_at || '',
+    st: r.status === 'archived' ? 'archived' : 'active',
   };
 }
 
@@ -369,6 +373,8 @@ export function registerRoomConfigObject(cfg: EncodedRoomConfig, rawCode?: strin
     existing.max_cameras = cfg.mc;
     existing.allow_guest = cfg.ag;
     existing.recording_enabled = cfg.re;
+    if (cfg.ex !== undefined) existing.expires_at = cfg.ex;
+    if (cfg.st === 'archived' || cfg.st === 'active') existing.status = cfg.st;
     existing.has_password = Boolean(existing.guest_pass_hash);
     existing.has_teacher_credentials = Boolean(existing.teacher_username && existing.teacher_pass_hash);
     existing.share_code = rawCode || buildShareCodeForRoom(existing);
@@ -393,7 +399,8 @@ export function registerRoomConfigObject(cfg: EncodedRoomConfig, rawCode?: strin
       chat_locked: 0,
       max_cameras: cfg.mc,
       welcome_message: 'به کلاس آنلاین خوش آمدید!',
-      status: 'active',
+      status: cfg.st === 'archived' ? 'archived' : 'active',
+      expires_at: cfg.ex || '',
       scheduled_at: 'آماده برگزاری',
       created_at: nowIso(),
       has_password: Boolean(cfg.gp),
@@ -578,6 +585,7 @@ function sanitizeRoom(r: StoredRoom, includePrivate: boolean): Room {
     max_cameras: r.max_cameras,
     welcome_message: r.welcome_message,
     status: r.status,
+    expires_at: r.expires_at || '',
     scheduled_at: r.scheduled_at,
     registered_count: 0,
     online_count: 0,
@@ -888,6 +896,21 @@ export async function handleStaticApi<T = unknown>(
     }
     if (!room) fail('اطلاعات کلاس از شبکه ابری دریافت نشد. لطفاً اینترنت خود را بررسی کرده و دوباره تلاش کنید.');
 
+    // Enforce Creator block / license expiry for teachers
+    if (room!.status === 'archived') {
+      fail('این کلاس توسط سازنده غیرفعال یا مسدود شده است. برای فعال‌سازی با مدیر تماس بگیرید.');
+    }
+    if (isRoomLicenseExpired(room!.expires_at)) {
+      fail('مهلت اشتراک این کلاس به پایان رسیده است. برای تمدید با سازنده (مدیر) تماس بگیرید.');
+    }
+
+    const teacherAppLocked = isTeacherOnlyAndroidApp();
+
+    // In locked Teacher Android APK (`ir.navidclass.teacher`), forbid free demo rooms without explicit Creator credentials
+    if (teacherAppLocked && SEEDED_DEMO_SLUGS.has(room!.slug.toLowerCase()) && !(room!.teacher_username && room!.teacher_pass_hash)) {
+      fail('استفاده رایگان از کلاس‌های نمونه در نسخه مدرس مجاز نیست. لطفاً لینک و رمز اختصاصی کلاس خود را از سازنده دریافت کنید.');
+    }
+
     // 1. Check dedicated per-room teacher username + password verifier
     if (
       room!.teacher_username &&
@@ -908,7 +931,15 @@ export async function handleStaticApi<T = unknown>(
       return { mode: 'room_teacher', roomToken, displayName, role: 'host' } as T;
     }
 
-    // 2. Fallback to platform accounts (admin / teacher / registered users)
+    // In locked Teacher Android APK, NEVER fall back to default demo platform accounts (teacher/123456, admin/123456)
+    if (teacherAppLocked) {
+      if (!(room!.teacher_username && room!.teacher_pass_hash)) {
+        fail('برای این کلاس نام کاربری و رمز اختصاصی مدرس تعریف نشده است. از سازنده بخواهید اشتراک مدرس را فعال کند.');
+      }
+      fail('نام کاربری یا رمز عبور اختصاصی مدرس نادرست است.');
+    }
+
+    // 2. Fallback to platform accounts (admin / teacher / registered users) — Creator/Website only
     const u = findUserByLogin(fresh, idf);
     if (u && hashPasswordSalted(u.salt, pass) === u.pass_hash) {
       const token = signLocalToken({
@@ -967,7 +998,8 @@ export async function handleStaticApi<T = unknown>(
       chat_locked: 0,
       max_cameras,
       welcome_message: String(b.welcome_message || 'به کلاس آنلاین خوش آمدید!'),
-      status: 'active',
+      status: b.status === 'archived' ? 'archived' : 'active',
+      expires_at: String(b.expires_at || '').trim().slice(0, 32),
       scheduled_at: String(b.scheduled_at || 'آماده برگزاری'),
       created_at: nowIso(),
     };
@@ -1033,6 +1065,8 @@ export async function handleStaticApi<T = unknown>(
     if (b.allow_guest !== undefined) r.allow_guest = b.allow_guest ? 1 : 0;
     if (b.recording_enabled !== undefined) r.recording_enabled = b.recording_enabled ? 1 : 0;
     if (b.scheduled_at !== undefined) r.scheduled_at = String(b.scheduled_at);
+    if (b.status === 'active' || b.status === 'archived' || b.status === 'scheduled') r.status = b.status;
+    if (b.expires_at !== undefined) r.expires_at = String(b.expires_at).trim().slice(0, 32);
     if (b.welcome_message !== undefined) r.welcome_message = String(b.welcome_message);
     if (b.school_name !== undefined) r.school_name = String(b.school_name).trim();
     if (b.teacher_name !== undefined) r.teacher_name = String(b.teacher_name).trim();

@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { IS_STATIC_MODE } from './utils/api';
+import { isTeacherOnlyAndroidApp } from './utils/screenCapture';
 import { AuthProvider } from './context/AuthContext';
 import { BrandingProvider } from './context/BrandingContext';
 import { ToastProvider } from './context/ToastContext';
@@ -11,6 +12,7 @@ import { ContactPage } from './pages/ContactPage';
 import { AuthPage } from './pages/AuthPage';
 import { ClassroomPage } from './pages/ClassroomPage';
 import { ShareRecordingPage } from './pages/ShareRecordingPage';
+import { TeacherGatePage } from './pages/TeacherGatePage';
 
 import { DashboardLayout } from './pages/dashboard/DashboardLayout';
 import { OverviewTab } from './pages/dashboard/OverviewTab';
@@ -66,12 +68,13 @@ class AppErrorBoundary extends Component<
                 type="button"
                 onClick={() => {
                   this.setState({ hasError: false, message: '' });
-                  window.location.hash = IS_STATIC_MODE ? '#/' : '';
-                  if (!IS_STATIC_MODE) window.location.href = '/';
+                  const home = isTeacherOnlyAndroidApp() ? '/teacher-gate' : '/';
+                  window.location.hash = IS_STATIC_MODE ? `#${home}` : '';
+                  if (!IS_STATIC_MODE) window.location.href = home;
                 }}
                 className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold cursor-pointer"
               >
-                صفحه اصلی
+                {isTeacherOnlyAndroidApp() ? 'درگاه ورود کلاس' : 'صفحه اصلی'}
               </button>
             </div>
           </div>
@@ -84,38 +87,51 @@ class AppErrorBoundary extends Component<
 
 export function App() {
   const Router = IS_STATIC_MODE ? HashRouter : BrowserRouter;
+  const teacherLocked = isTeacherOnlyAndroidApp();
   return (
     <AppErrorBoundary>
       <Router>
       <BrandingProvider>
         <AuthProvider>
           <ToastProvider>
-            <Routes>
-              <Route path="/" element={<LandingPage />} />
-              <Route path="/services" element={<ServicesPage />} />
-              <Route path="/contact" element={<ContactPage />} />
-              <Route path="/auth" element={<AuthPage />} />
-              <Route path="/c/:slug" element={<ClassroomPage />} />
-              <Route path="/room/:slug" element={<ClassroomPage />} />
-              <Route path="/embed/:slug" element={<ClassroomPage embed />} />
-              <Route path="/r/:token" element={<ShareRecordingPage />} />
+            {teacherLocked ? (
+              /* Locked Teacher Android APK (`ir.navidclass.teacher`): classroom-only, zero free room creation or dashboard! */
+              <Routes>
+                <Route path="/teacher-gate" element={<TeacherGatePage />} />
+                <Route path="/c/:slug" element={<ClassroomPage />} />
+                <Route path="/room/:slug" element={<ClassroomPage />} />
+                <Route path="/embed/:slug" element={<ClassroomPage embed />} />
+                <Route path="*" element={<Navigate to="/teacher-gate" replace />} />
+              </Routes>
+            ) : (
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/services" element={<ServicesPage />} />
+                <Route path="/contact" element={<ContactPage />} />
+                <Route path="/auth" element={<AuthPage />} />
+                <Route path="/teacher-gate" element={<TeacherGatePage />} />
+                <Route path="/c/:slug" element={<ClassroomPage />} />
+                <Route path="/room/:slug" element={<ClassroomPage />} />
+                <Route path="/embed/:slug" element={<ClassroomPage embed />} />
+                <Route path="/r/:token" element={<ShareRecordingPage />} />
 
-              <Route path="/dashboard" element={<DashboardLayout />}>
-                <Route index element={<OverviewTab />} />
-                <Route path="rooms" element={<RoomsTab />} />
-                <Route path="recordings" element={<RecordingsTab />} />
-                <Route path="exams" element={<ExamsTab />} />
-                <Route path="courses" element={<CoursesTab />} />
-                <Route path="files" element={<FilesTab />} />
-                <Route path="community" element={<CommunityTab />} />
-                <Route path="tasks" element={<TasksTab />} />
-                <Route path="billing" element={<BillingTab />} />
-                <Route path="enterprise" element={<EnterpriseTab />} />
-                <Route path="support" element={<SupportTab />} />
-              </Route>
+                <Route path="/dashboard" element={<DashboardLayout />}>
+                  <Route index element={<OverviewTab />} />
+                  <Route path="rooms" element={<RoomsTab />} />
+                  <Route path="recordings" element={<RecordingsTab />} />
+                  <Route path="exams" element={<ExamsTab />} />
+                  <Route path="courses" element={<CoursesTab />} />
+                  <Route path="files" element={<FilesTab />} />
+                  <Route path="community" element={<CommunityTab />} />
+                  <Route path="tasks" element={<TasksTab />} />
+                  <Route path="billing" element={<BillingTab />} />
+                  <Route path="enterprise" element={<EnterpriseTab />} />
+                  <Route path="support" element={<SupportTab />} />
+                </Route>
 
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            )}
           </ToastProvider>
         </AuthProvider>
       </BrandingProvider>

@@ -87,20 +87,21 @@ router.post('/quick-create', optionalAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const {
-    title,
-    school_name,
-    teacher_name,
-    teacher_username,
-    teacher_password,
-    slug,
-    description,
-    room_type,
-    password,
-    allow_guest,
-    recording_enabled,
-    max_cameras,
-  } = req.body || {};
+    const {
+      title,
+      school_name,
+      teacher_name,
+      teacher_username,
+      teacher_password,
+      slug,
+      description,
+      room_type,
+      password,
+      allow_guest,
+      recording_enabled,
+      max_cameras,
+    } = req.body || {};
+    if (rejectIfTeacherEdition(req, res)) return;
 
   const cleanTitle = String(title || '').trim();
   const cleanTeacherUser = String(teacher_username || '').trim().toLowerCase();
@@ -194,13 +195,29 @@ router.post('/quick-create', optionalAuth, (req: AuthedRequest, res) => {
   });
 });
 
+function isExpiredDate(raw?: string | null): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  const ts = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T23:59:59.999Z`) : Date.parse(s);
+  return Number.isFinite(ts) && Date.now() > ts;
+}
+
+function rejectIfTeacherEdition(req: { headers: Record<string, unknown> }, res: { status: (c: number) => { json: (b: unknown) => void } }): boolean {
+  if (String(req.headers['x-navidclass-edition'] || '').toLowerCase() === 'teacher') {
+    res.status(403).json({ error: 'این عملیات در نسخه مدرس قفل است. ساخت و مدیریت کلاس فقط در نسخه سازنده مجاز است.' });
+    return true;
+  }
+  return false;
+}
+
 // Teacher login scoped to a dedicated room link (`/room/:slug`):
-// Supports BOTH this room's dedicated teacher username/password AND global platform accounts (admin/teacher/etc.)!
+// Supports BOTH this room's dedicated teacher username/password AND global platform accounts (creator/website only)!
 router.post('/:slug/teacher-login', (req, res) => {
   const slug = String(req.params.slug || '').trim();
   const { username, email, password } = req.body || {};
   const identifier = String(username ?? email ?? '').trim().toLowerCase();
   const pass = String(password || '');
+  const teacherAppLocked = String(req.headers['x-navidclass-edition'] || '').toLowerCase() === 'teacher';
 
   if (!identifier || !pass) {
     res.status(400).json({ error: 'نام کاربری و رمز عبور مدرس را وارد کنید.' });
@@ -208,12 +225,14 @@ router.post('/:slug/teacher-login', (req, res) => {
   }
 
   const roomRow = db
-    .prepare('SELECT id, slug, title, teacher_name, teacher_username, teacher_password_hash FROM rooms WHERE slug = ?')
+    .prepare('SELECT id, slug, title, status, expires_at, teacher_name, teacher_username, teacher_password_hash FROM rooms WHERE slug = ?')
     .get(slug) as
     | {
         id: number;
         slug: string;
         title: string;
+        status: string;
+        expires_at: string;
         teacher_name: string;
         teacher_username: string;
         teacher_password_hash: string;
@@ -222,6 +241,15 @@ router.post('/:slug/teacher-login', (req, res) => {
 
   if (!roomRow) {
     res.status(404).json({ error: 'کلاس مورد نظر یافت نشد.' });
+    return;
+  }
+
+  if (roomRow.status === 'archived') {
+    res.status(403).json({ error: 'این کلاس توسط سازنده غیرفعال یا مسدود شده است. برای فعال‌سازی با مدیر تماس بگیرید.' });
+    return;
+  }
+  if (isExpiredDate(roomRow.expires_at)) {
+    res.status(403).json({ error: 'مهلت اشتراک این کلاس به پایان رسیده است. لطفاً برای تمدید با سازنده (مدیر) تماس بگیرید.' });
     return;
   }
 
@@ -245,6 +273,16 @@ router.post('/:slug/teacher-login', (req, res) => {
       displayName,
       role: 'host',
     });
+    return;
+  }
+
+  // Locked Teacher Android APK MUST NOT fall back to default demo/platform accounts!
+  if (teacherAppLocked) {
+    const msg =
+      roomRow.teacher_username && roomRow.teacher_password_hash
+        ? 'نام کاربری یا رمز عبور اختصاصی مدرس نادرست است.'
+        : 'برای این کلاس اشتراک و رمز اختصاصی مدرس تعریف نشده است. با سازنده (مدیر) تماس بگیرید.';
+    res.status(401).json({ error: msg });
     return;
   }
 
@@ -368,11 +406,14 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
   const defaultCams = rType === 'video_conference' ? org.max_cameras_vc : org.max_cameras_edu;
   const maxCams = Math.max(1, Math.min(rType === 'video_conference' ? 50 : 4, Number(max_cameras) || defaultCams));
 
+  if (rejectIfTeacherEdition(req, res)) return;
+  const cleanExpires = String(req.body?.expires_at || '').trim().slice(0, 32);
+
   const id = Number(
     db
       .prepare(
-        `INSERT INTO rooms (slug, title, description, room_type, owner_id, password, allow_guest, recording_enabled, max_cameras, welcome_message, scheduled_at, school_name, teacher_name, teacher_username, teacher_password_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO rooms (slug, title, description, room_type, owner_id, password, allow_guest, recording_enabled, max_cameras, welcome_message, scheduled_at, school_name, teacher_name, teacher_username, teacher_password_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         cleanSlug,
@@ -389,7 +430,8 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
         String(school_name || '').trim(),
         String(teacher_name || '').trim(),
         cleanTUser,
-        teacherHash
+        teacherHash,
+        cleanExpires
       ).lastInsertRowid
   );
 
@@ -440,8 +482,14 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
       ? ''
       : String(existing.teacher_password_hash ?? '');
 
+  if (rejectIfTeacherEdition(req, res)) return;
+  const nextExpires =
+    req.body?.expires_at !== undefined
+      ? String(req.body.expires_at).trim().slice(0, 32)
+      : String(existing.expires_at ?? '');
+
   db.prepare(
-    `UPDATE rooms SET title = ?, description = ?, room_type = ?, password = ?, allow_guest = ?, recording_enabled = ?, max_cameras = ?, status = ?, welcome_message = ?, scheduled_at = ?, school_name = ?, teacher_name = ?, teacher_username = ?, teacher_password_hash = ? WHERE id = ?`
+    `UPDATE rooms SET title = ?, description = ?, room_type = ?, password = ?, allow_guest = ?, recording_enabled = ?, max_cameras = ?, status = ?, expires_at = ?, welcome_message = ?, scheduled_at = ?, school_name = ?, teacher_name = ?, teacher_username = ?, teacher_password_hash = ? WHERE id = ?`
   ).run(
     title !== undefined ? String(title).trim() : String(existing.title ?? ''),
     description !== undefined ? String(description).trim() : String(existing.description ?? ''),
@@ -451,6 +499,7 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
     recording_enabled !== undefined ? (recording_enabled ? 1 : 0) : Number(existing.recording_enabled ?? 1),
     maxCams,
     String(status || existing.status || 'active'),
+    nextExpires,
     welcome_message !== undefined ? String(welcome_message).trim() : String(existing.welcome_message ?? ''),
     scheduled_at !== undefined ? String(scheduled_at).trim() : String(existing.scheduled_at ?? ''),
     school_name !== undefined ? String(school_name).trim() : String(existing.school_name ?? ''),
@@ -464,6 +513,7 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
 });
 
 router.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (rejectIfTeacherEdition(req, res)) return;
   const id = Number(req.params.id);
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);
   res.json({ ok: true });

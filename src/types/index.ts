@@ -64,6 +64,7 @@ export interface Room {
   max_cameras: number;
   welcome_message: string;
   status: string;
+  expires_at?: string;
   scheduled_at: string;
   registered_count?: number;
   online_count?: number;

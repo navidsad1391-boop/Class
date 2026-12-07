@@ -43,6 +43,7 @@ import {
   detectDevicePlatform,
   getAndroidAppVersion,
   hasAndroidMediaProjectionBridge,
+  isCreatorAndroidApp,
   isInsideNavidClassAndroidApp,
   openAndroidWirelessDisplayIntent,
   openCurrentRoomInAndroidApp,
@@ -476,7 +477,7 @@ export function PhoneScreenCastModal({
                 <div className="px-2.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/45 text-[10.5px] text-emerald-200 font-bold flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
                   <span>
-                    متصل از طریق <b>برنامه اندروید مدرس{getAndroidAppVersion() ? ` (v${getAndroidAppVersion()})` : ''}</b> — با زدن دکمه بالا پنجرهٔ «اجازه ضبط نمایشگر» (MediaProjection مثل AnyDesk) باز می‌شود.
+                    متصل از طریق <b>{isCreatorAndroidApp() ? 'برنامه اندروید سازنده' : 'برنامه اندروید مدرس'}{getAndroidAppVersion() ? ` (v${getAndroidAppVersion()})` : ''}</b> — با زدن دکمه بالا پنجرهٔ «اجازه ضبط نمایشگر» (MediaProjection مثل AnyDesk) باز می‌شود.
                   </span>
                 </div>
               )}

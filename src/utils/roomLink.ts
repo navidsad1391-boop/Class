@@ -15,6 +15,8 @@ export interface EncodedRoomConfig {
   mc: number; // max_cameras
   ag: 0 | 1; // allow_guest
   re: 0 | 1; // recording_enabled
+  ex?: string; // optional subscription expiry date (YYYY-MM-DD)
+  st?: 'active' | 'archived'; // room active vs blocked by creator
 }
 
 export function encodeRoomConfig(cfg: EncodedRoomConfig): string {
@@ -34,6 +36,8 @@ export function encodeRoomConfig(cfg: EncodedRoomConfig): string {
   if (cfg.tu) clean.tu = cfg.tu;
   if (cfg.tv) clean.tv = cfg.tv;
   if (cfg.gp) clean.gp = cfg.gp;
+  if (cfg.ex) clean.ex = cfg.ex;
+  if (cfg.st === 'archived') clean.st = 'archived';
   return toBase64Url(JSON.stringify(clean));
 }
 
@@ -63,6 +67,8 @@ export function decodeRoomConfig(raw: string | null | undefined): EncodedRoomCon
       mc: Math.max(1, Math.min(50, Number(parsed.mc) || (rt === 'video_conference' ? 20 : 4))),
       ag: parsed.ag === 0 ? 0 : 1,
       re: parsed.re === 0 ? 0 : 1,
+      ex: typeof parsed.ex === 'string' ? parsed.ex.slice(0, 32) : '',
+      st: parsed.st === 'archived' ? 'archived' : 'active',
     };
   } catch {
     return null;

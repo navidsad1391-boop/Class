@@ -18,13 +18,25 @@ import {
   Settings,
   Smartphone,
   Download,
+  Crown,
+  ShieldOff,
+  ShieldCheck,
+  Send,
+  Calendar,
 } from 'lucide-react';
 import { apiFetch, buildAppUrl, buildRoomShareUrl } from '../../utils/api';
 import {
-  ANDROID_APK_DOWNLOAD_URL,
   ANDROID_APP_SOURCE_URL,
+  ANDROID_CREATOR_APK_DOWNLOAD_URL,
+  ANDROID_TEACHER_APK_DOWNLOAD_URL,
+  isRoomLicenseExpired,
   openCurrentRoomInAndroidApp,
 } from '../../utils/screenCapture';
+
+function addDaysIso(days: number): string {
+  const d = new Date(Date.now() + days * 86400 * 1000);
+  return d.toISOString().slice(0, 10);
+}
 import type { Room } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import { formatDateFa, formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../../utils/format';
@@ -69,6 +81,8 @@ export function RoomsTab() {
     teacher_name: '',
     teacher_username: '',
     teacher_password: '',
+    status: 'active',
+    expires_at: '',
     allow_guest: true,
     recording_enabled: true,
     max_cameras: 4,
@@ -112,6 +126,8 @@ export function RoomsTab() {
       teacher_name: '',
       teacher_username: '',
       teacher_password: '',
+      status: 'active',
+      expires_at: '',
       allow_guest: true,
       recording_enabled: true,
       max_cameras: 4,
@@ -134,6 +150,8 @@ export function RoomsTab() {
       teacher_name: r.teacher_name || '',
       teacher_username: r.teacher_username || '',
       teacher_password: '',
+      status: r.status === 'archived' ? 'archived' : 'active',
+      expires_at: r.expires_at || '',
       allow_guest: Boolean(r.allow_guest),
       recording_enabled: Boolean(r.recording_enabled),
       max_cameras: r.max_cameras,
@@ -166,6 +184,47 @@ export function RoomsTab() {
       load();
     } catch (err) {
       toast((err as Error).message, 'error');
+    }
+  };
+
+  const toggleRoomAccess = async (r: Room) => {
+    const nextStatus = r.status === 'archived' ? 'active' : 'archived';
+    try {
+      await apiFetch(`/api/rooms/${r.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      toast(
+        nextStatus === 'archived'
+          ? 'کلاس مسدود شد — مدرس تا زمان فعال‌سازی مجدد نمی‌تواند وارد شود.'
+          : 'دسترسی کلاس مجدداً فعال شد.',
+        nextStatus === 'archived' ? 'info' : 'success'
+      );
+      load();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+
+  const copyTeacherInvitePack = async (r: Room, shareUrl: string) => {
+    const lines = [
+      `🎓 دعوت‌نامه اختصاصی مدرس — ${r.title}`,
+      r.school_name ? `🏫 آموزشگاه: ${r.school_name}` : '',
+      `🔗 لینک کلاس: ${shareUrl}`,
+      `🔑 کد کلاس: ${r.slug}`,
+      r.teacher_username ? `👤 نام کاربری مدرس: ${r.teacher_username}` : '⚠️ (ابتدا از دکمه تنظیمات، نام کاربری و رمز مدرس را تعیین کنید)',
+      r.expires_at ? `📅 اعتبار اشتراک تا: ${r.expires_at}` : '📅 اعتبار اشتراک: فعال',
+      '',
+      `📱 دانلود برنامه اندروید مدرس (فقط کلاس، با اشتراک صفحه):`,
+      ANDROID_TEACHER_APK_DOWNLOAD_URL,
+      '',
+      '*(دانش‌آموزان بدون نصب برنامه، فقط با لینک کلاس بالا وارد می‌شوند.)*',
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast('بسته دعوت مدرس (لینک + کد + نام کاربری + دانلود نسخه مدرس) کپی شد!', 'success');
+    } catch {
+      toast('کپی انجام نشد؛ لطفاً دستی کپی کنید.', 'error');
     }
   };
 
@@ -254,13 +313,22 @@ export function RoomsTab() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <a
-            href={ANDROID_APK_DOWNLOAD_URL}
+            href={ANDROID_CREATOR_APK_DOWNLOAD_URL}
             target="_blank"
             rel="noopener noreferrer"
-            title="برنامه اندروید مدرس (سامسونگ/شیائومی) برای اشتراک زنده صفحه مثل AnyDesk — دانش‌آموزان نیاز به نصب ندارند"
-            className="px-3.5 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-200 border border-violet-400/40 text-xs font-bold flex items-center gap-1.5 transition"
+            title="نسخه ۱: برنامه اندروید سازنده / مدیر — برای ساخت کلاس، رمز مدرس و مدیریت اشتراک"
+            className="px-3 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-200 border border-amber-400/45 text-xs font-bold flex items-center gap-1.5 transition"
           >
-            <Download className="w-4 h-4" /> برنامه اندروید مدرس (APK)
+            <Crown className="w-4 h-4" /> APK سازنده
+          </a>
+          <a
+            href={ANDROID_TEACHER_APK_DOWNLOAD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="نسخه ۲: برنامه اندروید مدرس — فقط ورود به کلاس اختصاصی (بدون امکان ساخت کلاس یا استفاده رایگان)"
+            className="px-3 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-200 border border-violet-400/40 text-xs font-bold flex items-center gap-1.5 transition"
+          >
+            <Download className="w-4 h-4" /> APK مدرس
           </a>
           <button
             onClick={openCreate}
@@ -271,22 +339,73 @@ export function RoomsTab() {
         </div>
       </div>
 
-      {/* Concise 2-mode teacher reminder (Website on Laptop vs Optional Android APK for phone screen sharing) */}
-      <div className="p-3.5 rounded-2xl border border-violet-400/25 bg-violet-500/5 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Smartphone className="w-4 h-4 text-violet-400 shrink-0" />
-          <p className="text-slate-600 dark:text-slate-300 leading-5">
-            <b>دو حالت مدرس:</b> با لپ‌تاپ مستقیم از <b>همین سایت</b> صفحه را پخش کنید؛ با گوشی سامسونگ/شیائومی در صورت نیاز به اشتراک کل صفحه (مثل AnyDesk) از <b>برنامه اندروید (APK)</b> وارد شوید. <span className="text-emerald-600 dark:text-emerald-300 font-semibold">(دانش‌آموزان بدون نصب برنامه با سایت وارد می‌شوند.)</span>
-          </p>
+      {/* 2-Edition Android APK Control Panel (Creator APK vs Locked Paid Teacher APK) */}
+      <div className="p-4 rounded-2xl border border-violet-400/30 bg-gradient-to-l from-violet-500/8 via-transparent to-amber-500/8 space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-black text-slate-800 dark:text-white flex items-center gap-2">
+            <Smartphone className="w-4 h-4 text-violet-400 shrink-0" />
+            دو نسخه مجزای برنامه اندروید (قابل نصب هم‌زمان روی گوشی)
+          </div>
+          <a
+            href={ANDROID_APP_SOURCE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[11px] font-bold text-violet-500 dark:text-violet-300 hover:underline shrink-0"
+          >
+            پروژه و راهنمای ساخت APK ←
+          </a>
         </div>
-        <a
-          href={ANDROID_APP_SOURCE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[11px] font-bold text-violet-500 dark:text-violet-300 hover:underline shrink-0"
-        >
-          پروژه و راهنمای ساخت APK ←
-        </a>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+          <div className="p-3 rounded-xl bg-amber-500/8 border border-amber-400/30 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-extrabold text-amber-700 dark:text-amber-200 flex items-center gap-1">
+                <Crown className="w-3.5 h-3.5 shrink-0" /> ۱. نسخه سازنده / مدیر (مخصوص شما)
+              </div>
+              <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-4">
+                ساخت کلاس، تعریف نام کاربری/رمز و تاریخ انقضا، مسدودسازی کلاس و اشتراک صفحه.
+              </p>
+            </div>
+            <a
+              href={ANDROID_CREATOR_APK_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10.5px] shrink-0"
+            >
+              دانلود
+            </a>
+          </div>
+          <div className="p-3 rounded-xl bg-violet-500/8 border border-violet-400/30 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-extrabold text-violet-700 dark:text-violet-200 flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5 shrink-0" /> ۲. نسخه مدرس (فقط کلاس • بدون استفاده رایگان)
+              </div>
+              <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-4">
+                قفل‌شده روی ورود با کد کلاس و رمز اختصاصی شما؛ امکان ساخت کلاس یا ثبت‌نام ندارد.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(ANDROID_TEACHER_APK_DOWNLOAD_URL);
+                  toast('لینک دانلود نسخه مدرس کپی شد!', 'success');
+                }}
+                title="کپی لینک دانلود نسخه مدرس برای ارسال به استاد"
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-violet-400/35 text-violet-700 dark:text-violet-200 font-bold text-[10.5px] cursor-pointer"
+              >
+                کپی لینک
+              </button>
+              <a
+                href={ANDROID_TEACHER_APK_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-black text-[10.5px]"
+              >
+                دانلود
+              </a>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -313,6 +432,28 @@ export function RoomsTab() {
                       {r.is_recording && (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 font-bold">
                           ● در حال ضبط
+                        </span>
+                      )}
+                      {r.status === 'archived' ? (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/35 font-bold">
+                          ⛔ مسدود
+                        </span>
+                      ) : isRoomLicenseExpired(r.expires_at) ? (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/35 font-bold">
+                          منقضی ({r.expires_at})
+                        </span>
+                      ) : r.expires_at ? (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold flex items-center gap-0.5">
+                          <Calendar className="w-2.5 h-2.5" /> تا <span dir="ltr">{r.expires_at}</span>
+                        </span>
+                      ) : null}
+                      {r.has_teacher_credentials ? (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 font-semibold">
+                          ✓ رمز مدرس
+                        </span>
+                      ) : (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 font-semibold">
+                          بدون رمز مدرس
                         </span>
                       )}
                     </div>
@@ -348,13 +489,33 @@ export function RoomsTab() {
                   <button
                     type="button"
                     onClick={() => {
-                      const res = openCurrentRoomInAndroidApp(shareUrl);
+                      const res = openCurrentRoomInAndroidApp(shareUrl, 'teacher');
                       toast(res.message, res.ok ? 'success' : 'info');
                     }}
-                    title="باز کردن مستقیم این اتاق در برنامه اندروید مدرس (برای اشتراک صفحه گوشی)"
+                    title="باز کردن مستقیم این اتاق در برنامه اندروید نسخه مدرس"
                     className="px-2.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-600 dark:text-violet-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   >
-                    <Smartphone className="w-3.5 h-3.5" /> برنامه
+                    <Smartphone className="w-3.5 h-3.5" /> برنامه مدرس
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyTeacherInvitePack(r, shareUrl)}
+                    title="کپی متن کامل دعوت‌نامه مدرس (لینک + کد + نام کاربری + لینک دانلود APK مدرس)"
+                    className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" /> ارسال به مدرس
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRoomAccess(r)}
+                    title={r.status === 'archived' ? 'فعال‌سازی مجدد دسترسی مدرس' : 'مسدود کردن دسترسی مدرس به این کلاس'}
+                    className={`px-2 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                      r.status === 'archived'
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-400 hover:bg-emerald-500/25'
+                        : 'bg-rose-500/10 border-rose-400/30 text-rose-400 hover:bg-rose-500/20'
+                    }`}
+                  >
+                    {r.status === 'archived' ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldOff className="w-3.5 h-3.5" />}
                   </button>
                 </div>
 
@@ -477,6 +638,58 @@ export function RoomsTab() {
                   placeholder={editing?.has_teacher_credentials ? 'خالی = بدون تغییر رمز' : 'رمز مدرس (حداقل ۴ رقم)'}
                   className="px-3 py-2 rounded-xl bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 outline-none"
                 />
+              </div>
+              <div className="mt-2.5 pt-2.5 border-t border-violet-400/20 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <label className="block text-slate-500 dark:text-slate-300 font-semibold mb-1">
+                    تاریخ انقضای اشتراک مدرس (اختیاری)
+                  </label>
+                  <input
+                    type="date"
+                    dir="ltr"
+                    value={form.expires_at}
+                    onChange={(e) => setForm({ ...form, expires_at: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 outline-none"
+                  />
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {[
+                      { label: '۷ روزه', days: 7 },
+                      { label: '۳۰ روزه', days: 30 },
+                      { label: '۹۰ روزه', days: 90 },
+                    ].map((p) => (
+                      <button
+                        key={p.days}
+                        type="button"
+                        onClick={() => setForm({ ...form, expires_at: addDaysIso(p.days) })}
+                        className="px-2 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-200 font-bold text-[10px] cursor-pointer"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    {form.expires_at && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, expires_at: '' })}
+                        className="px-2 py-0.5 rounded bg-slate-500/15 text-slate-400 text-[10px] cursor-pointer"
+                      >
+                        نامحدود
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-slate-500 dark:text-slate-300 font-semibold mb-1">
+                    وضعیت دسترسی مدرس
+                  </label>
+                  <select
+                    value={form.status}
+                    onChange={(e) => setForm({ ...form, status: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 outline-none"
+                  >
+                    <option value="active">✅ فعال (مجاز به ورود در نسخه مدرس)</option>
+                    <option value="archived">⛔ مسدود / منقضی (قطع ورود مدرس)</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">

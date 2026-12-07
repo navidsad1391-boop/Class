@@ -428,7 +428,7 @@ export function initDatabase() {
 
   // Safe migration for existing SQLite databases lacking per-room school/teacher credential columns
   const roomCols = (db.prepare('PRAGMA table_info(rooms)').all() as Array<{ name: string }>).map((c) => c.name);
-  for (const col of ['school_name', 'teacher_name', 'teacher_username', 'teacher_password_hash']) {
+  for (const col of ['school_name', 'teacher_name', 'teacher_username', 'teacher_password_hash', 'expires_at']) {
     if (!roomCols.includes(col)) {
       db.exec(`ALTER TABLE rooms ADD COLUMN ${col} TEXT DEFAULT ''`);
     }

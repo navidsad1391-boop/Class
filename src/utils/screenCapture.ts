@@ -33,23 +33,65 @@ type LegacyNavigator = Navigator & {
 };
 
 interface NativeAndroidBridge {
-  /** Native APK/WebView version string (e.g. "1.0.0"). */
+  /** Native APK/WebView version string (e.g. "2.0.0"). */
   getAppVersion?: () => string;
+  /** Native APK edition: "creator" (full admin/creator app) or "teacher" (locked classroom-only app). */
+  getAppEdition?: () => string;
   /** Native APK/WebView handler that launches MediaProjectionManager.createScreenCaptureIntent() (exact AnyDesk popup!). */
   requestScreenCapture?: (quality?: string, includeAudio?: boolean) => Promise<MediaStream | string | boolean> | boolean | void;
   stopScreenCapture?: () => void;
   openCastSettings?: () => void;
 }
 
-export const ANDROID_APP_PACKAGE = 'ir.navidclass.app';
-export const ANDROID_APK_DOWNLOAD_URL =
-  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Android.apk';
+export type AndroidAppEdition = 'creator' | 'teacher' | null;
+
+export const ANDROID_CREATOR_PACKAGE = 'ir.navidclass.creator';
+export const ANDROID_TEACHER_PACKAGE = 'ir.navidclass.teacher';
+/** Default package targeted from classroom pages (always the locked Teacher edition). */
+export const ANDROID_APP_PACKAGE = ANDROID_TEACHER_PACKAGE;
+
+export const ANDROID_CREATOR_APK_DOWNLOAD_URL =
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Creator.apk';
+export const ANDROID_TEACHER_APK_DOWNLOAD_URL =
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Teacher.apk';
+/** Default APK link shown inside classroom pages (always points to locked Teacher edition, never Creator). */
+export const ANDROID_APK_DOWNLOAD_URL = ANDROID_TEACHER_APK_DOWNLOAD_URL;
 export const ANDROID_RELEASES_URL = 'https://github.com/navidsad1391-boop/Class/releases';
 export const ANDROID_APP_SOURCE_URL = 'https://github.com/navidsad1391-boop/Class/tree/main/android-app';
 
-/** True when currently opened inside the NavidClass Android teacher APK. */
+/** True when currently opened inside either NavidClass Android APK (creator or teacher). */
 export function isInsideNavidClassAndroidApp(): boolean {
   return hasAndroidMediaProjectionBridge();
+}
+
+/** Detect which Android APK edition is hosting the page: 'creator', 'teacher', or null (web browser). */
+export function getAndroidAppEdition(): AndroidAppEdition {
+  if (typeof window !== 'undefined') {
+    const w = window as BridgeWindow;
+    try {
+      const raw = (w.NavidClassAndroid?.getAppEdition?.() || w.AndroidBridge?.getAppEdition?.() || '')
+        .toString()
+        .trim()
+        .toLowerCase();
+      if (raw === 'creator' || raw === 'teacher') return raw;
+    } catch {
+      // ignore
+    }
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const m = ua.match(/NavidClassEdition\/(creator|teacher)\b/i);
+  if (m) return m[1].toLowerCase() as 'creator' | 'teacher';
+  return null;
+}
+
+/** True ONLY inside the locked Teacher Android APK (`ir.navidclass.teacher` — classroom-only, no free use). */
+export function isTeacherOnlyAndroidApp(): boolean {
+  return getAndroidAppEdition() === 'teacher';
+}
+
+/** True ONLY inside the Creator/Admin Android APK (`ir.navidclass.creator` — full dashboard + room creation). */
+export function isCreatorAndroidApp(): boolean {
+  return getAndroidAppEdition() === 'creator';
 }
 
 /** Returns installed Android APK version string when running inside the app, else null. */
@@ -86,29 +128,45 @@ function sanitizeRoomUrlForDeepLink(rawUrl: string): string {
 
 /**
  * Build an Android deep link opening the exact classroom URL straight inside the installed
- * NavidClass teacher APK (`ir.navidclass.app`). Falls back to GitHub Releases APK download when not installed.
+ * NavidClass APK (`ir.navidclass.teacher` by default, or `ir.navidclass.creator` for owner).
  */
-export function buildAndroidAppDeepLink(roomUrl: string, fallbackUrl = ANDROID_RELEASES_URL): {
+export function buildAndroidAppDeepLink(
+  roomUrl: string,
+  edition: 'teacher' | 'creator' = 'teacher',
+  fallbackUrl?: string
+): {
   intentUrl: string;
   schemeUrl: string;
+  packageName: string;
+  scheme: string;
 } {
   const safeRoom = sanitizeRoomUrlForDeepLink(roomUrl);
   const encRoom = encodeURIComponent(safeRoom);
-  const encFallback = encodeURIComponent(fallbackUrl);
+  const pkg = edition === 'creator' ? ANDROID_CREATOR_PACKAGE : ANDROID_TEACHER_PACKAGE;
+  const scheme = edition === 'creator' ? 'navidclass-creator' : 'navidclass-teacher';
+  const defaultFallback =
+    edition === 'creator' ? ANDROID_CREATOR_APK_DOWNLOAD_URL : ANDROID_TEACHER_APK_DOWNLOAD_URL;
+  const encFallback = encodeURIComponent(fallbackUrl || defaultFallback);
   return {
-    schemeUrl: `navidclass://open?url=${encRoom}`,
-    intentUrl: `intent://open?url=${encRoom}#Intent;scheme=navidclass;package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encFallback};end`,
+    packageName: pkg,
+    scheme,
+    schemeUrl: `${scheme}://open?url=${encRoom}`,
+    intentUrl: `intent://open?url=${encRoom}#Intent;scheme=${scheme};package=${pkg};S.browser_fallback_url=${encFallback};end`,
   };
 }
 
-/** Launch the current classroom inside the installed NavidClass Android teacher APK (1-tap switch from site -> app). */
-export function openCurrentRoomInAndroidApp(roomUrl?: string): { ok: boolean; message: string; url: string } {
+/** Launch the current classroom inside the installed NavidClass Android APK (teacher edition by default). */
+export function openCurrentRoomInAndroidApp(
+  roomUrl?: string,
+  edition: 'teacher' | 'creator' = 'teacher'
+): { ok: boolean; message: string; url: string } {
   const target =
     roomUrl || (typeof window !== 'undefined' ? window.location.href : 'https://navidsad1391-boop.github.io/Class/');
-  const { intentUrl, schemeUrl } = buildAndroidAppDeepLink(target);
+  const { intentUrl, schemeUrl } = buildAndroidAppDeepLink(target, edition);
   const plat = detectDevicePlatform();
   const isAndroid = plat === 'samsung' || plat === 'xiaomi' || plat === 'android';
   const href = isAndroid ? intentUrl : schemeUrl;
+  const editionLabel = edition === 'creator' ? 'نسخه سازنده' : 'نسخه مدرس';
 
   if (typeof document !== 'undefined' && isAndroid) {
     try {
@@ -119,7 +177,7 @@ export function openCurrentRoomInAndroidApp(roomUrl?: string): { ok: boolean; me
       return {
         ok: true,
         url: href,
-        message: 'در حال باز کردن همین کلاس در برنامه اندروید NavidClass... (اگر نصب نیست صفحه دانلود APK باز می‌شود).',
+        message: `در حال باز کردن همین کلاس در برنامه اندروید (${editionLabel})... اگر نصب نیست فایل APK دانلود می‌شود.`,
       };
     } catch {
       // ignore
@@ -127,9 +185,23 @@ export function openCurrentRoomInAndroidApp(roomUrl?: string): { ok: boolean; me
   }
   return {
     ok: false,
-    url: ANDROID_RELEASES_URL,
-    message: 'برنامه اندروید مخصوص گوشی‌های سامسونگ، شیائومی و اندروید است؛ روی لپ‌تاپ مستقیم از همین سایت اشتراک صفحه بگیرید.',
+    url: edition === 'creator' ? ANDROID_CREATOR_APK_DOWNLOAD_URL : ANDROID_TEACHER_APK_DOWNLOAD_URL,
+    message: `برنامه اندروید (${editionLabel}) مخصوص گوشی‌های سامسونگ، شیائومی و اندروید است؛ روی لپ‌تاپ مستقیم از همین سایت استفاده کنید.`,
   };
+}
+
+/** True when a YYYY-MM-DD or ISO room license expiry timestamp has passed (end of expiry day inclusive). */
+export function isRoomLicenseExpired(expiresAt?: string | null, nowMs = Date.now()): boolean {
+  const raw = String(expiresAt || '').trim();
+  if (!raw) return false;
+  let ts = NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    ts = Date.parse(`${raw}T23:59:59.999Z`);
+  } else {
+    ts = Date.parse(raw);
+  }
+  if (!Number.isFinite(ts)) return false;
+  return nowMs > ts;
 }
 
 type BridgeWindow = Window & {

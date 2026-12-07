@@ -1,4 +1,16 @@
 import { handleStaticApi } from './staticBackend';
+import { isTeacherOnlyAndroidApp } from './screenCapture';
+
+function isBlockedInTeacherOnlyApp(url: string, methodRaw?: string): boolean {
+  if (!isTeacherOnlyAndroidApp()) return false;
+  const method = (methodRaw || 'GET').toUpperCase();
+  const path = url.split('?')[0];
+  if (method === 'POST' && (path === '/api/rooms' || path === '/api/rooms/quick-create')) return true;
+  if ((method === 'PUT' || method === 'PATCH' || method === 'DELETE') && /^\/api\/rooms\/\d+$/.test(path)) return true;
+  if (path === '/api/auth/register' || path === '/api/auth/login') return true;
+  if (path.startsWith('/api/billing') && method !== 'GET') return true;
+  return false;
+}
 
 export const IS_STATIC_MODE = Boolean(import.meta.env?.VITE_STATIC_MODE === 'true');
 const SERVER_URL_STORAGE_KEY = 'nc_server_url';
@@ -103,6 +115,9 @@ export async function apiFetch<T = unknown>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (isBlockedInTeacherOnlyApp(url, options.method)) {
+    throw new Error('این قابلیت در نسخه مدرس قفل است. ساخت یا مدیریت کلاس فقط از طریق نسخه سازنده (مدیر) انجام می‌شود.');
+  }
   const token = getStoredToken();
   const customSrv = IS_STATIC_MODE ? getCustomServerUrl() : '';
   if (IS_STATIC_MODE && !customSrv && url.startsWith('/api/')) {
@@ -111,6 +126,9 @@ export async function apiFetch<T = unknown>(
   const targetUrl = customSrv && url.startsWith('/') ? `${customSrv}${url}` : url;
 
   const headers = new Headers(options.headers || {});
+  if (isTeacherOnlyAndroidApp()) {
+    headers.set('X-NavidClass-Edition', 'teacher');
+  }
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }

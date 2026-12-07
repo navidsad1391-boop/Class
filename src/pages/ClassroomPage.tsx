@@ -121,7 +121,10 @@ import {
   ANDROID_APK_DOWNLOAD_URL,
   hasDisplayCaptureApi,
   hasWirelessTvCastApi,
+  isCreatorAndroidApp,
   isInsideNavidClassAndroidApp,
+  isRoomLicenseExpired,
+  isTeacherOnlyAndroidApp,
   notifyAndroidBridgeStop,
   openCurrentRoomInAndroidApp,
   requestDisplayCaptureStream,
@@ -559,7 +562,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   // Lobby state (Unified single link with 2 entry modes: Guest vs Teacher)
   const [roomMeta, setRoomMeta] = useState<Room | null>(null);
   const [metaError, setMetaError] = useState('');
-  const [entryMode, setEntryMode] = useState<'guest' | 'teacher'>('guest');
+  const teacherOnlyApp = isTeacherOnlyAndroidApp();
+  const creatorApp = isCreatorAndroidApp();
+  const [entryMode, setEntryMode] = useState<'guest' | 'teacher'>(() =>
+    isTeacherOnlyAndroidApp() ? 'teacher' : 'guest'
+  );
   const [joined, setJoined] = useState(false);
   const [joining, setJoining] = useState(false);
   const [guestName, setGuestName] = useState('');
@@ -2322,10 +2329,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       | { autoGuest?: boolean; guestName?: string; password?: string; autoTeacher?: boolean; authToken?: string }
       | null;
     if (!authLoading && roomMeta && !joined && !joining && !autoJoinAttemptedRef.current) {
-      if (roomMeta.allow_guest === 0) {
+      if (teacherOnlyApp || roomMeta.allow_guest === 0) {
         setEntryMode('teacher');
       }
-      if (navState?.autoGuest && navState.guestName?.trim()) {
+      if (!teacherOnlyApp && navState?.autoGuest && navState.guestName?.trim()) {
         autoJoinAttemptedRef.current = true;
         setEntryMode('guest');
         setGuestName(navState.guestName.trim());
@@ -2335,13 +2342,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           displayGuestName: navState.guestName.trim(),
           roomPassword: navState.password || '',
         });
-      } else if ((wantsAuto || navState?.autoTeacher) && (navState?.authToken || (user && token))) {
+      } else if (!teacherOnlyApp && (wantsAuto || navState?.autoTeacher) && (navState?.authToken || (user && token))) {
         autoJoinAttemptedRef.current = true;
         setEntryMode('teacher');
         joinRoom({ asGuest: false, authToken: navState?.authToken || token || undefined });
       }
     }
-  }, [authLoading, roomMeta, user, token, joined, joining, joinRoom, searchParams, location.state]);
+  }, [authLoading, roomMeta, user, token, joined, joining, joinRoom, searchParams, location.state, teacherOnlyApp]);
 
   // Generate local offline QR code when invite/phone modal opens
   useEffect(() => {
@@ -2473,7 +2480,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     socketRef.current?.emit('room:leave');
     socketRef.current?.disconnect();
     socketRef.current = null;
-    if (!embed && user && !joinedAsGuestRef.current) {
+    if (teacherOnlyApp) {
+      navigate('/teacher-gate');
+    } else if (!embed && user && !joinedAsGuestRef.current) {
       navigate('/dashboard/rooms');
     } else {
       setJoined(false);
@@ -2481,7 +2490,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       setSelf(null);
       setUnreadChat(0);
     }
-  }, [cleanupMedia, embed, navigate, user]);
+  }, [cleanupMedia, embed, navigate, teacherOnlyApp, user]);
 
   useEffect(() => {
     return () => {
@@ -4262,8 +4271,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         <div className="max-w-md w-full p-8 rounded-3xl border border-rose-500/30 bg-[#0b1222] text-center space-y-4">
           <h2 className="text-xl font-black text-rose-400">اتاق یافت نشد</h2>
           <p className="text-sm text-slate-400">{metaError}</p>
-          <Link to="/" className="inline-block px-5 py-2.5 rounded-xl bg-cyan-500 text-white text-xs font-bold">
-            بازگشت به صفحه اصلی
+          <Link
+            to={teacherOnlyApp ? '/teacher-gate' : '/'}
+            className="inline-block px-5 py-2.5 rounded-xl bg-cyan-500 text-white text-xs font-bold"
+          >
+            {teacherOnlyApp ? 'بازگشت به ورود کد کلاس' : 'بازگشت به صفحه اصلی'}
           </Link>
         </div>
       </div>
@@ -4271,12 +4283,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   }
 
   if (!joined) {
+    const roomBlockedOrExpired =
+      roomMeta?.status === 'archived' || isRoomLicenseExpired(roomMeta?.expires_at);
     return (
       <div className="min-h-screen bg-[#050a14] text-white flex items-center justify-center p-4">
         <div className="w-full max-w-md p-7 rounded-3xl border border-white/15 bg-[#0b1222] shadow-2xl space-y-5">
           {!embed && (
             <div className="flex items-center justify-between">
-              <Link to="/"><Logo size="sm" /></Link>
+              <Link to={teacherOnlyApp ? '/teacher-gate' : '/'}><Logo size="sm" /></Link>
               <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                 <Radio className="w-3 h-3 animate-pulse" />
                 {roomMeta ? roomTypeLabel(roomMeta.room_type) : 'اتاق آنلاین'}
@@ -4323,41 +4337,64 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             )}
           </div>
 
-          {/* Unified Single-Link Dual Entry Tabs: Guest (name only) vs Teacher (username + password) */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/90 border border-white/10 text-xs font-extrabold">
-            <button
-              type="button"
-              disabled={roomMeta?.allow_guest === 0}
-              onClick={() => {
-                setEntryMode('guest');
-                setLobbyError('');
-              }}
-              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                entryMode === 'guest'
-                  ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/25'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <UserIcon className="w-4 h-4" />
-              ورود مهمان
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (waitingRoom) cancelWaitingRoom();
-                setEntryMode('teacher');
-                setLobbyError('');
-              }}
-              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                entryMode === 'teacher'
-                  ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4" />
-              ورود مدرس
-            </button>
-          </div>
+          {/* In locked Teacher Android APK (`ir.navidclass.teacher`), forbid anonymous guest bypass — paid teacher login ONLY! */}
+          {teacherOnlyApp ? (
+            <div className="px-3.5 py-2.5 rounded-2xl bg-violet-500/15 border border-violet-400/40 text-xs font-extrabold text-violet-100 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <GraduationCap className="w-4 h-4 text-violet-300" />
+                ورود اختصاصی مدرس (دارای اشتراک)
+              </span>
+              <Link
+                to="/teacher-gate"
+                className="text-[10.5px] font-bold text-cyan-300 hover:underline shrink-0"
+              >
+                تغییر کد کلاس
+              </Link>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/90 border border-white/10 text-xs font-extrabold">
+              <button
+                type="button"
+                disabled={roomMeta?.allow_guest === 0}
+                onClick={() => {
+                  setEntryMode('guest');
+                  setLobbyError('');
+                }}
+                className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  entryMode === 'guest'
+                    ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/25'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <UserIcon className="w-4 h-4" />
+                ورود مهمان
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (waitingRoom) cancelWaitingRoom();
+                  setEntryMode('teacher');
+                  setLobbyError('');
+                }}
+                className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  entryMode === 'teacher'
+                    ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <GraduationCap className="w-4 h-4" />
+                ورود مدرس
+              </button>
+            </div>
+          )}
+
+          {roomBlockedOrExpired && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/45 text-rose-200 text-xs leading-5 font-bold">
+              {roomMeta?.status === 'archived'
+                ? '⛔ این کلاس توسط سازنده غیرفعال یا مسدود شده است. برای فعال‌سازی با مدیر تماس بگیرید.'
+                : `⛔ مهلت اشتراک این کلاس (${roomMeta?.expires_at}) به پایان رسیده است. برای تمدید با سازنده (مدیر) تماس بگیرید.`}
+            </div>
+          )}
 
           {lobbyError && (
             <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs leading-5">
@@ -4458,7 +4495,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </form>
           ) : (
             <div className="space-y-3.5 text-sm">
-              {user && token && (
+              {!teacherOnlyApp && user && token && (
                 <div className="p-3.5 rounded-2xl bg-violet-500/12 border border-violet-500/35 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div>
@@ -4487,7 +4524,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               )}
 
               <form onSubmit={handleTeacherLoginAndJoin} className="space-y-3">
-                {user && token && (
+                {!teacherOnlyApp && user && token && (
                   <div className="flex items-center gap-2 text-[10px] text-slate-500">
                     <span className="flex-1 h-px bg-white/10" />
                     <span>یا ورود با نام کاربری و رمز دیگر</span>
@@ -4496,7 +4533,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 )}
                 <div>
                   <label className="block text-xs text-slate-300 font-semibold mb-1.5">
-                    {roomMeta?.has_teacher_credentials ? 'نام کاربری اختصاصی مدرس (یا حساب کاربری)' : 'نام کاربری یا ایمیل مدرس'}
+                    {teacherOnlyApp
+                      ? 'نام کاربری اختصاصی مدرس (صادرشده توسط سازنده)'
+                      : roomMeta?.has_teacher_credentials
+                        ? 'نام کاربری اختصاصی مدرس (یا حساب کاربری)'
+                        : 'نام کاربری یا ایمیل مدرس'}
                   </label>
                   <input
                     required
@@ -4504,7 +4545,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     autoComplete="username"
                     value={teacherUsername}
                     onChange={(e) => setTeacherUsername(e.target.value)}
-                    placeholder={roomMeta?.has_teacher_credentials ? 'نام کاربری مدرس این کلاس' : 'teacher یا admin'}
+                    placeholder={
+                      teacherOnlyApp || roomMeta?.has_teacher_credentials
+                        ? 'نام کاربری اختصاصی این کلاس'
+                        : 'teacher یا admin'
+                    }
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/15 outline-none focus:border-violet-500"
                   />
                 </div>
@@ -4546,7 +4591,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               {isInsideNavidClassAndroidApp() ? (
                 <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-[11px] text-emerald-200 font-bold flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
-                  <span>وارد شده از برنامه اندروید مدرس — اشتراک زنده کل صفحه (MediaProjection) فعال است.</span>
+                  <span>
+                    {creatorApp
+                      ? 'وارد شده از برنامه اندروید سازنده — اشتراک زنده کل صفحه (MediaProjection) فعال است.'
+                      : 'وارد شده از برنامه اندروید مدرس — اشتراک زنده کل صفحه (MediaProjection) فعال است.'}
+                  </span>
                 </div>
               ) : (
                 <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 text-[10.5px] text-slate-300 space-y-2">
@@ -4703,10 +4752,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               </span>
               {isInsideNavidClassAndroidApp() && (
                 <span
-                  title="متصل از طریق برنامه اندروید مدرس (ضبط نمایشگر MediaProjection فعال)"
-                  className="hidden sm:inline-block text-[9.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-bold"
+                  title={
+                    creatorApp
+                      ? 'متصل از نسخه سازنده اندروید (ضبط نمایشگر MediaProjection فعال)'
+                      : 'متصل از نسخه مدرس اندروید (ضبط نمایشگر MediaProjection فعال)'
+                  }
+                  className={`hidden sm:inline-block text-[9.5px] px-1.5 py-0.5 rounded-full font-bold border ${
+                    creatorApp
+                      ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                      : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                  }`}
                 >
-                  APK
+                  {creatorApp ? 'APK سازنده' : 'APK مدرس'}
                 </span>
               )}
             </div>
