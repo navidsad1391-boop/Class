@@ -30,10 +30,25 @@ import {
   Info,
   ChevronDown,
   ChevronUp,
+  ShieldCheck,
+  ExternalLink,
+  AlertTriangle,
+  Volume2,
 } from 'lucide-react';
 import { toFaDigits } from '../../utils/format';
+import {
+  supportsSystemAudioHint,
+  type MirrorQualityPreset,
+  type ScreenCaptureErrorCode,
+} from '../../utils/screenCapture';
 
-export type MirrorQualityPreset = 'hd' | 'balanced' | 'low';
+export type { MirrorQualityPreset };
+
+export interface ScreenPermissionFeedback {
+  code: ScreenCaptureErrorCode;
+  message: string;
+  detail?: string;
+}
 
 export interface PhoneCastSlide {
   id: string;
@@ -49,8 +64,13 @@ interface ModalProps {
   companionCastUrl?: string;
   /** Short 6-char room pairing code shown just like a Smart TV Screen Mirror screen */
   roomCode?: string;
+  /** Latest permission prompt result/error from attempting native display capture */
+  permissionFeedback?: ScreenPermissionFeedback | null;
+  /** Whether a wireless TV cast picker (AirPlay / RemotePlayback / Presentation API) is available */
+  canWirelessTvCast?: boolean;
   onClose: () => void;
-  onNativeScreenShare: (quality?: MirrorQualityPreset) => void;
+  onNativeScreenShare: (quality?: MirrorQualityPreset, includeAudio?: boolean) => void;
+  onWirelessTvCast?: () => void;
   onStartPhoneSlidesCast: (slides: PhoneCastSlide[]) => void;
   onShareCameraAsStage: (facing: 'environment' | 'user') => void;
   onShareWebUrl: (url: string, title?: string) => void;
@@ -109,8 +129,11 @@ export function PhoneScreenCastModal({
   canNativeDisplayMedia,
   companionCastUrl,
   roomCode,
+  permissionFeedback,
+  canWirelessTvCast = false,
   onClose,
   onNativeScreenShare,
+  onWirelessTvCast,
   onStartPhoneSlidesCast,
   onShareCameraAsStage,
   onShareWebUrl,
@@ -120,7 +143,8 @@ export function PhoneScreenCastModal({
 }: ModalProps) {
   const [activeTab, setActiveTab] = useState<'mirror' | 'camera' | 'content'>('mirror');
   const [quality, setQuality] = useState<MirrorQualityPreset>('balanced');
-  const [showTvGuide, setShowTvGuide] = useState(!canNativeDisplayMedia);
+  const [includeAudio, setIncludeAudio] = useState<boolean>(() => supportsSystemAudioHint());
+  const [showTvGuide, setShowTvGuide] = useState(false);
   const [castQrUrl, setCastQrUrl] = useState('');
   const [webOpen, setWebOpen] = useState(false);
   const [webInput, setWebInput] = useState('');
@@ -268,58 +292,139 @@ export function PhoneScreenCastModal({
         {/* TAB 1: Smart-TV Screen Mirroring */}
         {activeTab === 'mirror' && (
           <div className="space-y-3">
-            {canNativeDisplayMedia ? (
-              <div className="p-3.5 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-emerald-400/45 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[11px] font-black text-emerald-200 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    این دستگاه از آینه‌سازی مستقیم صفحه پشتیبانی می‌کند!
-                  </span>
-                  <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-white/10 text-[10px]">
-                    {(
-                      [
-                        { id: 'hd', label: '1080p واضح' },
-                        { id: 'balanced', label: '720p متعادل' },
-                        { id: 'low', label: '480p سریع' },
-                      ] as const
-                    ).map((q) => (
+            {/* ALWAYS render the direct permission prompt button so any capable/enabled browser pops its OS dialog immediately! */}
+            <div className="p-3.5 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-emerald-400/45 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-black text-emerald-200 flex items-center gap-1.5">
+                  {canNativeDisplayMedia ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      آماده ارسال پیام مجوز آینه‌سازی صفحه
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-4 h-4 text-cyan-300 shrink-0" />
+                      درخواست مجوز آینه‌سازی زنده صفحه
+                    </>
+                  )}
+                </span>
+                <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-white/10 text-[10px]">
+                  {(
+                    [
+                      { id: 'hd', label: '1080p واضح' },
+                      { id: 'balanced', label: '720p متعادل' },
+                      { id: 'low', label: '480p سریع' },
+                    ] as const
+                  ).map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setQuality(q.id)}
+                      className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                        quality === q.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onNativeScreenShare(quality, includeAudio)}
+                className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 active:scale-[0.99] transition text-slate-950 font-black flex items-center justify-center gap-2.5 cursor-pointer shadow-lg text-xs sm:text-sm"
+              >
+                <Monitor className="w-5 h-5 shrink-0" />
+                <span>ارسال درخواست مجوز و شروع آینه‌سازی صفحه 🔴</span>
+              </button>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeAudio}
+                    onChange={(e) => setIncludeAudio(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-emerald-400"
+                  />
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>همراه با صدای سیستم / تب (در مرورگرهای پشتیبان)</span>
+                </label>
+
+                {onWirelessTvCast && (
+                  <button
+                    type="button"
+                    onClick={onWirelessTvCast}
+                    className="px-2.5 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-cyan-400/40 text-cyan-200 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                    title="باز کردن پنجره انتخاب تلویزیون هوشمند / Chromecast / AirPlay"
+                  >
+                    <Cast className="w-3.5 h-3.5" />
+                    <span>{canWirelessTvCast ? 'پخش روی تلویزیون (Cast / AirPlay)' : 'راهنمای Cast به تلویزیون'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="text-[10px] text-slate-300 leading-5">
+                💡 با زدن دکمه بالا، پنجره <b>مجوز مرورگر</b> باز می‌شود تا <b>کل صفحه نمایش</b>، یک <b>پنجره خاص</b> یا یک <b>تب مرورگر</b> را انتخاب و زنده پخش کنید. (کیفیت پس از تأیید مجوز اعمال می‌شود تا پیام مجوز هرگز رد نشود.)
+              </div>
+
+              {permissionFeedback && (
+                <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/45 text-[10.5px] text-amber-100 leading-5 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="font-black text-amber-200">وضعیت درخواست مجوز مرورگر:</div>
+                      <p className="mt-0.5 text-amber-50/95">{permissionFeedback.message}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pr-6">
+                    {permissionFeedback.code === 'AUDIO_UNSUPPORTED' && (
                       <button
-                        key={q.id}
                         type="button"
-                        onClick={() => setQuality(q.id)}
-                        className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
-                          quality === q.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
-                        }`}
+                        onClick={() => {
+                          setIncludeAudio(false);
+                          onNativeScreenShare(quality, false);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] cursor-pointer"
                       >
-                        {q.label}
+                        تلاش مجدد بدون صدای سیستم (باز کردن مجوز)
                       </button>
-                    ))}
+                    )}
+                    {permissionFeedback.code === 'IFRAME_POLICY' && typeof window !== 'undefined' && (
+                      <button
+                        type="button"
+                        onClick={() => window.open(window.location.href, '_blank', 'noopener,noreferrer')}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        باز کردن کلاس در تب جدید
+                      </button>
+                    )}
+                    {(permissionFeedback.code === 'PERMISSION_DENIED' ||
+                      permissionFeedback.code === 'GESTURE_REQUIRED' ||
+                      permissionFeedback.code === 'HARDWARE_BUSY' ||
+                      permissionFeedback.code === 'UNKNOWN') && (
+                      <button
+                        type="button"
+                        onClick={() => onNativeScreenShare(quality, false)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[10px] cursor-pointer"
+                      >
+                        ارسال مجدد پیام مجوز
+                      </button>
+                    )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNativeScreenShare(quality)}
-                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black flex items-center justify-center gap-2.5 cursor-pointer shadow-lg text-xs sm:text-sm"
-                >
-                  <Monitor className="w-5 h-5 shrink-0" />
-                  <span>شروع آینه‌سازی زنده صفحه (همراه با صدا) 🔴</span>
-                </button>
-                <div className="text-[10px] text-slate-300 leading-5">
-                  💡 می‌توانید <b>کل صفحه نمایش</b>، یک <b>پنجره خاص</b> (مثل پنجره گوشی وصل‌شده با Smart View / scrcpy / Phone Link) یا یک <b>تب مرورگر</b> را زنده پخش کنید.
+              )}
+
+              {!canNativeDisplayMedia && !permissionFeedback && (
+                <div className="p-2.5 rounded-xl bg-slate-950/60 border border-white/10 text-[10px] text-slate-300 leading-5 flex items-start gap-2">
+                  <Info className="w-3.5 h-3.5 text-cyan-300 shrink-0 mt-0.5" />
+                  <span>
+                    مرورگر فعلی شما API استاندارد <code dir="ltr" className="text-cyan-200">getDisplayMedia</code> را گزارش نکرده است (مثلاً Chrome/Firefox اندروید یا iOS زیر ۲۷). همچنان می‌توانید دکمه بالا را بزنید تا بررسی کامل مجوز انجام شود، یا از <b>دوربین زنده</b>، <b>Cast تلویزیون</b>، <b>عکس/وب/PDF</b> یا <b>QR روی لپ‌تاپ</b> استفاده کنید.
+                  </span>
                 </div>
-              </div>
-            ) : (
-              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-[10.5px] text-amber-100 leading-5 flex items-start gap-2.5">
-                <Info className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <div>
-                  <b>چرا مثل Smart View تلویزیون یک‌کلیک در مرورگر گوشی باز نمی‌شود؟</b>
-                  <p className="text-amber-100/90 mt-0.5">
-                    در تلویزیون‌های هوشمند، گیرنده <b>Miracast / Smart View / AirPlay</b> داخل خود سیستم‌عامل اندروید و iOS نصب است. در <b>مرورگر Chrome و Firefox اندروید</b>، گوگل و موزیلا به دلیل امنیت اجازه ضبط زنده برنامه‌های دیگر (خارج از مرورگر) را به <b>هیچ وب‌سایتی</b> نمی‌دهند.{' '}
-                    <span className="text-emerald-200 font-bold">(در Safari آیفون iOS 27+ و همه لپ‌تاپ‌ها مستقیم فعال است.)</span>
-                  </p>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Smart-TV Pairing Box: QR Code + 6-char Code (just like casting to a Smart TV!) */}
             {companionCastUrl && (
