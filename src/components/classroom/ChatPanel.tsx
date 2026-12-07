@@ -16,6 +16,9 @@ import {
   ShieldCheck,
   Sparkles,
   ClipboardList,
+  Pin,
+  CornerUpLeft,
+  Smile,
 } from 'lucide-react';
 import type { ChatMessage, LiveActivity, LiveParticipant, PollItem, QAItem, UploadedFile } from '../../types';
 import { formatTimeFa, roleLabel, toFaDigits } from '../../utils/format';
@@ -83,6 +86,9 @@ export function ChatPanel({
   const [seenPublicCount, setSeenPublicCount] = useState(0);
   const [seenPrivateCount, setSeenPrivateCount] = useState(0);
   const [text, setText] = useState('');
+  const [replyTo, setReplyTo] = useState<{ sender: string; snippet: string } | null>(null);
+  const [pinnedMsg, setPinnedMsg] = useState<{ id: string; text: string; sender: string } | null>(null);
+  const [showQuickEmoji, setShowQuickEmoji] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [qaText, setQaText] = useState('');
   const [answeringId, setAnsweringId] = useState<string | null>(null);
@@ -186,16 +192,21 @@ export function ChatPanel({
   const send = (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim() || inputDisabled) return;
+    const body = replyTo
+      ? `↩ ${replyTo.sender}: «${replyTo.snippet}»\n${text.trim()}`
+      : text.trim();
     if (chatChannel === 'teacher') {
       onSendMessage({
-        text: text.trim(),
+        text: body,
         toSocketId: activeReplyTargetId,
         channel: 'teacher',
       });
     } else {
-      onSendMessage({ text: text.trim(), channel: 'public' });
+      onSendMessage({ text: body, channel: 'public' });
     }
     setText('');
+    setReplyTo(null);
+    setShowQuickEmoji(false);
   };
 
   const attachFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -361,6 +372,27 @@ export function ChatPanel({
             </div>
           )}
 
+          {pinnedMsg && chatChannel === 'public' && (
+            <div className="px-2.5 py-1.5 bg-cyan-500/15 border-b border-cyan-400/35 flex items-center justify-between gap-2 text-[10.5px] text-cyan-100 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Pin className="w-3 h-3 text-cyan-300 shrink-0" />
+                <span className="truncate">
+                  <b className="text-cyan-200">{pinnedMsg.sender}:</b> {pinnedMsg.text}
+                </span>
+              </div>
+              {isModerator && (
+                <button
+                  type="button"
+                  onClick={() => setPinnedMsg(null)}
+                  title="برداشتن سنجاق"
+                  className="p-0.5 rounded hover:bg-white/15 text-cyan-200 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs min-h-0">
             {visibleMessages.length === 0 && (
               <div className="text-center py-10 text-slate-500 text-[11px] leading-6 px-3">
@@ -403,7 +435,7 @@ export function ChatPanel({
                     <span>{formatTimeFa(m.timestamp)}</span>
                   </div>
                   <div
-                    className={`max-w-[90%] rounded-2xl px-3 py-2 leading-5 break-words ${
+                    className={`group relative max-w-[90%] rounded-2xl px-3 py-2 leading-5 break-words [overflow-wrap:anywhere] whitespace-pre-line ${
                       priv
                         ? isMe
                           ? 'bg-amber-600/80 text-white rounded-tl-sm border border-amber-400/40'
@@ -414,6 +446,33 @@ export function ChatPanel({
                     }`}
                   >
                     {m.text && <p>{m.text}</p>}
+                    {m.text && (
+                      <div className="mt-1 flex items-center gap-1.5 opacity-60 group-hover:opacity-100 transition text-[9px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReplyTo({
+                              sender: m.senderRole === 'host' ? m.senderName : m.senderName,
+                              snippet: m.text.replace(/\s+/g, ' ').slice(0, 36),
+                            })
+                          }
+                          title="پاسخ به این پیام"
+                          className="inline-flex items-center gap-0.5 hover:underline cursor-pointer"
+                        >
+                          <CornerUpLeft className="w-2.5 h-2.5" /> پاسخ
+                        </button>
+                        {isModerator && !priv && (
+                          <button
+                            type="button"
+                            onClick={() => setPinnedMsg({ id: m.id, text: m.text.slice(0, 120), sender: m.senderName })}
+                            title="سنجاق کردن در بالای چت"
+                            className="inline-flex items-center gap-0.5 hover:underline cursor-pointer"
+                          >
+                            <Pin className="w-2.5 h-2.5" /> سنجاق
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {m.fileUrl && m.fileMime?.startsWith('image/') && (
                       <a href={m.fileUrl} target="_blank" rel="noreferrer" className="block mt-1.5">
                         <img src={m.fileUrl} alt={m.fileName} className="max-h-40 rounded-lg border border-white/15" />
@@ -453,16 +512,53 @@ export function ChatPanel({
                 )}
               </div>
             )}
-            <div className="flex items-center gap-1.5">
+            {replyTo && (
+              <div className="flex items-center justify-between gap-2 text-[10px] px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-200 border border-cyan-400/30">
+                <span className="truncate">
+                  ↩ پاسخ به <b>{replyTo.sender}</b>: «{replyTo.snippet}»
+                </span>
+                <button type="button" onClick={() => setReplyTo(null)} className="cursor-pointer shrink-0">
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+            {showQuickEmoji && !inputDisabled && (
+              <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-xl bg-slate-900 border border-white/10">
+                {['👍', '👏', '❤️', '✅', '❓', '😊', '🙏', '🔥'].map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => setText((prev) => `${prev}${em}`)}
+                    className="w-7 h-7 rounded-lg hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition hover:scale-110"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-1 min-w-0">
               <label
                 title="ارسال فایل یا عکس"
-                className={`p-2 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 text-slate-300 cursor-pointer ${
+                className={`p-2 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 text-slate-300 cursor-pointer shrink-0 ${
                   inputDisabled ? 'opacity-40 pointer-events-none' : ''
                 }`}
               >
                 <Paperclip className="w-4 h-4" />
                 <input type="file" onChange={attachFile} className="hidden" />
               </label>
+              <button
+                type="button"
+                disabled={inputDisabled}
+                onClick={() => setShowQuickEmoji((v) => !v)}
+                title="ایموجی سریع"
+                className={`p-2 rounded-xl border transition cursor-pointer shrink-0 disabled:opacity-40 ${
+                  showQuickEmoji
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                    : 'bg-white/5 border-white/10 hover:bg-white/10 text-slate-300'
+                }`}
+              >
+                <Smile className="w-4 h-4" />
+              </button>
               <input
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -478,7 +574,7 @@ export function ChatPanel({
                           ? `پیام خصوصی به ${activeReplyTargetName || 'مدرس'}...`
                           : 'پیام در چت همگانی...'
                 }
-                className={`flex-1 text-xs px-3 py-2 rounded-xl bg-white/5 border text-white outline-none disabled:opacity-50 ${
+                className={`flex-1 min-w-0 text-xs px-2.5 py-2 rounded-xl bg-white/5 border text-white outline-none disabled:opacity-50 ${
                   chatChannel === 'teacher'
                     ? 'border-amber-500/40 focus:border-amber-400'
                     : 'border-white/10 focus:border-cyan-500'
@@ -487,7 +583,7 @@ export function ChatPanel({
               <button
                 type="submit"
                 disabled={inputDisabled || !text.trim()}
-                className={`p-2 rounded-xl text-white disabled:opacity-40 cursor-pointer ${
+                className={`p-2 rounded-xl text-white disabled:opacity-40 cursor-pointer shrink-0 ${
                   chatChannel === 'teacher' ? 'bg-amber-500 hover:bg-amber-600 text-slate-950' : 'bg-cyan-500 hover:bg-cyan-600'
                 }`}
               >

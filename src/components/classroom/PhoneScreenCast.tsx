@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import QRCode from 'qrcode';
 import {
   Smartphone,
   Camera,
@@ -24,8 +25,15 @@ import {
   Copy,
   Check,
   Laptop,
+  Tv,
+  Cast,
+  Info,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { toFaDigits } from '../../utils/format';
+
+export type MirrorQualityPreset = 'hd' | 'balanced' | 'low';
 
 export interface PhoneCastSlide {
   id: string;
@@ -37,10 +45,12 @@ export interface PhoneCastSlide {
 
 interface ModalProps {
   canNativeDisplayMedia: boolean;
-  /** Optional direct room URL with ?cast=1 for teacher to share live screen from a laptop / second device */
+  /** Optional direct room URL with ?cast=1 for teacher to mirror live screen from a laptop / second device */
   companionCastUrl?: string;
+  /** Short 6-char room pairing code shown just like a Smart TV Screen Mirror screen */
+  roomCode?: string;
   onClose: () => void;
-  onNativeScreenShare: () => void;
+  onNativeScreenShare: (quality?: MirrorQualityPreset) => void;
   onStartPhoneSlidesCast: (slides: PhoneCastSlide[]) => void;
   onShareCameraAsStage: (facing: 'environment' | 'user') => void;
   onShareWebUrl: (url: string, title?: string) => void;
@@ -98,6 +108,7 @@ export async function loadPhoneCastFiles(fileList: FileList | File[]): Promise<P
 export function PhoneScreenCastModal({
   canNativeDisplayMedia,
   companionCastUrl,
+  roomCode,
   onClose,
   onNativeScreenShare,
   onStartPhoneSlidesCast,
@@ -107,16 +118,46 @@ export function PhoneScreenCastModal({
   onOpenWhiteboard,
   onOpenQrInvite,
 }: ModalProps) {
+  const [activeTab, setActiveTab] = useState<'mirror' | 'camera' | 'content'>('mirror');
+  const [quality, setQuality] = useState<MirrorQualityPreset>('balanced');
+  const [showTvGuide, setShowTvGuide] = useState(!canNativeDisplayMedia);
+  const [castQrUrl, setCastQrUrl] = useState('');
   const [webOpen, setWebOpen] = useState(false);
   const [webInput, setWebInput] = useState('');
   const [loadingImgs, setLoadingImgs] = useState(false);
   const [copiedCast, setCopiedCast] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    if (!companionCastUrl) return;
+    let alive = true;
+    QRCode.toDataURL(companionCastUrl, {
+      width: 176,
+      margin: 1,
+      color: { dark: '#050a14', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (alive) setCastQrUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [companionCastUrl]);
 
   const copyCompanionLink = () => {
     if (!companionCastUrl) return;
     navigator.clipboard?.writeText(companionCastUrl).then(() => {
       setCopiedCast(true);
       window.setTimeout(() => setCopiedCast(false), 2500);
+    }).catch(() => {});
+  };
+
+  const copyRoomCode = () => {
+    if (!roomCode) return;
+    navigator.clipboard?.writeText(roomCode.toUpperCase()).then(() => {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
     }).catch(() => {});
   };
 
@@ -146,20 +187,34 @@ export function PhoneScreenCastModal({
     }
   };
 
+  const displayCode = (roomCode || '').replace(/[^a-zA-Z0-9-]/g, '').toUpperCase();
+
   return (
     <div
       dir="rtl"
       onClick={onClose}
-      className="fixed inset-0 z-[85] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[85] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-3xl bg-[#0b1326] border border-cyan-500/40 p-4 sm:p-5 space-y-3.5 text-xs text-slate-200 shadow-2xl my-auto"
+        className="w-full max-w-xl rounded-3xl bg-[#091224] border border-cyan-500/40 p-4 sm:p-5 space-y-3 text-xs text-slate-200 shadow-2xl my-auto max-h-[92dvh] overflow-y-auto"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
-          <div className="flex items-center gap-2 font-black text-sm text-white">
-            <Smartphone className="w-5 h-5 text-cyan-400" />
-            نمایش زنده صفحه گوشی و محتوا
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-cyan-500/30 to-emerald-500/30 border border-cyan-400/40 flex items-center justify-center">
+              <Tv className="w-5 h-5 text-cyan-300" />
+            </div>
+            <div>
+              <div className="font-black text-sm text-white flex items-center gap-1.5">
+                آینه‌سازی زنده صفحه (مثل تلویزیون)
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-400/40 text-[9px] font-black">
+                  MIRROR
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400">
+                پخش زنده خودکار روی صفحه تمام دانش‌آموزان بدون نیاز به تغییر تب
+              </div>
+            </div>
           </div>
           <button
             type="button"
@@ -170,210 +225,355 @@ export function PhoneScreenCastModal({
           </button>
         </div>
 
-        <div className="px-3 py-2 rounded-2xl bg-emerald-500/10 border border-emerald-400/30 text-[11px] text-emerald-100 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
-          <span>هر گزینه‌ای را انتخاب کنید <b>به‌طور خودکار روی صفحه همه دانش‌آموزان</b> نمایش داده می‌شود.</span>
+        {/* 3 Clean Smart-TV Studio Tabs */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-950/90 border border-white/10 text-[11px] font-extrabold">
+          <button
+            type="button"
+            onClick={() => setActiveTab('mirror')}
+            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'mirror'
+                ? 'bg-gradient-to-l from-emerald-500 to-cyan-500 text-slate-950 shadow'
+                : 'text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <Cast className="w-3.5 h-3.5 shrink-0" />
+            <span>آینه صفحه (TV)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('camera')}
+            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'camera'
+                ? 'bg-cyan-500 text-slate-950 shadow'
+                : 'text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0" />
+            <span>دوربین زنده HD</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('content')}
+            className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeTab === 'content'
+                ? 'bg-violet-500 text-white shadow'
+                : 'text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            <span>عکس / وب / فایل</span>
+          </button>
         </div>
 
-        <div className="space-y-2">
-          {/* 1. LIVE Native OS Screen Capture (Laptop, Desktop, iOS Safari 27+, enabled mobile browsers!) */}
-          {canNativeDisplayMedia ? (
-            <button
-              type="button"
-              onClick={onNativeScreenShare}
-              className="w-full p-3.5 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black flex items-center gap-3 text-right cursor-pointer shadow-lg"
-            >
-              <Monitor className="w-6 h-6 shrink-0" />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-black flex items-center gap-1.5">
-                  پخش زنده کل صفحه نمایش / پنجره / تب
-                  <span className="px-1.5 py-0.5 rounded bg-slate-950/20 text-[9px]">زنده 🔴</span>
+        {/* TAB 1: Smart-TV Screen Mirroring */}
+        {activeTab === 'mirror' && (
+          <div className="space-y-3">
+            {canNativeDisplayMedia ? (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-emerald-400/45 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-black text-emerald-200 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    این دستگاه از آینه‌سازی مستقیم صفحه پشتیبانی می‌کند!
+                  </span>
+                  <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-white/10 text-[10px]">
+                    {(
+                      [
+                        { id: 'hd', label: '1080p واضح' },
+                        { id: 'balanced', label: '720p متعادل' },
+                        { id: 'low', label: '480p سریع' },
+                      ] as const
+                    ).map((q) => (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setQuality(q.id)}
+                        className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                          quality === q.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="text-[10px] opacity-85 font-bold">
-                  انتقال لحظه‌ای و زنده صفحه (همراه با صدا) برای همه دانش‌آموزان
+                <button
+                  type="button"
+                  onClick={() => onNativeScreenShare(quality)}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black flex items-center justify-center gap-2.5 cursor-pointer shadow-lg text-xs sm:text-sm"
+                >
+                  <Monitor className="w-5 h-5 shrink-0" />
+                  <span>شروع آینه‌سازی زنده صفحه (همراه با صدا) 🔴</span>
+                </button>
+                <div className="text-[10px] text-slate-300 leading-5">
+                  💡 می‌توانید <b>کل صفحه نمایش</b>، یک <b>پنجره خاص</b> (مثل پنجره گوشی وصل‌شده با Smart View / scrcpy / Phone Link) یا یک <b>تب مرورگر</b> را زنده پخش کنید.
                 </div>
               </div>
-            </button>
-          ) : (
-            /* Companion Live Screen Broadcast for Android Chrome / Firefox where OS blocks getDisplayMedia inside web tabs */
-            <div className="p-3 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-cyan-400/40 space-y-2">
-              <div className="flex items-start gap-2.5">
-                <Laptop className="w-5 h-5 text-cyan-300 shrink-0 mt-0.5" />
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-black text-white">پخش زنده مستقیم صفحه (لپ‌تاپ / دستگاه دوم / مرورگر پشتیبان)</div>
-                  <div className="text-[10px] text-slate-200/90 leading-4 mt-0.5">
-                    مرورگر فعلی این گوشی اجازه ضبط زنده خارج از مرورگر را نمی‌دهد (محدودیت سیستم‌عامل اندروید/iOS). می‌توانید با یک کلیک لینک زیر را در <b>لپ‌تاپ</b> باز کنید تا صفحه زنده پخش شود یا دوربین زنده گوشی را روی صحنه بیاورید:
+            ) : (
+              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-[10.5px] text-amber-100 leading-5 flex items-start gap-2.5">
+                <Info className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  <b>چرا مثل Smart View تلویزیون یک‌کلیک در مرورگر گوشی باز نمی‌شود؟</b>
+                  <p className="text-amber-100/90 mt-0.5">
+                    در تلویزیون‌های هوشمند، گیرنده <b>Miracast / Smart View / AirPlay</b> داخل خود سیستم‌عامل اندروید و iOS نصب است. در <b>مرورگر Chrome و Firefox اندروید</b>، گوگل و موزیلا به دلیل امنیت اجازه ضبط زنده برنامه‌های دیگر (خارج از مرورگر) را به <b>هیچ وب‌سایتی</b> نمی‌دهند.{' '}
+                    <span className="text-emerald-200 font-bold">(در Safari آیفون iOS 27+ و همه لپ‌تاپ‌ها مستقیم فعال است.)</span>
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Smart-TV Pairing Box: QR Code + 6-char Code (just like casting to a Smart TV!) */}
+            {companionCastUrl && (
+              <div className="p-3.5 rounded-2xl bg-slate-950/85 border border-cyan-500/35 flex flex-col sm:flex-row items-center gap-3.5">
+                {castQrUrl ? (
+                  <div className="p-2 rounded-2xl bg-white shrink-0 shadow-lg">
+                    <img src={castQrUrl} alt="QR آینه‌سازی کلاس" className="w-28 h-28 sm:w-32 sm:h-32 block" />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenQrInvite}
+                    className="w-28 h-28 rounded-2xl bg-white/5 border border-white/15 flex flex-col items-center justify-center gap-1 text-cyan-300 shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-8 h-8" />
+                    <span className="text-[10px]">نمایش QR</span>
+                  </button>
+                )}
+                <div className="flex-1 min-w-0 space-y-2 text-center sm:text-right w-full">
+                  <div className="flex items-center justify-center sm:justify-between gap-2 flex-wrap">
+                    <span className="font-black text-white text-xs flex items-center gap-1.5">
+                      <Laptop className="w-4 h-4 text-cyan-400" />
+                      گیرنده زنده کلاس (اتصال مثل تلویزیون)
+                    </span>
+                    {displayCode && (
+                      <button
+                        type="button"
+                        onClick={copyRoomCode}
+                        title="کپی کد اتاق"
+                        className="px-2.5 py-0.5 rounded-lg bg-cyan-500/20 border border-cyan-400/50 font-mono text-cyan-200 font-black tracking-widest text-xs cursor-pointer"
+                        dir="ltr"
+                      >
+                        {copiedCode ? 'COPIED ✓' : displayCode}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10.5px] text-slate-300 leading-5">
+                    این QR را با <b>لپ‌تاپ / تبلت / iPhone (iOS 27+)</b> اسکن کنید یا لینک زیر را باز کنید تا مستقیم دکمه <b>«شروع پخش زنده صفحه 🔴»</b> باز شود:
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={copyCompanionLink}
+                      className="flex-1 py-2 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedCast ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedCast ? 'لینک گیرنده زنده کپی شد ✓' : 'کپی لینک آینه‌سازی مستقیم (?cast=1)'}
+                    </button>
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                {companionCastUrl && (
-                  <button
-                    type="button"
-                    onClick={copyCompanionLink}
-                    className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    {copiedCast ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedCast ? 'لینک اشتراک زنده کپی شد ✓' : 'کپی لینک اشتراک زنده برای لپ‌تاپ'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onOpenQrInvite}
-                  className="py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-[10.5px] flex items-center gap-1 cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5 text-cyan-300" /> QR کد
-                </button>
-              </div>
+            )}
+
+            {/* Step-by-step live Phone-to-Class TV mirroring recipe */}
+            <div className="rounded-2xl bg-white/[0.03] border border-white/10 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowTvGuide((v) => !v)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-[11px] font-black text-cyan-200 hover:bg-white/5 cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  روش ۱۰۰٪ زنده پخش صفحه گوشی اندروید/آیفون روی کلاس (مثل Smart View)
+                </span>
+                {showTvGuide ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+              {showTvGuide && (
+                <div className="px-3.5 pb-3 space-y-2 text-[10.5px] text-slate-300 leading-5 border-t border-white/10 pt-2.5">
+                  <div className="flex items-start gap-2">
+                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 text-cyan-300 font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">۱</span>
+                    <span>
+                      <b>اندروید:</b> گوشی را با <b>Smart View / Cast / Phone Link ویندوز / LetsView / scrcpy</b> روی لپ‌تاپ بیندازید.{' '}
+                      <b>آیفون:</b> با کابل و <b>QuickTime</b> (مک) یا <b>AirPlay</b> روی لپ‌تاپ بیندازید (در iOS 27+ مستقیم در Safari گوشی کار می‌کند).
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 text-cyan-300 font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">۲</span>
+                    <span>
+                      در لپ‌تاپ لینک <b>آینه‌سازی مستقیم (QR بالا)</b> را باز کرده و پنجره گوشی را انتخاب کنید.
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-300 font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">۳</span>
+                    <span>
+                      کل صفحه عمودی گوشی شما (تلگرام، شاد، جزوه، گالری و برنامه‌ها) <b>دقیقاً مثل تلویزیون</b> زنده وسط صفحه دانش‌آموزان نمایش داده می‌شود!
+                    </span>
+                  </div>
+                  <div className="pt-1 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onShareCameraAsStage('environment')}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-bold text-[10px] cursor-pointer"
+                    >
+                      لپ‌تاپ ندارم ← پخش زنده با دوربین پشت 📷
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('content')}
+                      className="px-2.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-200 font-bold text-[10px] cursor-pointer"
+                    >
+                      ارائه با اسکرین‌شات / سایت / PDF 📱
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-
-          {/* 2. LIVE Rear & Front full-stage camera broadcast (works live on EVERY phone & laptop!) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onShareCameraAsStage('environment')}
-              className="p-3 rounded-2xl bg-gradient-to-l from-cyan-500/20 to-emerald-500/20 hover:brightness-125 border border-cyan-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
-            >
-              <Camera className="w-5 h-5 shrink-0 text-cyan-300" />
-              <div>
-                <div className="text-[11px] font-black">پخش زنده دوربین پشت 🔴</div>
-                <div className="text-[9.5px] text-slate-300">نمایش زنده جزوه، کتاب، تخته یا صفحه گوشی دوم</div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onShareCameraAsStage('user')}
-              className="p-3 rounded-2xl bg-white/[0.06] hover:bg-emerald-500/15 border border-white/15 hover:border-emerald-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
-            >
-              <Video className="w-5 h-5 shrink-0 text-emerald-300" />
-              <div>
-                <div className="text-[11px] font-black">پخش زنده دوربین جلو 🔴</div>
-                <div className="text-[9.5px] text-slate-300">تصویر زنده تمام‌صفحه برگزارکننده</div>
-              </div>
-            </button>
           </div>
+        )}
 
-          {/* 3. Live Phone Screen Canvas (multiple screenshots with real-time glowing touch cursor & drawing) */}
-          <label className="w-full p-2.5 rounded-2xl bg-white/[0.06] hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/40 text-white font-bold flex items-center gap-3 text-right cursor-pointer transition">
-            <Smartphone className="w-5 h-5 shrink-0 text-cyan-300" />
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-bold">
-                {loadingImgs ? 'در حال آماده‌سازی...' : 'ارائه زنده روی اسکرین‌شات‌های گوشی (با اشاره‌گر لمسی)'}
-              </div>
-              <div className="text-[10px] text-slate-400">
-                چند تصویر از برنامه گوشی انتخاب کنید و با نشانگر قرمز، زوم و خط‌کشیدن زنده توضیح دهید
-              </div>
+        {/* TAB 2: Live Overhead / Document Camera Stage (HD) */}
+        {activeTab === 'camera' && (
+          <div className="space-y-2.5">
+            <div className="px-3 py-2 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 text-[10.5px] text-cyan-100 leading-5">
+              📷 تصویر دوربین گوشی به‌صورت <b>زنده و تمام‌صفحه (۳۰ فریم)</b> روی صفحه همه پخش می‌شود — همراه با دکمه‌های <b>چراغ‌قوه 🔦، زوم دیجیتال تا ۳ برابر 🔍، قرینه 🪞 و توقف موقت تصویر ⏸️</b> روی صحنه!
             </div>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={pickScreenshots}
-              className="hidden"
-            />
-          </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onShareCameraAsStage('environment')}
+                className="p-4 rounded-2xl bg-gradient-to-l from-cyan-500/25 to-emerald-500/25 hover:brightness-125 border border-cyan-400/50 text-white font-bold flex flex-col items-start gap-2 text-right cursor-pointer transition shadow-lg"
+              >
+                <Camera className="w-7 h-7 text-cyan-300" />
+                <div>
+                  <div className="text-xs font-black">پخش زنده دوربین پشت 🔴</div>
+                  <div className="text-[10px] text-slate-200/85 mt-0.5 leading-4">
+                    عالی برای نمایش زنده کتاب، دفتر، تخته واقعی، آزمایشگاه یا صفحه یک گوشی دوم
+                  </div>
+                </div>
+              </button>
 
-          {/* Live Web Page / Educational Link Share */}
-          {!webOpen ? (
-            <button
-              type="button"
-              onClick={() => setWebOpen(true)}
-              className="w-full p-2.5 rounded-2xl bg-white/[0.05] hover:bg-violet-500/15 border border-white/15 hover:border-violet-400/40 text-white font-bold flex items-center gap-3 text-right cursor-pointer transition"
-            >
-              <Globe className="w-5 h-5 shrink-0 text-violet-300" />
-              <div>
-                <div className="text-xs font-bold">نمایش زنده سایت یا لینک آموزشی (مثل Desmos / GeoGebra)</div>
-                <div className="text-[10px] text-slate-400">همه دانش‌آموزان همان صفحه وب را همزمان می‌بینند</div>
-              </div>
-            </button>
-          ) : (
-            <form onSubmit={submitWeb} className="p-3 rounded-2xl bg-violet-500/10 border border-violet-400/40 space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-bold text-violet-200">
-                <span>🌐 آدرس صفحه وب برای نمایش روی صفحه همه:</span>
-                <button type="button" onClick={() => setWebOpen(false)} className="cursor-pointer">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  autoFocus
-                  dir="ltr"
-                  value={webInput}
-                  onChange={(e) => setWebInput(e.target.value)}
-                  placeholder="https://www.desmos.com/calculator"
-                  className="flex-1 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-white/15 text-white text-xs outline-none focus:border-violet-400"
-                />
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs cursor-pointer"
-                >
-                  نمایش
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {WEB_SHORTCUTS.map((sc) => (
-                  <button
-                    key={sc.url}
-                    type="button"
-                    onClick={() => onShareWebUrl(sc.url, sc.label)}
-                    className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] text-violet-100 cursor-pointer"
-                  >
-                    + {sc.label}
-                  </button>
-                ))}
-              </div>
-            </form>
-          )}
+              <button
+                type="button"
+                onClick={() => onShareCameraAsStage('user')}
+                className="p-4 rounded-2xl bg-white/[0.06] hover:bg-emerald-500/15 border border-white/15 hover:border-emerald-400/40 text-white font-bold flex flex-col items-start gap-2 text-right cursor-pointer transition"
+              >
+                <Video className="w-7 h-7 text-emerald-300" />
+                <div>
+                  <div className="text-xs font-black">پخش زنده دوربین جلو 🔴</div>
+                  <div className="text-[10px] text-slate-300 mt-0.5 leading-4">
+                    نمایش تمام‌صفحه تصویر زنده برگزارکننده برای همه شرکت‌کنندگان
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
 
-          {/* Upload PDF / Word / Video / Image */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label className="p-2.5 rounded-2xl bg-white/[0.05] hover:bg-amber-500/15 border border-white/15 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer">
-              <Upload className="w-4 h-4 shrink-0 text-amber-300" />
-              <div>
-                <div className="text-[11px] font-bold">آپلود PDF / Word / ویدیو</div>
-                <div className="text-[9.5px] text-slate-400">نمایش + تخته جادویی</div>
+        {/* TAB 3: Phone Screenshots / Live Web / PDF / Whiteboard */}
+        {activeTab === 'content' && (
+          <div className="space-y-2">
+            {/* Live Phone Screen Canvas (multiple screenshots with real-time glowing touch cursor & drawing) */}
+            <label className="w-full p-3 rounded-2xl bg-gradient-to-l from-cyan-500/15 to-violet-500/15 hover:brightness-125 border border-cyan-400/40 text-white font-bold flex items-center gap-3 text-right cursor-pointer transition">
+              <Smartphone className="w-6 h-6 shrink-0 text-cyan-300" />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-black">
+                  {loadingImgs ? 'در حال آماده‌سازی...' : 'ارائه زنده روی اسکرین‌شات‌های گوشی (با اشاره‌گر قرمز لمسی)'}
+                </div>
+                <div className="text-[10px] text-slate-300 mt-0.5">
+                  تا ۱۵ تصویر از برنامه گوشی انتخاب کنید و با زوم، نشانگر لمسی و خط‌کشیدن زنده درس بدهید
+                </div>
               </div>
               <input
                 type="file"
-                accept="image/*,.pdf,.doc,.docx,video/*,audio/*"
+                accept="image/*"
+                multiple
+                onChange={pickScreenshots}
                 className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) onUploadStageFile(f);
-                }}
               />
             </label>
 
-            <button
-              type="button"
-              onClick={onOpenWhiteboard}
-              className="p-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 font-bold flex items-center gap-2.5 text-right cursor-pointer"
-            >
-              <PenTool className="w-4 h-4 shrink-0" />
-              <div>
-                <div className="text-[11px] font-bold">تخته سفید هوشمند</div>
-                <div className="text-[9.5px] text-emerald-200/80">انتقال فوری همه به تخته</div>
-              </div>
-            </button>
-          </div>
-        </div>
+            {/* Live Web Page / Educational Link Share */}
+            {!webOpen ? (
+              <button
+                type="button"
+                onClick={() => setWebOpen(true)}
+                className="w-full p-3 rounded-2xl bg-white/[0.05] hover:bg-violet-500/15 border border-white/15 hover:border-violet-400/40 text-white font-bold flex items-center gap-3 text-right cursor-pointer transition"
+              >
+                <Globe className="w-5 h-5 shrink-0 text-violet-300" />
+                <div>
+                  <div className="text-xs font-bold">نمایش زنده سایت یا لینک آموزشی (Desmos / GeoGebra / ویکی‌پدیا)</div>
+                  <div className="text-[10px] text-slate-400">همه دانش‌آموزان همان صفحه وب را همزمان می‌بینند</div>
+                </div>
+              </button>
+            ) : (
+              <form onSubmit={submitWeb} className="p-3 rounded-2xl bg-violet-500/10 border border-violet-400/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-violet-200">
+                  <span>🌐 آدرس صفحه وب برای نمایش روی صفحه همه:</span>
+                  <button type="button" onClick={() => setWebOpen(false)} className="cursor-pointer">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    autoFocus
+                    dir="ltr"
+                    value={webInput}
+                    onChange={(e) => setWebInput(e.target.value)}
+                    placeholder="https://www.desmos.com/calculator"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-white/15 text-white text-xs outline-none focus:border-violet-400"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs cursor-pointer shrink-0"
+                  >
+                    نمایش
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {WEB_SHORTCUTS.map((sc) => (
+                    <button
+                      key={sc.url}
+                      type="button"
+                      onClick={() => onShareWebUrl(sc.url, sc.label)}
+                      className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] text-violet-100 cursor-pointer"
+                    >
+                      + {sc.label}
+                    </button>
+                  ))}
+                </div>
+              </form>
+            )}
 
-        {!canNativeDisplayMedia && (
-          <div className="p-2.5 rounded-2xl bg-slate-900/90 border border-white/10 text-[10px] text-slate-300 leading-5 flex items-start justify-between gap-2">
-            <span>
-              <Sparkles className="w-3 h-3 inline text-amber-300 ml-1" />
-              مرورگر <b>Chrome/Firefox اندروید</b> در سطح سیستم‌عامل API ضبط مستقیم خارج از مرورگر (<code>getDisplayMedia</code>) را غیرفعال کرده است؛ با <b>«پخش زنده صفحه گوشی»</b> در بالا یا اتصال <b>کامپیوتر/دستگاه دوم</b> می‌توانید مستقیم کل صفحه را پخش کنید.
-            </span>
-            <button
-              type="button"
-              onClick={onOpenQrInvite}
-              className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-cyan-200 font-bold shrink-0 flex items-center gap-1 cursor-pointer"
-            >
-              <QrCode className="w-3 h-3" /> QR
-            </button>
+            {/* Upload PDF / Word / Video / Image & Whiteboard */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="p-3 rounded-2xl bg-white/[0.05] hover:bg-amber-500/15 border border-white/15 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer">
+                <Upload className="w-5 h-5 shrink-0 text-amber-300" />
+                <div>
+                  <div className="text-[11px] font-bold">آپلود PDF / Word / ویدیو</div>
+                  <div className="text-[9.5px] text-slate-400">نمایش + تخته جادویی</div>
+                </div>
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.doc,.docx,video/*,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) onUploadStageFile(f);
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={onOpenWhiteboard}
+                className="p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 font-bold flex items-center gap-2.5 text-right cursor-pointer"
+              >
+                <PenTool className="w-5 h-5 shrink-0" />
+                <div>
+                  <div className="text-[11px] font-bold">تخته سفید هوشمند</div>
+                  <div className="text-[9.5px] text-emerald-200/80">انتقال فوری همه به تخته</div>
+                </div>
+              </button>
+            </div>
           </div>
         )}
       </div>
