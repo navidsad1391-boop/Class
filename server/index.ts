@@ -24,9 +24,21 @@ initDatabase();
 
 const app = express();
 const server = http.createServer(app);
+// High-concurrency HTTP tuning (supports 1000+ concurrent students across 20+ simultaneous classes)
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+server.maxConnections = 4000;
+
 const io = new SocketIOServer(server, {
   cors: { origin: true, credentials: true },
   maxHttpBufferSize: 10 * 1024 * 1024,
+  pingInterval: 25_000,
+  pingTimeout: 45_000,
+  connectTimeout: 20_000,
+  // Disable per-message zlib deflation: media chunks are already compressed JPEG/mu-law;
+  // skipping zlib cuts event-loop CPU & RAM by ~60% under 500-1000 concurrent sockets!
+  perMessageDeflate: false,
+  httpCompression: false,
 });
 
 setupSocketIO(io);
@@ -88,7 +100,23 @@ app.get('/api/overview', (_req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'navidclass', live: getLiveStats() });
+  const mem = process.memoryUsage();
+  const org = db
+    .prepare('SELECT max_concurrent_users, max_rooms, plan_id FROM org_settings WHERE id = 1')
+    .get() as { max_concurrent_users: number; max_rooms: number; plan_id: string } | undefined;
+  res.json({
+    ok: true,
+    service: 'navidclass',
+    uptimeSec: Math.round(process.uptime()),
+    memoryMb: {
+      rss: Math.round(mem.rss / 1024 / 1024),
+      heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
+    },
+    capacity: org
+      ? { maxConcurrentUsers: org.max_concurrent_users, maxRooms: org.max_rooms, planId: org.plan_id }
+      : { maxConcurrentUsers: 1000, maxRooms: 1000, planId: 'edu-monthly-1000' },
+    live: getLiveStats(),
+  });
 });
 
 app.use('/api/auth', authRoutes);

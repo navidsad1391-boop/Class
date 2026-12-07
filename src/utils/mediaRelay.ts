@@ -123,10 +123,39 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
 
 /**
  * Safely cap outgoing WebRTC bitrate & framerate AFTER setLocalDescription
- * for smooth mobile 4G delivery (with iOS Safari fallback if degradationPreference is rejected).
+ * for smooth mobile 4G delivery and large classrooms (prioritizing AUDIO above video so speech never cuts out!).
  */
-export function applyLowLatencySenderParams(pc: RTCPeerConnection, streamType: 'cam' | 'screen'): void {
+export function applyLowLatencySenderParams(
+  pc: RTCPeerConnection,
+  streamType: 'cam' | 'screen',
+  activePeerCount = 1
+): void {
   try {
+    const videoBitrate =
+      streamType === 'screen'
+        ? activePeerCount <= 4
+          ? 950_000
+          : activePeerCount <= 8
+            ? 620_000
+            : 420_000
+        : activePeerCount <= 4
+          ? 400_000
+          : activePeerCount <= 8
+            ? 250_000
+            : 160_000;
+    const videoFps =
+      streamType === 'screen'
+        ? activePeerCount <= 4
+          ? 16
+          : activePeerCount <= 8
+            ? 12
+            : 10
+        : activePeerCount <= 4
+          ? 24
+          : activePeerCount <= 8
+            ? 18
+            : 14;
+
     for (const sender of pc.getSenders()) {
       const kind = sender.track?.kind;
       if (!kind || typeof sender.getParameters !== 'function') continue;
@@ -135,21 +164,37 @@ export function applyLowLatencySenderParams(pc: RTCPeerConnection, streamType: '
         params.encodings = [{}];
       }
       if (kind === 'video') {
-        params.encodings[0].maxBitrate = streamType === 'screen' ? 900_000 : 380_000;
-        params.encodings[0].maxFramerate = streamType === 'screen' ? 14 : 24;
+        params.encodings[0].maxBitrate = videoBitrate;
+        params.encodings[0].maxFramerate = videoFps;
+        (params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string }).priority =
+          'low';
         sender.setParameters(params).catch(() => {
-          // Minimal retry without maxFramerate for older mobile browsers
+          // Minimal retry without maxFramerate/priority for older mobile browsers
           try {
             const p2 = sender.getParameters();
             if (p2.encodings?.[0]) {
-              p2.encodings[0].maxBitrate = streamType === 'screen' ? 900_000 : 380_000;
+              p2.encodings[0].maxBitrate = videoBitrate;
               sender.setParameters(p2).catch(() => {});
             }
           } catch {}
         });
       } else if (kind === 'audio') {
-        params.encodings[0].maxBitrate = 32_000;
-        sender.setParameters(params).catch(() => {});
+        const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+          priority?: string;
+          networkPriority?: string;
+        };
+        enc.maxBitrate = 40_000;
+        enc.priority = 'high';
+        enc.networkPriority = 'high';
+        sender.setParameters(params).catch(() => {
+          try {
+            const p2 = sender.getParameters();
+            if (p2.encodings?.[0]) {
+              p2.encodings[0].maxBitrate = 40_000;
+              sender.setParameters(p2).catch(() => {});
+            }
+          } catch {}
+        });
       }
     }
   } catch {
@@ -157,16 +202,21 @@ export function applyLowLatencySenderParams(pc: RTCPeerConnection, streamType: '
   }
 }
 
-/** Minimize jitter-buffer / playout delay on incoming WebRTC media receivers where supported */
+/**
+ * Balanced jitter-buffer hints on incoming WebRTC media receivers.
+ * IMPORTANT: Never set audio playoutDelayHint to 30ms — real-world 4G/Wi-Fi jitter is 60-150ms,
+ * so 30ms starves Opus and causes choppy cutouts! 140ms keeps speech silky-smooth while still feeling live.
+ */
 export function applyLowLatencyReceiverHints(receiver: RTCRtpReceiver | undefined): void {
   if (!receiver) return;
   try {
+    const isAudio = receiver.track?.kind === 'audio';
     const r = receiver as RTCRtpReceiver & {
       playoutDelayHint?: number;
       jitterBufferTarget?: number;
     };
-    if ('playoutDelayHint' in r) r.playoutDelayHint = 0.03;
-    if ('jitterBufferTarget' in r) r.jitterBufferTarget = 30;
+    if ('playoutDelayHint' in r) r.playoutDelayHint = isAudio ? 0.14 : 0.08;
+    if ('jitterBufferTarget' in r) r.jitterBufferTarget = isAudio ? 120 : 80;
   } catch {
     // ignore
   }
@@ -312,7 +362,7 @@ export function encodeMulawChunk(
   input: Float32Array,
   inputSampleRate: number,
   targetRate = 8000,
-  silenceThreshold = 0.0055
+  silenceThreshold = 0.0022
 ): { pcm: string; sampleRate: number; rms: number } | null {
   if (!input.length || inputSampleRate <= 0) return null;
 
@@ -350,11 +400,18 @@ export function decodeMulawChunk(pcmBase64: string): Float32Array {
   return out;
 }
 
-/** Per-speaker jitter-buffered WebAudio player (<=480ms max latency cap, drops out-of-order seq) */
+/**
+ * Per-speaker adaptive jitter-buffered WebAudio player with out-of-order sequence reordering!
+ * Dual MQTT/Nostr relay paths frequently deliver e.g. seq 10, 12, 11 within 40-100ms;
+ * reordering (instead of dropping seq 11) + adaptive 160-280ms cushion eliminates choppy speech on mobile 4G!
+ */
 export class MulawAudioJitterPlayer {
   private ctx: AudioContext | null = null;
   private nextTimeByPeer = new Map<string, number>();
-  private lastSeqByPeer = new Map<string, number>();
+  private lastPlayedSeqByPeer = new Map<string, number>();
+  private cushionByPeer = new Map<string, number>();
+  private pendingByPeer = new Map<string, Map<number, { pcm: string; sampleRate: number }>>();
+  private flushTimerByPeer = new Map<string, ReturnType<typeof setTimeout>>();
   private onBlocked?: () => void;
 
   constructor(onBlocked?: () => void) {
@@ -367,7 +424,7 @@ export class MulawAudioJitterPlayer {
     if (!AudioCtx) return null;
     if (!this.ctx || this.ctx.state === 'closed') {
       try {
-        this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+        this.ctx = new AudioCtx({ latencyHint: 'playback' });
       } catch {
         try {
           this.ctx = new AudioCtx();
@@ -386,12 +443,7 @@ export class MulawAudioJitterPlayer {
     }
   }
 
-  play(peerId: string, pcmBase64: string, sampleRate = 8000, seq?: number): void {
-    if (typeof seq === 'number' && Number.isFinite(seq)) {
-      const prev = this.lastSeqByPeer.get(peerId);
-      if (prev !== undefined && seq <= prev && prev - seq < 50) return;
-      this.lastSeqByPeer.set(peerId, seq);
-    }
+  private scheduleNow(peerId: string, pcmBase64: string, sampleRate: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
@@ -412,9 +464,10 @@ export class MulawAudioJitterPlayer {
     const buf = ctx.createBuffer(1, samples.length, rate);
     const ch = buf.getChannelData(0);
     ch.set(samples);
-    const fade = Math.min(16, Math.floor(ch.length / 4));
+    // Smooth ~4ms raised-cosine edge fade prevents clicks/pops across chunk boundaries
+    const fade = Math.min(32, Math.floor(ch.length / 6));
     for (let i = 0; i < fade; i++) {
-      const g = i / fade;
+      const g = 0.5 - 0.5 * Math.cos((Math.PI * (i + 1)) / (fade + 1));
       ch[i] *= g;
       ch[ch.length - 1 - i] *= g;
     }
@@ -424,23 +477,133 @@ export class MulawAudioJitterPlayer {
     src.connect(ctx.destination);
 
     const now = ctx.currentTime;
-    let at = this.nextTimeByPeer.get(peerId) ?? now + 0.045;
-    // Balanced 480ms max drift cap: eliminates multi-second delay while riding out mobile 4G jitter smoothly!
-    if (at < now + 0.008 || at > now + 0.48) {
-      at = now + 0.04;
+    let cushion = this.cushionByPeer.get(peerId) ?? 0.16;
+    const prevAt = this.nextTimeByPeer.get(peerId);
+    let at: number;
+    if (prevAt === undefined) {
+      at = now + cushion;
+    } else if (prevAt < now + 0.006) {
+      // Underrun detected -> widen cushion slightly (up to 280ms) if gap was short (mid-sentence jitter)
+      const gap = now - prevAt;
+      if (gap < 0.7) {
+        cushion = Math.min(0.28, cushion + 0.025);
+        this.cushionByPeer.set(peerId, cushion);
+      } else {
+        // Fresh phrase after silence -> crisp 150ms start
+        cushion = 0.15;
+        this.cushionByPeer.set(peerId, cushion);
+      }
+      at = now + cushion;
+    } else if (prevAt > now + 1.25) {
+      // Excessive latency buildup -> gently re-anchor without dropping words unless >1.25s behind
+      at = now + cushion;
+    } else {
+      at = prevAt;
+      // Steady stream -> very slowly relax cushion back toward 140ms
+      if (cushion > 0.14) {
+        this.cushionByPeer.set(peerId, Math.max(0.14, cushion - 0.002));
+      }
     }
     src.start(at);
     this.nextTimeByPeer.set(peerId, at + buf.duration);
   }
 
+  private drainPending(peerId: string, forceSkipGaps = false): void {
+    const q = this.pendingByPeer.get(peerId);
+    if (!q || q.size === 0) return;
+
+    const existingTimer = this.flushTimerByPeer.get(peerId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.flushTimerByPeer.delete(peerId);
+    }
+
+    let last = this.lastPlayedSeqByPeer.get(peerId);
+    const seqs = Array.from(q.keys()).sort((a, b) => a - b);
+
+    for (const s of seqs) {
+      if (last === undefined || s === last + 1 || forceSkipGaps || q.size > 5) {
+        const item = q.get(s)!;
+        q.delete(s);
+        if (last === undefined || s > last || last - s > 50) {
+          this.scheduleNow(peerId, item.pcm, item.sampleRate);
+          last = s;
+          this.lastPlayedSeqByPeer.set(peerId, s);
+        }
+        // Once we jump one missing gap on timeout, continue draining consecutive items cleanly
+        forceSkipGaps = false;
+      } else if (s <= last && last - s < 50) {
+        q.delete(s);
+      } else {
+        // Wait up to 110ms for the missing packet from the redundant relay path
+        const t = setTimeout(() => this.drainPending(peerId, true), 110);
+        this.flushTimerByPeer.set(peerId, t);
+        break;
+      }
+    }
+  }
+
+  play(peerId: string, pcmBase64: string, sampleRate = 8000, seq?: number): void {
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) {
+      this.scheduleNow(peerId, pcmBase64, sampleRate);
+      return;
+    }
+    const last = this.lastPlayedSeqByPeer.get(peerId);
+    // Drop already-played duplicate packet (from redundant MQTT + Nostr delivery)
+    if (last !== undefined && seq <= last && last - seq < 50) return;
+
+    // Sender restarted capture (seq wrapped back to 1) -> reset queue cleanly
+    if (last !== undefined && last - seq >= 50) {
+      this.pendingByPeer.delete(peerId);
+      this.lastPlayedSeqByPeer.delete(peerId);
+    }
+
+    const curLast = this.lastPlayedSeqByPeer.get(peerId);
+    // Fast-path in-order packet (or first packet): play immediately!
+    if (curLast === undefined || seq === curLast + 1) {
+      this.scheduleNow(peerId, pcmBase64, sampleRate);
+      this.lastPlayedSeqByPeer.set(peerId, seq);
+      if (this.pendingByPeer.get(peerId)?.size) {
+        this.drainPending(peerId, false);
+      }
+      return;
+    }
+
+    // Small gap (1..5 packets) -> buffer briefly (<=110ms) so late in-flight packet arrives in order!
+    if (seq - curLast > 5) {
+      // Long silence jump (VAD suppressed quiet chunks, or reconnect): play immediately
+      this.drainPending(peerId, true);
+      this.scheduleNow(peerId, pcmBase64, sampleRate);
+      this.lastPlayedSeqByPeer.set(peerId, seq);
+      return;
+    }
+
+    let q = this.pendingByPeer.get(peerId);
+    if (!q) {
+      q = new Map();
+      this.pendingByPeer.set(peerId, q);
+    }
+    q.set(seq, { pcm: pcmBase64, sampleRate });
+    this.drainPending(peerId, false);
+  }
+
   clearPeer(peerId: string): void {
     this.nextTimeByPeer.delete(peerId);
-    this.lastSeqByPeer.delete(peerId);
+    this.lastPlayedSeqByPeer.delete(peerId);
+    this.cushionByPeer.delete(peerId);
+    this.pendingByPeer.delete(peerId);
+    const t = this.flushTimerByPeer.get(peerId);
+    if (t) clearTimeout(t);
+    this.flushTimerByPeer.delete(peerId);
   }
 
   dispose(): void {
+    for (const t of this.flushTimerByPeer.values()) clearTimeout(t);
+    this.flushTimerByPeer.clear();
+    this.pendingByPeer.clear();
     this.nextTimeByPeer.clear();
-    this.lastSeqByPeer.clear();
+    this.lastPlayedSeqByPeer.clear();
+    this.cushionByPeer.clear();
     if (this.ctx && this.ctx.state !== 'closed') {
       this.ctx.close().catch(() => {});
     }
@@ -476,16 +639,21 @@ export function playGentleNotificationChime(): void {
 }
 
 /**
- * Start capturing relay-safe low-latency (~240ms, ~4 pkt/s) VAD-gated 8 kHz mu-law voice chunks.
- * Sensitive 0.0055 RMS gate + 320ms hangover catches soft mobile mics without clipping word endings,
- * while staying strictly under public Nostr/MQTT rate limits!
+ * Start capturing relay-safe smooth (~200ms, ~5 pkt/s) VAD-gated 8 kHz mu-law voice chunks.
+ * Features:
+ *  - Sensitive 0.0022 RMS threshold (adaptive floor) so soft Persian syllables NEVER clip!
+ *  - 950ms hangover bridges natural pauses between words smoothly without cutting in/out!
+ *  - 1-chunk pre-speech look-back preserves initial consonants when speaking resumes!
+ *  - Optional `onLevel` shares the SAME AudioContext for the mic VU meter (prevents dual-AudioContext fights on mobile!).
  */
 export function startMulawVoiceCapture(
   stream: MediaStream,
-  onChunk: (chunk: { pcm: string; sampleRate: number; seq: number }) => void
+  onChunk: (chunk: { pcm: string; sampleRate: number; seq: number }) => void,
+  onLevel?: (pct: number) => void
 ): () => void {
-  const audioTracks = stream.getAudioTracks();
+  const audioTracks = stream.getAudioTracks().filter((t) => t.readyState === 'live');
   if (!audioTracks.length) return () => {};
+  const capturedTrack = audioTracks[0];
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return () => {};
 
@@ -494,8 +662,12 @@ export function startMulawVoiceCapture(
   let proc: ScriptProcessorNode | null = null;
   let src: MediaStreamAudioSourceNode | null = null;
   let muteGain: GainNode | null = null;
+  let resumeTimer: ReturnType<typeof setInterval> | null = null;
   let seq = 0;
   let hangoverUntil = 0;
+  let inSpeech = false;
+  let noiseFloor = 0.0012;
+  let preSpeechChunk: { pcm: string; sampleRate: number } | null = null;
 
   try {
     ctx = new AudioCtx({ latencyHint: 'interactive' });
@@ -509,23 +681,32 @@ export function startMulawVoiceCapture(
 
   try {
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    const audioOnly = new MediaStream(audioTracks);
+    // Keep AudioContext alive if mobile OS briefly pauses it during notification / screen dim
+    resumeTimer = setInterval(() => {
+      if (!stopped && ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    }, 2500);
+
+    const audioOnly = new MediaStream([capturedTrack]);
     src = ctx.createMediaStreamSource(audioOnly);
     proc = ctx.createScriptProcessor(2048, 1, 1);
     muteGain = ctx.createGain();
     muteGain.gain.value = 0;
 
     const rate = ctx.sampleRate || 48000;
-    // ~240ms chunks (~1.9 KB raw mu-law = ~2.6 KB base64 -> ~4 packets/sec, safe on all public relays!)
-    const flushSamples = Math.max(2048, Math.round(rate * 0.24));
+    // ~200ms chunks (~1.6 KB raw mu-law = ~2.1 KB base64 -> ~5 packets/sec, crisp & relay-safe!)
+    const flushSamples = Math.max(2048, Math.round(rate * 0.2));
     const ring = new Float32Array(flushSamples + 4096);
     let ringLen = 0;
 
     proc.onaudioprocess = (ev) => {
       if (stopped) return;
-      const track = stream.getAudioTracks()[0];
-      if (!track || track.readyState !== 'live' || !track.enabled) {
+      if (capturedTrack.readyState !== 'live' || !capturedTrack.enabled) {
         ringLen = 0;
+        inSpeech = false;
+        preSpeechChunk = null;
+        onLevel?.(0);
         return;
       }
       const ch = ev.inputBuffer.getChannelData(0);
@@ -536,13 +717,38 @@ export function startMulawVoiceCapture(
       if (ringLen >= flushSamples) {
         const slice = ring.subarray(0, ringLen);
         const now = Date.now();
-        const threshold = now < hangoverUntil ? 0 : 0.0055;
-        const encoded = encodeMulawChunk(slice, rate, 8000, threshold);
+        // Always encode with threshold=0 so we get exact RMS & can save pre-speech look-back chunk
+        const encoded = encodeMulawChunk(slice, rate, 8000, 0);
         ringLen = 0;
-        if (encoded) {
-          if (encoded.rms >= 0.0055) hangoverUntil = now + 320;
+        if (!encoded) return;
+
+        onLevel?.(Math.min(100, Math.round(encoded.rms * 380)));
+
+        // Gentle adaptive threshold bounded strictly to [0.0022, 0.0055] so soft voices still pass
+        const openGate = Math.max(0.0022, Math.min(0.0055, noiseFloor * 1.9));
+        const isLoud = encoded.rms >= openGate;
+
+        if (isLoud) {
+          hangoverUntil = now + 950;
+          if (!inSpeech && preSpeechChunk) {
+            // Flush the 200ms chunk right before speech started -> never cuts off first consonant!
+            seq++;
+            onChunk({ pcm: preSpeechChunk.pcm, sampleRate: preSpeechChunk.sampleRate, seq });
+            preSpeechChunk = null;
+          }
+          inSpeech = true;
           seq++;
           onChunk({ pcm: encoded.pcm, sampleRate: encoded.sampleRate, seq });
+        } else if (now < hangoverUntil) {
+          // Hold gate open for 950ms between words so sentences sound completely continuous!
+          seq++;
+          onChunk({ pcm: encoded.pcm, sampleRate: encoded.sampleRate, seq });
+        } else {
+          inSpeech = false;
+          // Track ambient noise floor slowly during silence
+          noiseFloor = noiseFloor * 0.92 + Math.min(0.004, encoded.rms) * 0.08;
+          // Keep last quiet chunk as look-back only if it isn't pure digital zero
+          preSpeechChunk = encoded.rms > 0.0002 ? { pcm: encoded.pcm, sampleRate: encoded.sampleRate } : null;
         }
       }
     };
@@ -556,6 +762,7 @@ export function startMulawVoiceCapture(
 
   return () => {
     stopped = true;
+    if (resumeTimer) clearInterval(resumeTimer);
     try { proc?.disconnect(); } catch {}
     try { src?.disconnect(); } catch {}
     try { muteGain?.disconnect(); } catch {}

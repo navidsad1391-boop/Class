@@ -163,13 +163,13 @@ function buildSeedDB(): StaticDB {
       company_name: 'فناوری آموزش هوشمند نویدکلاس',
       company_national_id: '14009876543',
       company_address: 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۴',
-      plan_id: 'edu-monthly-100',
-      plan_name: 'پکیج ماهانه ۱۰۰ کاربره',
+      plan_id: 'edu-monthly-1000',
+      plan_name: 'پکیج ماهانه ۱۰۰۰ کاربره سازمانی',
       plan_type: 'monthly',
-      max_concurrent_users: 100,
-      max_cameras_edu: 4,
+      max_concurrent_users: 1000,
+      max_cameras_edu: 6,
       max_cameras_vc: 20,
-      max_rooms: 500,
+      max_rooms: 1000,
       plan_expires_at: futureIso(90),
       recording_quota_hours: 60,
       recording_used_seconds: 1840,
@@ -300,6 +300,12 @@ function loadDB(): StaticDB {
     if (raw) {
       const parsed = JSON.parse(raw) as StaticDB;
       if (parsed && Array.isArray(parsed.rooms) && Array.isArray(parsed.users) && parsed.org) {
+        if (parsed.org.plan_id === 'edu-monthly-100' && (parsed.org.max_concurrent_users || 0) <= 100) {
+          parsed.org.plan_id = 'edu-monthly-1000';
+          parsed.org.plan_name = 'پکیج ماهانه ۱۰۰۰ کاربره سازمانی';
+          parsed.org.max_concurrent_users = 1000;
+          parsed.org.max_rooms = Math.max(1000, parsed.org.max_rooms || 1000);
+        }
         return parsed;
       }
     }

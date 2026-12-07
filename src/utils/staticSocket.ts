@@ -1146,7 +1146,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     const env: WireEnvelope = { mid: `${id}_${randomId(8)}`, from: id, ev, d };
     if (to) env.to = to;
     seenMids.add(env.mid);
-    if (seenMids.size > 1200) {
+    if (seenMids.size > 4000) {
       const first = seenMids.values().next().value;
       if (first) seenMids.delete(first);
     }
@@ -1843,6 +1843,60 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
         break;
       }
+      case 'mod:revoke-all-perms': {
+        const sender = peers.get(env.from)?.p;
+        if (!sender || !isMod(sender)) return;
+        if (permRequests.length > 0) {
+          permRequests = [];
+          trigger('perm:requests-updated', { requests: [] });
+        }
+        if (boardAllowAll) {
+          boardAllowAll = false;
+          trigger('wb:config', { allowAll: false });
+        }
+        if (!isMod(self)) {
+          const wasMic = self.micOn;
+          const wasCam = self.camOn;
+          const wasScreen = self.screenOn;
+          const hadAny =
+            self.canMic ||
+            self.canCam ||
+            self.canBoard ||
+            self.canScreen ||
+            wasMic ||
+            wasCam ||
+            wasScreen ||
+            self.handRaised;
+          if (hadAny) {
+            self.canMic = false;
+            self.canCam = false;
+            self.canBoard = false;
+            self.canScreen = false;
+            self.micOn = false;
+            self.camOn = false;
+            self.screenOn = false;
+            self.handRaised = false;
+            if (wasMic) trigger('mod:force-media', { kind: 'mic', enabled: false });
+            if (wasCam) trigger('mod:force-media', { kind: 'cam', enabled: false });
+            if (wasScreen) trigger('mod:force-media', { kind: 'screen', enabled: false });
+            sendWire('p:update', { participant: self });
+          }
+        }
+        for (const entry of peers.values()) {
+          if (!isMod(entry.p)) {
+            entry.p.canMic = false;
+            entry.p.canCam = false;
+            entry.p.canBoard = false;
+            entry.p.canScreen = false;
+            entry.p.micOn = false;
+            entry.p.camOn = false;
+            entry.p.screenOn = false;
+            entry.p.handRaised = false;
+          }
+        }
+        trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
+        break;
+      }
       case 'mod:kick': {
         const sender = peers.get(env.from)?.p;
         if (!sender || !isMod(sender)) return;
@@ -2298,8 +2352,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
           announcePresence(true);
 
           if (!heartbeatTimer) {
+            let hbTick = 0;
             heartbeatTimer = window.setInterval(() => {
               if (!self) return;
+              hbTick++;
+              // Adaptive heartbeat cadence in crowded rooms (>12 peers) to prevent relay storms!
+              const skipMod = peers.size > 30 ? 3 : peers.size > 12 ? 2 : 1;
+              if (!isMod(self) && skipMod > 1 && hbTick % skipMod !== 0) return;
               const hb: Record<string, unknown> = {
                 participant: self,
                 relays: getConnectedChannelKeys(),
@@ -2315,9 +2374,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
           if (!pruneTimer) {
             pruneTimer = window.setInterval(() => {
               const now = Date.now();
+              // Match adaptive heartbeat window so quiet students in large rooms never falsely drop!
+              const staleAfterMs = peers.size > 30 ? 58_000 : peers.size > 12 ? 42_000 : 26_000;
               let changed = false;
               for (const [sid, entry] of peers.entries()) {
-                if (now - entry.lastSeen > 26_000) {
+                if (now - entry.lastSeen > staleAfterMs) {
                   peers.delete(sid);
                   activeFallbackSubs.delete(sid);
                   peerRelays.delete(sid);
@@ -3013,6 +3074,41 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'mod:mute-all': {
           if (!isMod(self)) return;
           sendWire('mod:mute-all', {});
+          break;
+        }
+
+        case 'mod:revoke-all-perms': {
+          if (!isMod(self)) {
+            ack?.({ ok: false });
+            return;
+          }
+          let revokedCount = 0;
+          for (const entry of peers.values()) {
+            const p = entry.p;
+            if (isMod(p)) continue;
+            if (p.canMic || p.canCam || p.canBoard || p.canScreen || p.micOn || p.camOn || p.screenOn || p.handRaised) {
+              revokedCount++;
+              p.canMic = false;
+              p.canCam = false;
+              p.canBoard = false;
+              p.canScreen = false;
+              p.micOn = false;
+              p.camOn = false;
+              p.screenOn = false;
+              p.handRaised = false;
+            }
+          }
+          if (boardAllowAll) {
+            boardAllowAll = false;
+            trigger('wb:config', { allowAll: false });
+          }
+          if (permRequests.length > 0) {
+            permRequests = [];
+            trigger('perm:requests-updated', { requests: [] });
+          }
+          sendWire('mod:revoke-all-perms', {});
+          trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
+          ack?.({ ok: true, count: revokedCount });
           break;
         }
 

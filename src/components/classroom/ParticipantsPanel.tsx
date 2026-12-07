@@ -58,6 +58,7 @@ interface Props {
     notify?: boolean;
   }) => void;
   onMuteAll: () => void;
+  onRevokeAllPerms?: () => void;
   onKick: (socketId: string) => void;
   onStartPrivateChat: (p: LiveParticipant) => void;
   onExportAttendance: () => void;
@@ -93,6 +94,7 @@ export function ParticipantsPanel({
   onRespondPermission,
   onUpdateUser,
   onMuteAll,
+  onRevokeAllPerms,
   onKick,
   onStartPrivateChat,
   onExportAttendance,
@@ -101,19 +103,39 @@ export function ParticipantsPanel({
 }: Props) {
   const [hideStudentNames, setHideStudentNames] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(40);
 
-  const pendingSet = new Set(permRequests.map((r) => r.socketId));
+  const pendingSet = useMemo(() => new Set(permRequests.map((r) => r.socketId)), [permRequests]);
+  const activeGranted = useMemo(
+    () =>
+      participants.filter(
+        (p) =>
+          p.role !== 'host' &&
+          p.role !== 'operator' &&
+          (p.canMic || p.canCam || p.canBoard || p.canScreen || p.micOn || p.camOn || p.screenOn)
+      ),
+    [participants]
+  );
   const sorted = useMemo(
     () =>
       [...participants].sort((a, b) => {
         const aPend = pendingSet.has(a.socketId);
         const bPend = pendingSet.has(b.socketId);
         if (aPend !== bPend) return aPend ? -1 : 1;
+        const aGranted =
+          a.role !== 'host' &&
+          a.role !== 'operator' &&
+          (a.canMic || a.canCam || a.canBoard || a.canScreen || a.micOn || a.camOn || a.screenOn);
+        const bGranted =
+          b.role !== 'host' &&
+          b.role !== 'operator' &&
+          (b.canMic || b.canCam || b.canBoard || b.canScreen || b.micOn || b.camOn || b.screenOn);
+        if (aGranted !== bGranted) return aGranted ? -1 : 1;
         if (a.handRaised !== b.handRaised) return a.handRaised ? -1 : 1;
         const rank: Record<RoomRole, number> = { host: 0, operator: 1, presenter: 2, participant: 3, guest: 4 };
         return rank[a.role] - rank[b.role];
       }),
-    [participants, permRequests]
+    [participants, pendingSet]
   );
 
   // Stable anonymous labels (شرکت‌کننده ۱، ۲...) so teacher never sees student names unless toggled ON
@@ -315,8 +337,101 @@ export function ParticipantsPanel({
         </div>
       )}
 
+      {/* Always-pinned Active Permissions strip — never get lost searching who has mic/cam/board/screen! */}
+      {isModerator && activeGranted.length > 0 && (
+        <div className="p-2 border-b border-emerald-500/30 bg-emerald-500/10 space-y-1.5 max-h-44 overflow-y-auto shrink-0">
+          <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
+            <span className="font-extrabold text-emerald-300 flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              دارای دسترسی فعال ({toFaDigits(activeGranted.length)})
+            </span>
+            {onRevokeAllPerms && (
+              <button
+                type="button"
+                onClick={onRevokeAllPerms}
+                className="px-2 py-0.5 rounded-md bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 border border-rose-400/40 font-extrabold text-[9.5px] cursor-pointer"
+                title="قطع دسترسی صدا، دوربین، تخته و صفحه برای همه دانش‌آموزان"
+              >
+                بستن همه
+              </button>
+            )}
+          </div>
+          {activeGranted.map((u) => (
+            <div
+              key={`ag_${u.socketId}`}
+              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-slate-950/60 border border-emerald-400/25"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] font-bold text-white truncate">{getDisplayName(u)}</div>
+                <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                  {(u.canMic || u.micOn) && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUser({ targetSocketId: u.socketId, canMic: false, forceMute: true })}
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/25 hover:bg-rose-500/35 text-emerald-100 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
+                      title="کلیک برای قطع دسترسی صدا"
+                    >
+                      <Mic className="w-2.5 h-2.5" /> صدا ×
+                    </button>
+                  )}
+                  {(u.canCam || u.camOn) && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUser({ targetSocketId: u.socketId, canCam: false, forceCamOff: true })}
+                      className="px-1.5 py-0.5 rounded bg-cyan-500/25 hover:bg-rose-500/35 text-cyan-100 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
+                      title="کلیک برای قطع دسترسی دوربین"
+                    >
+                      <Video className="w-2.5 h-2.5" /> دوربین ×
+                    </button>
+                  )}
+                  {u.canBoard && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUser({ targetSocketId: u.socketId, canBoard: false })}
+                      className="px-1.5 py-0.5 rounded bg-violet-500/25 hover:bg-rose-500/35 text-violet-100 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
+                      title="کلیک برای قطع دسترسی تخته"
+                    >
+                      <PenTool className="w-2.5 h-2.5" /> تخته ×
+                    </button>
+                  )}
+                  {(u.canScreen || u.screenOn) && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUser({ targetSocketId: u.socketId, canScreen: false })}
+                      className="px-1.5 py-0.5 rounded bg-amber-500/25 hover:bg-rose-500/35 text-amber-100 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
+                      title="کلیک برای قطع اشتراک صفحه"
+                    >
+                      <Monitor className="w-2.5 h-2.5" /> صفحه ×
+                    </button>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateUser({
+                    targetSocketId: u.socketId,
+                    canMic: false,
+                    canCam: false,
+                    canBoard: false,
+                    canScreen: false,
+                    forceMute: true,
+                    forceCamOff: true,
+                    lowerHand: true,
+                  })
+                }
+                className="px-2 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/45 text-rose-100 border border-rose-400/40 text-[9.5px] font-extrabold shrink-0 cursor-pointer"
+                title="قطع همه دسترسی‌های این کاربر"
+              >
+                قطع
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs min-h-0">
-        {filtered.map((p) => {
+        {filtered.slice(0, visibleLimit).map((p) => {
           const isMe = p.socketId === selfSocketId;
           const isPending = pendingSet.has(p.socketId);
           const isStudentRole = p.role === 'guest' || p.role === 'participant';
@@ -648,6 +763,16 @@ export function ParticipantsPanel({
             </div>
           );
         })}
+        {filtered.length > visibleLimit && (
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((n) => n + 40)}
+            className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300 cursor-pointer"
+          >
+            نمایش {toFaDigits(Math.min(40, filtered.length - visibleLimit))} نفر بعدی (باقیمانده:{' '}
+            {toFaDigits(filtered.length - visibleLimit)})
+          </button>
+        )}
       </div>
 
       <div className="px-3 py-2 border-t border-white/10 text-[10px] text-slate-400 bg-black/20">
