@@ -16,8 +16,15 @@ import {
   X,
   ExternalLink,
   Settings,
+  Smartphone,
+  Download,
 } from 'lucide-react';
 import { apiFetch, buildAppUrl, buildRoomShareUrl } from '../../utils/api';
+import {
+  ANDROID_APK_DOWNLOAD_URL,
+  ANDROID_APP_SOURCE_URL,
+  openCurrentRoomInAndroidApp,
+} from '../../utils/screenCapture';
 import type { Room } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import { formatDateFa, formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../../utils/format';
@@ -245,12 +252,41 @@ export function RoomsTab() {
             </p>
           )}
         </div>
-        <button
-          onClick={openCreate}
-          className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={ANDROID_APK_DOWNLOAD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="برنامه اندروید مدرس (سامسونگ/شیائومی) برای اشتراک زنده صفحه مثل AnyDesk — دانش‌آموزان نیاز به نصب ندارند"
+            className="px-3.5 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-200 border border-violet-400/40 text-xs font-bold flex items-center gap-1.5 transition"
+          >
+            <Download className="w-4 h-4" /> برنامه اندروید مدرس (APK)
+          </a>
+          <button
+            onClick={openCreate}
+            className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> ساخت اتاق جدید
+          </button>
+        </div>
+      </div>
+
+      {/* Concise 2-mode teacher reminder (Website on Laptop vs Optional Android APK for phone screen sharing) */}
+      <div className="p-3.5 rounded-2xl border border-violet-400/25 bg-violet-500/5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Smartphone className="w-4 h-4 text-violet-400 shrink-0" />
+          <p className="text-slate-600 dark:text-slate-300 leading-5">
+            <b>دو حالت مدرس:</b> با لپ‌تاپ مستقیم از <b>همین سایت</b> صفحه را پخش کنید؛ با گوشی سامسونگ/شیائومی در صورت نیاز به اشتراک کل صفحه (مثل AnyDesk) از <b>برنامه اندروید (APK)</b> وارد شوید. <span className="text-emerald-600 dark:text-emerald-300 font-semibold">(دانش‌آموزان بدون نصب برنامه با سایت وارد می‌شوند.)</span>
+          </p>
+        </div>
+        <a
+          href={ANDROID_APP_SOURCE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[11px] font-bold text-violet-500 dark:text-violet-300 hover:underline shrink-0"
         >
-          <Plus className="w-4 h-4" /> ساخت اتاق جدید
-        </button>
+          پروژه و راهنمای ساخت APK ←
+        </a>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -302,12 +338,25 @@ export function RoomsTab() {
               </div>
 
               <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <Link
-                  to={`/room/${r.slug}?auto=1`}
-                  className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" /> ورود به اتاق
-                </Link>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Link
+                    to={`/room/${r.slug}?auto=1`}
+                    className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> ورود (سایت)
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = openCurrentRoomInAndroidApp(shareUrl);
+                      toast(res.message, res.ok ? 'success' : 'info');
+                    }}
+                    title="باز کردن مستقیم این اتاق در برنامه اندروید مدرس (برای اشتراک صفحه گوشی)"
+                    className="px-2.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-violet-600 dark:text-violet-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" /> برنامه
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-1">
                   <button

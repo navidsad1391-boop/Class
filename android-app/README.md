@@ -1,16 +1,26 @@
-# NavidClass Android App (پخش زنده صفحه سامسونگ و شیائومی مثل AnyDesk)
+# NavidClass Android App — نسخه اندروید مدرس (مثل AnyDesk)
 
-پنجرهٔ سیستمی **«آیا اجازه ضبط یا ارسال نمایشگر می‌دهید؟ / شروع اکنون»** در اپلیکیشن‌هایی مثل **AnyDesk**، **Zoom** و **Google Meet** از API بومی اندروید (`MediaProjectionManager` + `VirtualDisplay` + `foregroundServiceType="mediaProjection"`) استفاده می‌کند. مرورگرهای وب اندروید (`Chrome`, `Samsung Internet`, `Mi Browser`, `Firefox`) به هیچ وب‌سایتی اجازهٔ فراخوانی مستقیم این مجوز را نمی‌دهند.
+مدرس در **NavidClass** دو حالت کاملاً هماهنگ دارد:
+1. **لپ‌تاپ / کامپیوتر (یا گوشی بدون اشتراک صفحه):** مستقیم از سایت وارد شوید (`https://navidsad1391-boop.github.io/Class/`).
+2. **گوشی سامسونگ / شیائومی با اشتراک زنده کل صفحه:** این اپلیکیشن اندروید (APK) را نصب کنید. هر زمان روی دکمهٔ **«آینه صفحه»** بزنید، دقیقاً همان پنجرهٔ سیستمی **AnyDesk** (*«آیا اجازه ضبط یا ارسال نمایشگر می‌دهید؟ / شروع اکنون»*) باز می‌شود و حتی هنگام رفتن به تلگرام، شاد، واتساپ، گالری یا PDF صفحهٔ گوشی زنده پخش می‌شود.
 
-این پوشه یک پروژهٔ **کامل و آمادهٔ بیلد Android Studio / Gradle** است که سایت `https://navidsad1391-boop.github.io/Class/` را باز می‌کند و با لمس دکمهٔ **«آینه صفحه»** دقیقاً همان پنجرهٔ AnyDesk را نمایش می‌دهد و کل صفحهٔ گوشی (حتی هنگام رفتن به تلگرام، شاد، واتساپ، گالری و PDF) را به‌صورت زنده در کلاس پخش می‌کند.
+> **دانش‌آموزان و مهمان‌ها** هیچ نیازی به نصب برنامه ندارند و همیشه با همان لینک سایت وارد می‌شوند.
 
-## ساخت فایل APK در Android Studio (یک‌مرحله‌ای)
+---
+
+## قابلیت‌های نسخه اندروید
+- اتصال مستقیم به همان کلاس، چت، تخته سفید و لیست دانش‌آموزان سایت (هر آپدیت سایت خودکار داخل برنامه می‌آید).
+- **باز کردن ۱-کلیکی کلاس از سایت (`navidclass://open?url=...`)** و پشتیبانی از باز کردن مستقیم لینک‌های کلاس.
+- **پخش زنده در پس‌زمینه:** با زدن دکمه Back هنگام اشتراک صفحه، برنامه به‌جای بسته شدن minimize می‌شود و `MediaProjection` + `VirtualDisplay` + `PARTIAL_WAKE_LOCK` به پخش ادامه می‌دهند.
+- پشتیبانی از چرخش **عمودی / افقی**، آپلود فایل **PDF / Word / عکس**، دانلود **CSV حضور و غیاب**، و دکمهٔ **«توقف پخش»** داخل نوتیفیکیشن اندروید.
+
+---
+
+## روش ۱: ساخت خودکار و رایگان APK در GitHub (بدون نصب Android Studio)
+1. در مخزن GitHub، فایل `android-app/github-actions-build-apk.yml` را در مسیر `.github/workflows/build-android-apk.yml` ذخیره کنید (یا از تب **Actions** آن را اجرا کنید).
+2. حدود ۲ دقیقه بعد، فایل آمادهٔ نصب **`NavidClass-Android.apk`** خودکار در بخش **Releases** منتشر می‌شود و دکمهٔ **«دانلود برنامه اندروید مدرس (APK)»** داخل سایت هم مستقیم آن را دانلود می‌کند.
+
+## روش ۲: ساخت در Android Studio روی کامپیوتر
 1. پوشهٔ `android-app` را در **Android Studio** باز کنید (Android SDK 35 + Java 17).
-2. از منوی بالا بزنید: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-3. فایل خروجی در مسیر زیر ساخته می‌شود و روی همه گوشی‌های **سامسونگ، شیائومی و اندروید ۸ تا ۱۵** قابل نصب است:
-   `android-app/app/build/outputs/apk/debug/app-debug.apk`
-
-## ساختار
-- `app/src/main/AndroidManifest.xml` — مجوزهای `FOREGROUND_SERVICE_MEDIA_PROJECTION`، دوربین، میکروفون، اعلان و اینترنت.
-- `app/src/main/java/ir/navidclass/app/MainActivity.kt` — نمایش پنجرهٔ مجوز سیستمی `MediaProjection` و پل `window.NavidClassAndroid`.
-- `app/src/main/java/ir/navidclass/app/ScreenCaptureService.kt` — سرویس پس‌زمینه واقعی (`VirtualDisplay` + `ImageReader`) با ارسال زنده فریم به سایت و دکمهٔ «توقف» در نوتیفیکیشن.
+2. بزنید: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+3. فایل خروجی: `android-app/app/build/outputs/apk/debug/app-debug.apk`
