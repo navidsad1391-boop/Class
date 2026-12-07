@@ -21,6 +21,9 @@ import {
   CheckCircle2,
   ZoomIn,
   ZoomOut,
+  Copy,
+  Check,
+  Laptop,
 } from 'lucide-react';
 import { toFaDigits } from '../../utils/format';
 
@@ -34,6 +37,8 @@ export interface PhoneCastSlide {
 
 interface ModalProps {
   canNativeDisplayMedia: boolean;
+  /** Optional direct room URL with ?cast=1 for teacher to share live screen from a laptop / second device */
+  companionCastUrl?: string;
   onClose: () => void;
   onNativeScreenShare: () => void;
   onStartPhoneSlidesCast: (slides: PhoneCastSlide[]) => void;
@@ -92,6 +97,7 @@ export async function loadPhoneCastFiles(fileList: FileList | File[]): Promise<P
 
 export function PhoneScreenCastModal({
   canNativeDisplayMedia,
+  companionCastUrl,
   onClose,
   onNativeScreenShare,
   onStartPhoneSlidesCast,
@@ -104,6 +110,15 @@ export function PhoneScreenCastModal({
   const [webOpen, setWebOpen] = useState(false);
   const [webInput, setWebInput] = useState('');
   const [loadingImgs, setLoadingImgs] = useState(false);
+  const [copiedCast, setCopiedCast] = useState(false);
+
+  const copyCompanionLink = () => {
+    if (!companionCastUrl) return;
+    navigator.clipboard?.writeText(companionCastUrl).then(() => {
+      setCopiedCast(true);
+      window.setTimeout(() => setCopiedCast(false), 2500);
+    }).catch(() => {});
+  };
 
   const pickScreenshots = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -161,31 +176,94 @@ export function PhoneScreenCastModal({
         </div>
 
         <div className="space-y-2">
-          {/* Native OS screen capture when supported (Desktop, iOS 27+, enabled mobile browsers) */}
-          {canNativeDisplayMedia && (
+          {/* 1. LIVE Native OS Screen Capture (Laptop, Desktop, iOS Safari 27+, enabled mobile browsers!) */}
+          {canNativeDisplayMedia ? (
             <button
               type="button"
               onClick={onNativeScreenShare}
-              className="w-full p-3 rounded-2xl bg-gradient-to-l from-violet-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black flex items-center gap-3 text-right cursor-pointer shadow-lg"
+              className="w-full p-3.5 rounded-2xl bg-gradient-to-l from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-black flex items-center gap-3 text-right cursor-pointer shadow-lg"
             >
-              <Monitor className="w-5 h-5 shrink-0" />
-              <div>
-                <div className="text-xs font-black">اشتراک مستقیم کل صفحه / تب مرورگر</div>
-                <div className="text-[10px] opacity-85 font-bold">ضبط زنده کامل صفحه نمایش همراه با صدا</div>
+              <Monitor className="w-6 h-6 shrink-0" />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-black flex items-center gap-1.5">
+                  پخش زنده کل صفحه نمایش / پنجره / تب
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/20 text-[9px]">زنده 🔴</span>
+                </div>
+                <div className="text-[10px] opacity-85 font-bold">
+                  انتقال لحظه‌ای و زنده صفحه (همراه با صدا) برای همه دانش‌آموزان
+                </div>
               </div>
             </button>
+          ) : (
+            /* Companion Live Screen Broadcast for Android Chrome / Firefox where OS blocks getDisplayMedia inside web tabs */
+            <div className="p-3 rounded-2xl bg-gradient-to-l from-emerald-500/15 to-cyan-500/15 border border-cyan-400/40 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <Laptop className="w-5 h-5 text-cyan-300 shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-black text-white">پخش زنده مستقیم صفحه (لپ‌تاپ / دستگاه دوم / مرورگر پشتیبان)</div>
+                  <div className="text-[10px] text-slate-200/90 leading-4 mt-0.5">
+                    مرورگر فعلی این گوشی اجازه ضبط زنده خارج از مرورگر را نمی‌دهد (محدودیت سیستم‌عامل اندروید/iOS). می‌توانید با یک کلیک لینک زیر را در <b>لپ‌تاپ</b> باز کنید تا صفحه زنده پخش شود یا دوربین زنده گوشی را روی صحنه بیاورید:
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {companionCastUrl && (
+                  <button
+                    type="button"
+                    onClick={copyCompanionLink}
+                    className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedCast ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedCast ? 'لینک اشتراک زنده کپی شد ✓' : 'کپی لینک اشتراک زنده برای لپ‌تاپ'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenQrInvite}
+                  className="py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-[10.5px] flex items-center gap-1 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5 text-cyan-300" /> QR کد
+                </button>
+              </div>
+            </div>
           )}
 
-          {/* Live Phone Screenshot / Gallery Cast with real-time glowing touch cursor & drawing! */}
-          <label className="w-full p-3 rounded-2xl bg-gradient-to-l from-cyan-500 to-emerald-500 hover:brightness-110 text-slate-950 font-black flex items-center gap-3 text-right cursor-pointer shadow-lg">
-            <Smartphone className="w-5 h-5 shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-black flex items-center gap-1.5">
-                {loadingImgs ? 'در حال آماده‌سازی...' : 'پخش زنده صفحه گوشی (اسکرین‌شات / عکس)'}
-                <span className="px-1.5 py-0.5 rounded-md bg-slate-950/20 text-[9px]">جدید ✨</span>
+          {/* 2. LIVE Rear & Front full-stage camera broadcast (works live on EVERY phone & laptop!) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onShareCameraAsStage('environment')}
+              className="p-3 rounded-2xl bg-gradient-to-l from-cyan-500/20 to-emerald-500/20 hover:brightness-125 border border-cyan-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
+            >
+              <Camera className="w-5 h-5 shrink-0 text-cyan-300" />
+              <div>
+                <div className="text-[11px] font-black">پخش زنده دوربین پشت 🔴</div>
+                <div className="text-[9.5px] text-slate-300">نمایش زنده جزوه، کتاب، تخته یا صفحه گوشی دوم</div>
               </div>
-              <div className="text-[10px] opacity-85 font-bold">
-                ۱ یا چند اسکرین‌شات انتخاب کنید — با اشاره‌گر قرمز لمسی، زوم و خط‌کشیدن زنده برای همه پخش می‌شود!
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onShareCameraAsStage('user')}
+              className="p-3 rounded-2xl bg-white/[0.06] hover:bg-emerald-500/15 border border-white/15 hover:border-emerald-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
+            >
+              <Video className="w-5 h-5 shrink-0 text-emerald-300" />
+              <div>
+                <div className="text-[11px] font-black">پخش زنده دوربین جلو 🔴</div>
+                <div className="text-[9.5px] text-slate-300">تصویر زنده تمام‌صفحه برگزارکننده</div>
+              </div>
+            </button>
+          </div>
+
+          {/* 3. Live Phone Screen Canvas (multiple screenshots with real-time glowing touch cursor & drawing) */}
+          <label className="w-full p-2.5 rounded-2xl bg-white/[0.06] hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/40 text-white font-bold flex items-center gap-3 text-right cursor-pointer transition">
+            <Smartphone className="w-5 h-5 shrink-0 text-cyan-300" />
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-bold">
+                {loadingImgs ? 'در حال آماده‌سازی...' : 'ارائه زنده روی اسکرین‌شات‌های گوشی (با اشاره‌گر لمسی)'}
+              </div>
+              <div className="text-[10px] text-slate-400">
+                چند تصویر از برنامه گوشی انتخاب کنید و با نشانگر قرمز، زوم و خط‌کشیدن زنده توضیح دهید
               </div>
             </div>
             <input
@@ -196,33 +274,6 @@ export function PhoneScreenCastModal({
               className="hidden"
             />
           </label>
-
-          {/* Rear & Front full-stage camera share */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onShareCameraAsStage('environment')}
-              className="p-3 rounded-2xl bg-white/[0.06] hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
-            >
-              <Camera className="w-5 h-5 shrink-0 text-cyan-300" />
-              <div>
-                <div className="text-[11px] font-black">دوربین پشت تمام‌صفحه</div>
-                <div className="text-[9.5px] text-slate-400">نمایش جزوه، کتاب، گوشی دوم</div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onShareCameraAsStage('user')}
-              className="p-3 rounded-2xl bg-white/[0.06] hover:bg-cyan-500/15 border border-white/15 hover:border-cyan-400/40 text-white font-bold flex items-center gap-2.5 text-right cursor-pointer transition"
-            >
-              <Video className="w-5 h-5 shrink-0 text-emerald-300" />
-              <div>
-                <div className="text-[11px] font-black">دوربین جلو تمام‌صفحه</div>
-                <div className="text-[9.5px] text-slate-400">پخش بزرگ روی صحنه اصلی</div>
-              </div>
-            </button>
-          </div>
 
           {/* Live Web Page / Educational Link Share */}
           {!webOpen ? (

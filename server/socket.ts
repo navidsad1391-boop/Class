@@ -21,6 +21,7 @@ export interface LiveParticipant {
   canCam: boolean;
   canBoard: boolean;
   canScreen: boolean;
+  stageBlocked?: boolean;
   joinedAt: number;
 }
 
@@ -168,6 +169,9 @@ export interface LiveRoomState {
   maxCameras: number;
   recordingEnabled: boolean;
   chatLocked: boolean;
+  /** When true (set exclusively by host), ONLY host can appear on camera/screen/stage — even admins/operators are blocked! */
+  hostOnlyStage: boolean;
+  prevStageMode?: SlideState['mode'];
   boardAllowAll: boolean;
   wbPage: number;
   wbTotalPages: number;
@@ -238,6 +242,7 @@ function getOrCreateLiveRoom(row: {
       maxCameras: row.max_cameras,
       recordingEnabled: row.recording_enabled === 1,
       chatLocked: row.chat_locked === 1,
+      hostOnlyStage: false,
       boardAllowAll: false,
       wbPage: 1,
       wbTotalPages: 3,
@@ -461,7 +466,17 @@ export function setupSocketIO(io: Server) {
             email = authUser.email;
             avatarColor = authUser.avatar_color || '#06b6d4';
 
-            if (authUser.id === roomRow.owner_id || authUser.role === 'admin') {
+            const hasDedicatedTeacher = Boolean(
+              (roomRow as unknown as { teacher_username?: string | null }).teacher_username
+            );
+            const existingHost = liveRooms.get(roomRow.slug)
+              ? [...liveRooms.get(roomRow.slug)!.participants.values()].some((u) => u.role === 'host')
+              : false;
+            const isAdminVisiting = authUser.role === 'admin' && (hasDedicatedTeacher || existingHost || authUser.id !== roomRow.owner_id);
+            if (isAdminVisiting) {
+              // Admins visiting a teacher's room enter as operator so the teacher (host) stays in control of stage access!
+              role = 'operator';
+            } else if (authUser.id === roomRow.owner_id) {
               role = 'host';
             } else {
               const memberRow = db
@@ -564,6 +579,7 @@ export function setupSocketIO(io: Server) {
               maxCameras: room.maxCameras,
               recordingEnabled: room.recordingEnabled,
               chatLocked: room.chatLocked,
+              hostOnlyStage: room.hostOnlyStage,
               boardAllowAll: room.boardAllowAll,
               classStarted: room.classStarted,
               classStartedAt: room.classStartedAt,
@@ -614,13 +630,17 @@ export function setupSocketIO(io: Server) {
         if (!p) return;
 
         if (payload.kind === 'mic') {
-          if (payload.enabled && !p.canMic && !isModerator(p.role)) {
+          if (payload.enabled && p.role !== 'host' && !p.canMic) {
             ack?.({ ok: false, error: 'دسترسی میکروفون برای شما فعال نیست. دست خود را بالا ببرید.' });
             return;
           }
           p.micOn = payload.enabled;
         } else if (payload.kind === 'cam') {
-          if (payload.enabled && !p.canCam && !isModerator(p.role)) {
+          if (payload.enabled && p.role !== 'host' && (room.hostOnlyStage || p.stageBlocked)) {
+            ack?.({ ok: false, error: 'برگزارکننده دسترسی آمدن روی صفحه را بسته است.' });
+            return;
+          }
+          if (payload.enabled && p.role !== 'host' && !p.canCam) {
             ack?.({ ok: false, error: 'دسترسی دوربین برای شما فعال نیست.' });
             return;
           }
@@ -636,7 +656,11 @@ export function setupSocketIO(io: Server) {
           }
           p.camOn = payload.enabled;
         } else if (payload.kind === 'screen') {
-          if (payload.enabled && !p.canScreen && !isModerator(p.role)) {
+          if (payload.enabled && p.role !== 'host' && (room.hostOnlyStage || p.stageBlocked)) {
+            ack?.({ ok: false, error: 'برگزارکننده دسترسی آمدن روی صفحه را بسته است.' });
+            return;
+          }
+          if (payload.enabled && p.role !== 'host' && !p.canScreen) {
             ack?.({ ok: false, error: 'دسترسی اشتراک‌گذاری صفحه برای شما فعال نیست.' });
             return;
           }
@@ -658,9 +682,10 @@ export function setupSocketIO(io: Server) {
           participants: serializeParticipants(room),
           activeVideos,
         });
-        // Auto-sync students' active stage whenever a presenter/host starts or stops sharing screen/phone!
-        if (payload.kind === 'screen' && canPresent(p.role)) {
+        // Auto-sync students' active stage whenever an allowed presenter/host starts or stops sharing screen/phone!
+        if (payload.kind === 'screen' && canPresent(p.role) && (p.role === 'host' || (!room.hostOnlyStage && !p.stageBlocked))) {
           if (payload.enabled) {
+            if (room.slide.mode !== 'screen') room.prevStageMode = room.slide.mode;
             room.slide = {
               ...room.slide,
               mode: 'screen',
@@ -673,10 +698,16 @@ export function setupSocketIO(io: Server) {
           } else if (room.slide.mode === 'screen') {
             const anyOtherScreen = [...room.participants.values()].some((u) => u.screenOn);
             if (!anyOtherScreen) {
+              const restoreMode =
+                room.prevStageMode && room.prevStageMode !== 'screen'
+                  ? room.prevStageMode
+                  : room.slide.fileUrl
+                    ? 'slides'
+                    : 'whiteboard';
               room.slide = {
                 ...room.slide,
-                mode: room.slide.fileUrl ? 'slides' : 'whiteboard',
-                layout: 'stage',
+                mode: restoreMode,
+                layout: restoreMode === 'gallery' ? 'gallery' : 'stage',
                 updatedBy: p.name,
                 syncSeq: (room.slide.syncSeq || 0) + 1,
               };
@@ -1378,16 +1409,44 @@ export function setupSocketIO(io: Server) {
       socket.to(currentSlug).emit('wb:laser', { socketId: socket.id, ...pos });
     });
 
+    // Real-time in-progress whiteboard stroke preview so guests see lines AS teacher draws (not only at the end!)
+    socket.on('wb:draft', (payload: { stroke: WhiteboardStroke | null }) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      const p = room?.participants.get(socket.id);
+      if (!room || !p) return;
+      if (p.role !== 'host' && p.stageBlocked) return;
+      if (!p.canBoard && !room.boardAllowAll && !canPresent(p.role)) return;
+      if (payload?.stroke?.imageData && payload.stroke.imageData.length > 260_000) return;
+      socket.volatile.to(currentSlug).emit('wb:draft', {
+        socketId: socket.id,
+        stroke: payload?.stroke
+          ? { ...payload.stroke, author: p.name, authorSocketId: socket.id }
+          : null,
+      });
+    });
+
     // Slide / PDF / Media / Unified Teacher Stage Sync (every student follows what teacher activates!)
     socket.on('slide:update', (patch: Partial<SlideState>) => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
       const p = room?.participants.get(socket.id);
       if (!room || !p || !canPresent(p.role)) return;
+      // When host locked the stage or blocked this user (including admin/operator), they cannot hijack the screen!
+      if (p.role !== 'host' && (room.hostOnlyStage || p.stageBlocked)) return;
+      // Do not allow spotlighting a blocked user or non-host while hostOnlyStage is locked
+      let safeSpotlight = patch.spotlightSocketId;
+      if (safeSpotlight) {
+        const spTarget = room.participants.get(safeSpotlight);
+        if (!spTarget || (spTarget.role !== 'host' && (room.hostOnlyStage || spTarget.stageBlocked))) {
+          safeSpotlight = null;
+        }
+      }
       const nextSeq = (room.slide.syncSeq || 0) + 1;
       room.slide = {
         ...room.slide,
         ...patch,
+        ...(patch.spotlightSocketId !== undefined ? { spotlightSocketId: safeSpotlight } : {}),
         followLock: patch.followLock !== undefined ? Boolean(patch.followLock) : room.slide.followLock !== false,
         updatedBy: p.name,
         syncSeq: nextSeq,
@@ -1406,6 +1465,7 @@ export function setupSocketIO(io: Server) {
           canCam?: boolean;
           canBoard?: boolean;
           canScreen?: boolean;
+          stageBlocked?: boolean;
           forceMute?: boolean;
           forceCamOff?: boolean;
           lowerHand?: boolean;
@@ -1423,6 +1483,14 @@ export function setupSocketIO(io: Server) {
         }
         if (target.role === 'host' && actor.role !== 'host') {
           ack?.({ ok: false, error: 'امکان تغییر سطح برگزارکننده وجود ندارد.' });
+          return;
+        }
+        if (target.role === 'operator' && actor.role !== 'host') {
+          ack?.({ ok: false, error: 'فقط برگزارکننده (مدرس) می‌تواند دسترسی ادمین/اپراتور را تغییر دهد.' });
+          return;
+        }
+        if (payload.stageBlocked !== undefined && actor.role !== 'host') {
+          ack?.({ ok: false, error: 'فقط برگزارکننده (مدرس) می‌تواند دسترسی آمدن روی صفحه را ببندد یا باز کند.' });
           return;
         }
         const prevCanMic = target.canMic;
@@ -1480,6 +1548,26 @@ export function setupSocketIO(io: Server) {
           if (!payload.canScreen && target.screenOn) {
             target.screenOn = false;
             io.to(target.socketId).emit('mod:force-media', { kind: 'screen', enabled: false });
+          }
+        }
+        if (payload.stageBlocked !== undefined) {
+          target.stageBlocked = Boolean(payload.stageBlocked);
+          if (target.stageBlocked) {
+            const wasCam = target.camOn;
+            const wasScr = target.screenOn;
+            target.canCam = false;
+            target.canScreen = false;
+            target.camOn = false;
+            target.screenOn = false;
+            if (wasCam) io.to(target.socketId).emit('mod:force-media', { kind: 'cam', enabled: false });
+            if (wasScr) io.to(target.socketId).emit('mod:force-media', { kind: 'screen', enabled: false });
+            if (room.slide.spotlightSocketId === target.socketId) {
+              room.slide = { ...room.slide, spotlightSocketId: null, syncSeq: (room.slide.syncSeq || 0) + 1 };
+              io.to(currentSlug).emit('slide:update', room.slide);
+            }
+          } else if (target.role === 'operator' || target.role === 'presenter') {
+            target.canCam = true;
+            target.canScreen = true;
           }
         }
         if (payload.forceMute) {
@@ -1568,7 +1656,46 @@ export function setupSocketIO(io: Server) {
       if (!room || !actor || !isModerator(actor.role)) return;
       room.chatLocked = Boolean(locked);
       db.prepare('UPDATE rooms SET chat_locked = ? WHERE id = ?').run(room.chatLocked ? 1 : 0, room.roomId);
-      io.to(currentSlug).emit('room:settings-updated', { chatLocked: room.chatLocked });
+      io.to(currentSlug).emit('room:settings-updated', { chatLocked: room.chatLocked, hostOnlyStage: room.hostOnlyStage });
+    });
+
+    // Exclusive HOST stage lock: blocks ALL non-host users (including admins/operators/presenters) from coming onto camera/screen/stage!
+    socket.on('mod:stage-lock', (hostOnly: boolean, ack?: (res: { ok: boolean; hostOnlyStage?: boolean; error?: string }) => void) => {
+      if (!currentSlug) return;
+      const room = liveRooms.get(currentSlug);
+      const actor = room?.participants.get(socket.id);
+      if (!room || !actor || actor.role !== 'host') {
+        ack?.({ ok: false, error: 'فقط برگزارکننده (مدرس) می‌تواند قفل صحنه را تغییر دهد.' });
+        return;
+      }
+      room.hostOnlyStage = Boolean(hostOnly);
+      if (room.hostOnlyStage) {
+        for (const u of room.participants.values()) {
+          if (u.role !== 'host') {
+            if (u.camOn) {
+              u.camOn = false;
+              io.to(u.socketId).emit('mod:force-media', { kind: 'cam', enabled: false });
+            }
+            if (u.screenOn) {
+              u.screenOn = false;
+              io.to(u.socketId).emit('mod:force-media', { kind: 'screen', enabled: false });
+            }
+          }
+        }
+        if (room.slide.spotlightSocketId) {
+          const sp = room.participants.get(room.slide.spotlightSocketId);
+          if (!sp || sp.role !== 'host') {
+            room.slide = { ...room.slide, spotlightSocketId: null, syncSeq: (room.slide.syncSeq || 0) + 1 };
+            io.to(currentSlug).emit('slide:update', room.slide);
+          }
+        }
+        io.to(currentSlug).emit('room:participants-updated', {
+          participants: serializeParticipants(room),
+          activeVideos: countActiveVideos(room),
+        });
+      }
+      io.to(currentSlug).emit('room:settings-updated', { chatLocked: room.chatLocked, hostOnlyStage: room.hostOnlyStage });
+      ack?.({ ok: true, hostOnlyStage: room.hostOnlyStage });
     });
 
     socket.on('mod:kick', (targetSocketId: string) => {

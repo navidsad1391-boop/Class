@@ -821,6 +821,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let wbBg: WhiteboardBg = 'white';
   let boardAllowAll = false;
   let chatLocked = false;
+  let hostOnlyStage = false;
+  let prevStageMode: SlideState['mode'] | undefined;
   let isRecording = false;
   let recordingBy = '';
   let messages: ChatMessage[] = [];
@@ -1237,9 +1239,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'wait:status': {
           if (env.d?.role === 'host' || env.d?.role === 'operator') {
             teacherPresent = true;
-            teacherName = String(env.d.teacherName || teacherName || 'مدرس');
-            classStarted = Boolean(env.d.classStarted);
-            classStartedAt = typeof env.d.classStartedAt === 'number' ? env.d.classStartedAt : null;
+            if (env.d?.role === 'host' || !teacherName) {
+              teacherName = String(env.d.teacherName || teacherName || 'برگزارکننده');
+            }
+            if (env.d.classStarted) {
+              classStarted = true;
+              classStartedAt = typeof env.d.classStartedAt === 'number' ? env.d.classStartedAt : classStartedAt;
+            } else if (env.d?.role === 'host') {
+              classStarted = false;
+              classStartedAt = null;
+            }
             notifyWaitStatusToSelf();
           }
           break;
@@ -1260,10 +1269,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
           const p = env.d?.participant as LiveParticipant | undefined;
           if (p && isMod(p)) {
             teacherPresent = true;
-            teacherName = p.name || teacherName;
-            if (typeof env.d?.cs === 'boolean') {
-              classStarted = env.d.cs;
-              classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
+            if (p.role === 'host' || !teacherName) teacherName = p.name || teacherName;
+            if (env.d?.cs === true) {
+              classStarted = true;
+              classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : classStartedAt;
+            } else if (env.d?.cs === false && p.role === 'host' && !classStarted) {
+              classStarted = false;
+              classStartedAt = null;
             }
             notifyWaitStatusToSelf();
           }
@@ -1352,10 +1364,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
         if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
         if (isMod(p)) {
           teacherPresent = true;
-          teacherName = p.name;
-          if (typeof env.d?.cs === 'boolean') {
-            classStarted = env.d.cs;
-            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
+          if (p.role === 'host' || !teacherName) teacherName = p.name;
+          // Never let a freshly-joining admin/companion device's initial cs:false shut down an already-live class!
+          if (env.d?.cs === true && !classStarted) {
+            classStarted = true;
+            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : Date.now();
           }
         }
         const isNew = !peers.has(p.socketId);
@@ -1382,6 +1395,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
               wbBg,
               boardAllowAll,
               chatLocked,
+              hostOnlyStage,
               classStarted,
               classStartedAt,
               slide,
@@ -1418,11 +1432,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
         if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
         if (isMod(p)) {
           teacherPresent = true;
-          teacherName = p.name;
-          if (typeof env.d?.cs === 'boolean' && env.d.cs !== classStarted) {
-            classStarted = env.d.cs;
-            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : null;
-            trigger('room:class-state', { started: classStarted, startedAt: classStartedAt, by: p.name });
+          if (p.role === 'host' || !teacherName) teacherName = p.name;
+          // Only explicit class:state stops a live class; hello/here/hb only promote false -> true (or host overrides)
+          if (env.d?.cs === true && !classStarted) {
+            classStarted = true;
+            classStartedAt = typeof env.d.csAt === 'number' ? env.d.csAt : Date.now();
+            trigger('room:class-state', { started: true, startedAt: classStartedAt, by: p.name });
           }
         }
         const isNew = !peers.has(p.socketId);
@@ -1481,7 +1496,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
         syncedOnce = true;
         const s = env.d;
         if (Array.isArray(s.strokes) && s.strokes.length > 0) {
-          strokes = s.strokes;
+          // Merge by unique id so strokes received right before sync-res are NEVER wiped!
+          const byId = new Map<string, WhiteboardStroke>();
+          for (const st of s.strokes as WhiteboardStroke[]) if (st?.id) byId.set(st.id, st);
+          for (const st of strokes) if (st?.id && !byId.has(st.id)) byId.set(st.id, st);
+          strokes = [...byId.values()].slice(-2000);
           trigger('wb:sync', { strokes });
         }
         if (s.wbPage) {
@@ -1495,9 +1514,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
           slide = s.slide;
           trigger('slide:update', slide);
         }
-        if (typeof s.chatLocked === 'boolean') {
-          chatLocked = s.chatLocked;
-          trigger('room:settings-updated', { chatLocked });
+        if (typeof s.classStarted === 'boolean') {
+          if (s.classStarted || peers.get(env.from)?.p?.role === 'host') {
+            classStarted = s.classStarted;
+            classStartedAt = typeof s.classStartedAt === 'number' ? s.classStartedAt : classStartedAt;
+          }
+        }
+        if (typeof s.chatLocked === 'boolean' || typeof s.hostOnlyStage === 'boolean') {
+          if (typeof s.chatLocked === 'boolean') chatLocked = s.chatLocked;
+          if (typeof s.hostOnlyStage === 'boolean') hostOnlyStage = s.hostOnlyStage;
+          trigger('room:settings-updated', { chatLocked, hostOnlyStage });
         }
         if (Array.isArray(s.messages) && messages.length === 0) {
           messages = s.messages;
@@ -1628,12 +1654,20 @@ export function createStaticRoomSocket(): RoomSocketLike {
       }
       case 'wb:stroke': {
         const sender = peers.get(env.from)?.p;
+        if (sender && sender.role !== 'host' && sender.stageBlocked) return;
         if (sender && !canPresent(sender) && !sender.canBoard && !boardAllowAll) return;
         const st = env.d as WhiteboardStroke;
         if (st?.id && !strokes.some((x) => x.id === st.id)) {
           strokes = [...strokes.slice(-1999), st];
           trigger('wb:stroke', st);
         }
+        break;
+      }
+      case 'wb:draft': {
+        const sender = peers.get(env.from)?.p;
+        if (sender && sender.role !== 'host' && sender.stageBlocked) return;
+        if (sender && !canPresent(sender) && !sender.canBoard && !boardAllowAll) return;
+        trigger('wb:draft', { socketId: env.from, stroke: (env.d?.stroke || null) as WhiteboardStroke | null });
         break;
       }
       case 'wb:delete': {
@@ -1671,6 +1705,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
       }
       case 'slide:update': {
         const sender = peers.get(env.from)?.p;
+        if (sender && sender.role !== 'host' && (hostOnlyStage || sender.stageBlocked)) break;
         if (!sender || canPresent(sender)) {
           const incoming = env.d as Partial<SlideState>;
           const incSeq = typeof incoming?.syncSeq === 'number' ? incoming.syncSeq : 0;
@@ -1686,7 +1721,30 @@ export function createStaticRoomSocket(): RoomSocketLike {
         const sender = peers.get(env.from)?.p;
         if (sender && isMod(sender)) {
           if (typeof env.d.chatLocked === 'boolean') chatLocked = env.d.chatLocked;
-          trigger('room:settings-updated', { chatLocked });
+          if (typeof env.d.hostOnlyStage === 'boolean' && sender.role === 'host') {
+            hostOnlyStage = env.d.hostOnlyStage;
+            if (hostOnlyStage && self.role !== 'host') {
+              let changed = false;
+              if (self.camOn) {
+                self.camOn = false;
+                trigger('mod:force-media', { kind: 'cam' });
+                changed = true;
+              }
+              if (self.screenOn) {
+                self.screenOn = false;
+                trigger('mod:force-media', { kind: 'screen' });
+                changed = true;
+              }
+              if (changed) {
+                sendWire('p:update', { participant: self });
+                trigger('room:participants-updated', {
+                  participants: getParticipantsList(),
+                  activeVideos: countActiveVideos(),
+                });
+              }
+            }
+          }
+          trigger('room:settings-updated', { chatLocked, hostOnlyStage });
         }
         break;
       }
@@ -2154,10 +2212,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
           avatarColor = '#8b5cf6';
           isGuest = false;
         } else if (authUser) {
+          const hasDedicatedTeacher = Boolean(r.teacher_username);
+          const existingHost = [...peers.values()].some((e) => e.p.role === 'host');
           role =
-            authUser.role === 'admin' || authUser.id === r.owner_id
+            authUser.id === r.owner_id && !(authUser.role === 'admin' && (hasDedicatedTeacher || existingHost))
               ? 'host'
-              : authUser.role === 'operator'
+              : authUser.role === 'admin' || authUser.role === 'operator'
                 ? 'operator'
                 : 'participant';
           name = authUser.name;
@@ -2310,6 +2370,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
               maxConcurrentUsers: org.max_concurrent_users,
               recordingEnabled: Boolean(r.recording_enabled),
               chatLocked,
+              hostOnlyStage,
               boardAllowAll,
               classStarted,
               classStartedAt,
@@ -2434,15 +2495,19 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'media:toggle': {
           const { kind, enabled } = payload as { kind: 'mic' | 'cam' | 'screen'; enabled: boolean };
           if (enabled) {
-            if (kind === 'mic' && !self.canMic && !isMod(self)) {
+            if (kind === 'mic' && self.role !== 'host' && !self.canMic) {
               ack?.({ ok: false, error: 'دسترسی میکروفون برای شما فعال نیست.' });
               return;
             }
-            if (kind === 'cam' && !self.canCam && !isMod(self)) {
+            if ((kind === 'cam' || kind === 'screen') && self.role !== 'host' && (hostOnlyStage || self.stageBlocked)) {
+              ack?.({ ok: false, error: 'برگزارکننده دسترسی آمدن روی صفحه را بسته است.' });
+              return;
+            }
+            if (kind === 'cam' && self.role !== 'host' && !self.canCam) {
               ack?.({ ok: false, error: 'دسترسی دوربین برای شما فعال نیست.' });
               return;
             }
-            if (kind === 'screen' && !self.canScreen && !isMod(self)) {
+            if (kind === 'screen' && self.role !== 'host' && !self.canScreen) {
               ack?.({ ok: false, error: 'دسترسی اشتراک صفحه برای شما فعال نیست.' });
               return;
             }
@@ -2462,9 +2527,10 @@ export function createStaticRoomSocket(): RoomSocketLike {
             participants: getParticipantsList(),
             activeVideos: countActiveVideos(),
           });
-          // Auto-sync students' active stage whenever a presenter/host starts or stops sharing screen/phone!
-          if (kind === 'screen' && canPresent(self)) {
+          // Auto-sync students' active stage whenever an allowed presenter/host starts or stops sharing screen/phone!
+          if (kind === 'screen' && canPresent(self) && (self.role === 'host' || (!hostOnlyStage && !self.stageBlocked))) {
             if (enabled) {
+              if (slide.mode !== 'screen') prevStageMode = slide.mode;
               slide = {
                 ...slide,
                 mode: 'screen',
@@ -2478,10 +2544,16 @@ export function createStaticRoomSocket(): RoomSocketLike {
             } else if (slide.mode === 'screen') {
               const anyOther = [...peers.values()].some((e) => e.p.screenOn);
               if (!anyOther) {
+                const restoreMode =
+                  prevStageMode && prevStageMode !== 'screen'
+                    ? prevStageMode
+                    : slide.fileUrl
+                      ? 'slides'
+                      : 'whiteboard';
                 slide = {
                   ...slide,
-                  mode: slide.fileUrl ? 'slides' : 'whiteboard',
-                  layout: 'stage',
+                  mode: restoreMode,
+                  layout: restoreMode === 'gallery' ? 'gallery' : 'stage',
                   updatedBy: self.name,
                   syncSeq: (slide.syncSeq || 0) + 1,
                 };
@@ -2872,8 +2944,19 @@ export function createStaticRoomSocket(): RoomSocketLike {
           break;
         }
 
+        case 'wb:draft': {
+          if (self.role !== 'host' && self.stageBlocked) return;
+          if (!canPresent(self) && !self.canBoard && !boardAllowAll) return;
+          const d = payload as { stroke: WhiteboardStroke | null };
+          sendWire('wb:draft', {
+            stroke: d?.stroke ? { ...d.stroke, author: self.name, authorSocketId: id } : null,
+          });
+          break;
+        }
+
         case 'slide:update': {
           if (!canPresent(self)) return;
+          if (self.role !== 'host' && (hostOnlyStage || self.stageBlocked)) return;
           const patch = payload as Partial<SlideState>;
           slide = {
             ...slide,
@@ -2890,8 +2973,40 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'mod:chat-lock': {
           if (!isMod(self)) return;
           chatLocked = Boolean(payload);
-          trigger('room:settings-updated', { chatLocked });
-          sendWire('room:settings-updated', { chatLocked });
+          trigger('room:settings-updated', { chatLocked, hostOnlyStage });
+          sendWire('room:settings-updated', { chatLocked, hostOnlyStage });
+          break;
+        }
+
+        case 'mod:stage-lock': {
+          if (self.role !== 'host') {
+            ack?.({ ok: false, error: 'فقط برگزارکننده (مدرس) می‌تواند قفل صحنه را تغییر دهد.' });
+            return;
+          }
+          hostOnlyStage = Boolean(payload);
+          if (hostOnlyStage) {
+            for (const entry of peers.values()) {
+              if (entry.p.role !== 'host') {
+                entry.p.camOn = false;
+                entry.p.screenOn = false;
+              }
+            }
+            if (slide.spotlightSocketId) {
+              const sp = peers.get(slide.spotlightSocketId)?.p;
+              if (sp && sp.role !== 'host') {
+                slide = { ...slide, spotlightSocketId: null, syncSeq: (slide.syncSeq || 0) + 1 };
+                trigger('slide:update', slide);
+                sendWire('slide:update', slide);
+              }
+            }
+            trigger('room:participants-updated', {
+              participants: getParticipantsList(),
+              activeVideos: countActiveVideos(),
+            });
+          }
+          trigger('room:settings-updated', { chatLocked, hostOnlyStage });
+          sendWire('room:settings-updated', { chatLocked, hostOnlyStage });
+          ack?.({ ok: true, hostOnlyStage });
           break;
         }
 
@@ -2914,6 +3029,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
             canCam?: boolean;
             canBoard?: boolean;
             canScreen?: boolean;
+            stageBlocked?: boolean;
             micOn?: boolean;
             camOn?: boolean;
             screenOn?: boolean;
@@ -2928,6 +3044,18 @@ export function createStaticRoomSocket(): RoomSocketLike {
             ack?.({ ok: false, error: 'کاربر یافت نشد.' });
             return;
           }
+          if (target.role === 'host' && self.role !== 'host') {
+            ack?.({ ok: false, error: 'امکان تغییر سطح برگزارکننده وجود ندارد.' });
+            return;
+          }
+          if (target.role === 'operator' && self.role !== 'host') {
+            ack?.({ ok: false, error: 'فقط برگزارکننده می‌تواند دسترسی ادمین/اپراتور را تغییر دهد.' });
+            return;
+          }
+          if (d.stageBlocked !== undefined && self.role !== 'host') {
+            ack?.({ ok: false, error: 'فقط برگزارکننده می‌تواند دسترسی آمدن روی صفحه را ببندد یا باز کند.' });
+            return;
+          }
           if (target.isGuest && d.role === 'operator') {
             ack?.({ ok: false, error: 'کاربر مهمان نمی‌تواند به اپراتور ارتقا یابد.' });
             return;
@@ -2938,6 +3066,18 @@ export function createStaticRoomSocket(): RoomSocketLike {
           if (d.canCam !== undefined) patch.canCam = d.canCam;
           if (d.canBoard !== undefined) patch.canBoard = d.canBoard;
           if (d.canScreen !== undefined) patch.canScreen = d.canScreen;
+          if (d.stageBlocked !== undefined) {
+            patch.stageBlocked = Boolean(d.stageBlocked);
+            if (patch.stageBlocked) {
+              patch.canCam = false;
+              patch.canScreen = false;
+              patch.camOn = false;
+              patch.screenOn = false;
+            } else if (target.role === 'operator' || target.role === 'presenter') {
+              patch.canCam = true;
+              patch.canScreen = true;
+            }
+          }
           if (d.micOn !== undefined) patch.micOn = d.micOn;
           if (d.camOn !== undefined) patch.camOn = d.camOn;
           if (d.screenOn !== undefined) patch.screenOn = d.screenOn;
