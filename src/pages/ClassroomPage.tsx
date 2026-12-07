@@ -56,6 +56,14 @@ import {
   Unlock,
   ShieldBan,
   ShieldOff,
+  Tv,
+  Cast,
+  Bell,
+  BellOff,
+  Flashlight,
+  FlipHorizontal2,
+  ZoomIn,
+  ChevronUp,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -86,6 +94,7 @@ import {
 import {
   LivePhoneCastPresenter,
   PhoneScreenCastModal,
+  type MirrorQualityPreset,
   type PhoneCastSlide,
 } from '../components/classroom/PhoneScreenCast';
 import type {
@@ -153,6 +162,8 @@ function VideoStreamTile({
   large,
   compact,
   onReconnect,
+  videoTransform,
+  frozenFrameUrl,
 }: {
   stream: MediaStream | null;
   frameBus?: FallbackFrameBus | null;
@@ -168,7 +179,10 @@ function VideoStreamTile({
   large?: boolean;
   compact?: boolean;
   onReconnect?: () => void;
+  videoTransform?: string;
+  frozenFrameUrl?: string | null;
 }) {
+  const tileRef = useRef<HTMLDivElement | null>(null);
   const ref = useRef<HTMLVideoElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [trackRev, setTrackRev] = useState(0);
@@ -274,9 +288,26 @@ function VideoStreamTile({
     }
   };
 
+  const toggleTileFullscreen = () => {
+    const el = tileRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      document.exitFullscreen().catch(() => {});
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const isAudioOnlyHost = role === 'host' && !isScreen && Boolean(micOn) && !expectingVideo && !nativeVideoVisible && !showingFallback;
+
   return (
     <div
-      className={`relative rounded-xl overflow-hidden bg-slate-900 border border-white/15 flex items-center justify-center ${
+      ref={tileRef}
+      className={`relative rounded-xl overflow-hidden ${
+        isScreen
+          ? 'bg-gradient-to-b from-[#04070f] via-[#02040a] to-[#04070f] border-cyan-500/35 shadow-2xl'
+          : 'bg-slate-900 border-white/15'
+      } border flex items-center justify-center ${
         large ? 'h-full min-h-[140px]' : compact ? 'w-36 sm:w-44 aspect-video shrink-0' : 'aspect-video'
       }`}
     >
@@ -290,30 +321,53 @@ function VideoStreamTile({
           onLoadedData={checkDecoded}
           onPlaying={checkDecoded}
           onResize={checkDecoded}
-          className={`w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'} ${
-            nativeVideoVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          style={videoTransform ? { transform: videoTransform } : undefined}
+          className={`w-full h-full transition-transform duration-150 ${isScreen ? 'object-contain bg-black' : 'object-cover'} ${
+            nativeVideoVisible && !frozenFrameUrl ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         />
       )}
 
+      {/* Frozen still frame overlay when teacher freezes overhead camera to explain clearly */}
+      {frozenFrameUrl && (
+        <img
+          src={frozenFrameUrl}
+          alt={role === 'host' ? name : 'تصویر متوقف‌شده'}
+          style={videoTransform ? { transform: videoTransform } : undefined}
+          className="absolute inset-0 w-full h-full object-contain bg-black"
+        />
+      )}
+
       {/* Overlay fallback <img> when WebRTC hasn't decoded real frames yet (eliminates 0x0 black box!) */}
-      {showingFallback && (
+      {showingFallback && !frozenFrameUrl && (
         <img
           ref={imgRef}
-          alt={name}
+          alt={role === 'host' ? name : 'ویدیوی زنده'}
           decoding="async"
+          style={videoTransform ? { transform: videoTransform } : undefined}
           className={`absolute inset-0 w-full h-full ${isScreen ? 'object-contain bg-black' : 'object-cover'}`}
         />
       )}
 
-      {!nativeVideoVisible && !showingFallback && (
+      {!nativeVideoVisible && !showingFallback && !frozenFrameUrl && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2 text-center">
-          <div
-            className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white`}
-            style={{ backgroundColor: accentColor || '#06b6d4' }}
-          >
-            {name.slice(0, 1)}
+          <div className="relative flex items-center justify-center">
+            {isAudioOnlyHost && (
+              <span className="absolute inset-0 -m-2 rounded-full border-2 border-emerald-400/50 animate-ping" />
+            )}
+            <div
+              className={`${compact ? 'w-8 h-8 text-sm' : 'w-12 h-12 text-lg'} rounded-full flex items-center justify-center font-black text-white relative z-10`}
+              style={{ backgroundColor: role === 'host' ? accentColor || '#06b6d4' : '#334155' }}
+            >
+              {role === 'host' ? name.slice(0, 1) : <UserIcon className={compact ? 'w-4 h-4 text-slate-300' : 'w-5 h-5 text-slate-300'} />}
+            </div>
           </div>
+          {isAudioOnlyHost && !compact && (
+            <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[9.5px] font-bold text-emerald-200">
+              <Mic className="w-2.5 h-2.5 animate-pulse" />
+              <span>پخش زنده صوتی</span>
+            </div>
+          )}
           {!isLocal && expectingVideo && (
             <div className="flex items-center gap-1 text-[9px] text-cyan-300">
               <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -323,28 +377,48 @@ function VideoStreamTile({
         </div>
       )}
 
-      {!isLocal && nativeVideoVisible && (
+      {isScreen && (nativeVideoVisible || showingFallback || frozenFrameUrl) && (
+        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-slate-950/80 border border-cyan-400/45 text-cyan-200 font-black text-[9.5px] pointer-events-none flex items-center gap-1 backdrop-blur-sm">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+          {frozenFrameUrl ? 'تصویر ثابت' : 'LIVE MIRROR'}
+        </span>
+      )}
+
+      {!isScreen && !isLocal && nativeVideoVisible && (
         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-emerald-500/85 text-slate-950 font-black text-[9px] pointer-events-none">
           زنده
         </span>
       )}
 
-      {showingFallback && (
+      {!isScreen && showingFallback && (
         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-500/85 text-slate-950 font-black text-[9px] pointer-events-none">
           حالت پایدار
         </span>
       )}
 
-      {!isLocal && expectingVideo && !nativeVideoVisible && onReconnect && (
-        <button
-          type="button"
-          onClick={onReconnect}
-          title="تلاش مجدد اتصال تصویر و صدا"
-          className="absolute top-1.5 left-1.5 p-1 rounded-md bg-black/60 hover:bg-cyan-600 text-cyan-200 hover:text-white cursor-pointer"
-        >
-          <RefreshCw className="w-3 h-3" />
-        </button>
-      )}
+      <div className="absolute top-2 left-2 flex items-center gap-1 z-10">
+        {isScreen && large && (nativeVideoVisible || showingFallback || frozenFrameUrl) && (
+          <button
+            type="button"
+            onClick={toggleTileFullscreen}
+            title="تمام‌صفحه کردن تصویر آینه‌شده (مثل تلویزیون)"
+            className="px-2 py-1 rounded-lg bg-black/70 hover:bg-cyan-600 text-white border border-white/20 text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-sm"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span className="hidden sm:inline">تمام‌صفحه</span>
+          </button>
+        )}
+        {!isLocal && expectingVideo && !nativeVideoVisible && onReconnect && (
+          <button
+            type="button"
+            onClick={onReconnect}
+            title="تلاش مجدد اتصال تصویر و صدا"
+            className="p-1 rounded-md bg-black/60 hover:bg-cyan-600 text-cyan-200 hover:text-white cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+          </button>
+        )}
+      </div>
 
       {/* ONLY show the Host (برگزارکننده) name badge on video — NEVER stamp guest/participant/other names on screen! */}
       {role === 'host' ? (
@@ -445,7 +519,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [stageTab, setStageTab] = useState<'slides' | 'whiteboard'>('slides');
   const [layout, setLayout] = useState<'stage' | 'gallery'>('stage');
   const [sideTab, setSideTab] = useState<'chat' | 'users' | 'files'>('chat');
-  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : true));
+  const [soundMuted, setSoundMuted] = useState(false);
+  const soundMutedRef = useRef(false);
+  soundMutedRef.current = soundMuted;
+  const [classElapsedSec, setClassElapsedSec] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [broadcastMenuOpen, setBroadcastMenuOpen] = useState(false);
+  const [chatPreview, setChatPreview] = useState<{ label: string; text: string; isPrivate: boolean } | null>(null);
+  const chatPreviewTimerRef = useRef<number | null>(null);
+  const mediaBusyRef = useRef(false);
+  // Overhead / document live stage camera controls (zoom, torch flashlight, flip, freeze)
+  const [stageCamFacing, setStageCamFacing] = useState<'environment' | 'user' | null>(null);
+  const [stageCamZoom, setStageCamZoom] = useState<1 | 1.5 | 2 | 3>(1);
+  const [stageCamMirror, setStageCamMirror] = useState(false);
+  const [stageCamTorch, setStageCamTorch] = useState(false);
+  const [stageCamFrozenUrl, setStageCamFrozenUrl] = useState<string | null>(null);
   const [privateTarget, setPrivateTarget] = useState<{ socketId: string; name: string } | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -1302,7 +1391,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         setParticipants(data.participants);
         setActiveVideos(data.activeVideos);
         setGlobalOnline(data.globalOnline);
-        toast(`${data.participant.name} وارد اتاق شد.`, 'info');
+        // Never stamp guest/student names over the teacher's or classroom's screen!
+        if (data.participant.role === 'host') {
+          toast(`برگزارکننده (${data.participant.name}) وارد کلاس شد.`, 'info');
+        }
         if (localCamRef.current) createPeer(data.participant.socketId, 'cam', true);
         if (localScreenRef.current) createPeer(data.participant.socketId, 'screen', true);
       });
@@ -1422,11 +1514,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setLayout('stage');
             setHideSharedScreen(false);
             setSpotlightSocketId(null);
-            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            // Never interrupt a user actively reading/typing in Chat!
+            if (typeof window !== 'undefined' && window.innerWidth < 768 && sideTabRef.current !== 'chat') {
               setSidebarOpen(false);
             }
             if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-            setTeacherStageNotice(`📱 ${u.name} اشتراک صفحه را شروع کرد`);
+            setTeacherStageNotice(
+              u.role === 'host'
+                ? `📺 ${u.name} آینه‌سازی زنده صفحه را شروع کرد`
+                : '📺 اشتراک زنده صفحه شروع شد'
+            );
             noticeTimerRef.current = window.setTimeout(() => setTeacherStageNotice(null), 4000);
           }
         }
@@ -1451,9 +1548,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         });
       });
 
-      socket.on('user:hand-raised', (d: { socketId: string; name: string }) => {
+      socket.on('user:hand-raised', (_d: { socketId: string; name: string }) => {
         if (isModeratorRef.current) {
-          toast(`✋ ${d.name} دست خود را برای اجازه صحبت بالا برد.`, 'info');
+          if (!soundMutedRef.current) playGentleNotificationChime();
+          toast('✋ یک شرکت‌کننده دست خود را بالا برد (پنل کاربران).', 'info');
         }
       });
 
@@ -1463,9 +1561,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
 
       socket.on('perm:requested', (item: PermissionRequestItem) => {
-        if (isModeratorRef.current && item?.userName) {
-          playGentleNotificationChime();
-          toast(`✋ ${item.userName} درخواست اجازه ${permKindLabel(item.kind)} دارد.`, 'info');
+        if (isModeratorRef.current && item?.kind) {
+          if (!soundMutedRef.current) playGentleNotificationChime();
+          toast(`✋ درخواست جدید اجازه ${permKindLabel(item.kind)} (پنل کاربران)`, 'info');
         }
       });
 
@@ -1518,10 +1616,20 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         setMessages((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
         if (msg.senderSocketId !== socket.id && (!sidebarOpenRef.current || sideTabRef.current !== 'chat')) {
           setUnreadChat((c) => c + 1);
-          if (msg.channel === 'teacher' || msg.privateToSocketId) {
+          const isPriv = Boolean(msg.channel === 'teacher' || msg.privateToSocketId);
+          if (isPriv && !soundMutedRef.current) {
             playGentleNotificationChime();
-            toast(`📩 پیام خصوصی از ${msg.senderName}`, 'info');
           }
+          const previewLabel =
+            msg.senderRole === 'host'
+              ? msg.senderName
+              : isPriv
+                ? 'پیام خصوصی جدید'
+                : 'پیام جدید در چت';
+          const previewText = msg.text || (msg.fileName ? `📎 ${msg.fileName}` : 'پیام جدید');
+          setChatPreview({ label: previewLabel, text: previewText.slice(0, 80), isPrivate: isPriv });
+          if (chatPreviewTimerRef.current) window.clearTimeout(chatPreviewTimerRef.current);
+          chatPreviewTimerRef.current = window.setTimeout(() => setChatPreview(null), 4800);
         }
       });
 
@@ -1582,6 +1690,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           return;
         }
         const byName = sl.updatedBy || 'برگزارکننده';
+        const keepChatOpen = sideTabRef.current === 'chat';
         if (sl.mode === 'gallery' || sl.layout === 'gallery') {
           setLayout('gallery');
           setSpotlightSocketId(null);
@@ -1590,28 +1699,32 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           setLayout('stage');
           setHideSharedScreen(false);
           setSpotlightSocketId(null);
-          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
-          flashStageNotice(`📱 ${byName} صفحه خود را به اشتراک گذاشت`);
+          if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
+          flashStageNotice(`📺 ${byName} آینه‌سازی صفحه را شروع کرد`);
         } else if (sl.spotlightSocketId) {
           setLayout('stage');
           setHideSharedScreen(true);
           setSpotlightSocketId(sl.spotlightSocketId);
-          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
-          const spName = participantsRef.current.find((u) => u.socketId === sl.spotlightSocketId)?.name || 'سخنران';
-          flashStageNotice(`⭐ ${byName} دوربین «${spName}» را تمام‌صفحه کرد`);
+          if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
+          const spObj = participantsRef.current.find((u) => u.socketId === sl.spotlightSocketId);
+          flashStageNotice(
+            spObj?.role === 'host'
+              ? `⭐ دوربین برگزارکننده (${spObj.name}) تمام‌صفحه شد`
+              : '⭐ نمای دوربین تمام‌صفحه شد'
+          );
         } else if (sl.mode === 'whiteboard') {
           setLayout('stage');
           setStageTab('whiteboard');
           setHideSharedScreen(true);
           setSpotlightSocketId(null);
-          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
           flashStageNotice(`✏️ ${byName} تخته سفید را باز کرد`);
         } else {
           setLayout('stage');
           setStageTab('slides');
           setHideSharedScreen(true);
           setSpotlightSocketId(null);
-          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+          if (typeof window !== 'undefined' && window.innerWidth < 768 && !keepChatOpen) setSidebarOpen(false);
           if (sl.mode === 'web') {
             flashStageNotice(`🌐 ${byName} صفحه وب «${sl.fileName || ''}» را باز کرد`);
           } else if (sl.magicBoardOverlay) {
@@ -1644,7 +1757,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             setStageTab('whiteboard');
             setHideSharedScreen(true);
             setSpotlightSocketId(null);
-            if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+            if (typeof window !== 'undefined' && window.innerWidth < 768 && sideTabRef.current !== 'chat') {
+              setSidebarOpen(false);
+            }
             flashStageNotice('✏️ برگزارکننده روی تخته سفید می‌نویسد');
           }
         } else if (isStudent && followLockRef.current && stroke.layer === 'magic') {
@@ -2037,6 +2152,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     setAudioBlocked(false);
     setPermRequests([]);
     setApprovedBanner(null);
+    setChatPreview(null);
+    setBroadcastMenuOpen(false);
+    setStageCamFacing(null);
+    setStageCamZoom(1);
+    setStageCamMirror(false);
+    setStageCamTorch(false);
+    setStageCamFrozenUrl(null);
+    setMicLevel(0);
+    mediaBusyRef.current = false;
     setRemoteStreams({});
     setRemoteScreens({});
     peersRef.current.forEach((pc) => pc.close());
@@ -2129,6 +2253,94 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   useEffect(() => {
     syncFallbackPublisher();
   }, [self?.micOn, self?.camOn, self?.screenOn, syncFallbackPublisher]);
+
+  // Live Class Elapsed Timer (ticks cleanly while classStarted === true)
+  useEffect(() => {
+    if (!joined || !classStarted) {
+      setClassElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setClassElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [joined, classStarted]);
+
+  // Real-time Microphone Audio VU Level Meter (lets teacher immediately verify live voice!)
+  useEffect(() => {
+    if (!joined || !self?.micOn) {
+      setMicLevel(0);
+      return;
+    }
+    const aTrack = localCamRef.current?.getAudioTracks().find((t) => t.readyState === 'live' && t.enabled);
+    if (!aTrack) {
+      setMicLevel(0);
+      return;
+    }
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    let ctx: AudioContext | null = null;
+    let timer = 0;
+    try {
+      ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(new MediaStream([aTrack]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      timer = window.setInterval(() => {
+        analyser.getByteTimeDomainData(bins);
+        let sum = 0;
+        for (let i = 0; i < bins.length; i++) {
+          const v = (bins[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / bins.length);
+        setMicLevel(Math.min(100, Math.round(rms * 380)));
+      }, 130);
+    } catch {
+      setMicLevel(0);
+    }
+    return () => {
+      if (timer) window.clearInterval(timer);
+      if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+      setMicLevel(0);
+    };
+  }, [joined, self?.micOn, localCamStream]);
+
+  // Handy desktop keyboard shortcuts: M = mic, V = cam, C = open/close Chat (ignored while typing!)
+  const shortcutHandlersRef = useRef({ mic: () => {}, cam: () => {} });
+  shortcutHandlersRef.current = {
+    mic: () => void toggleMic(),
+    cam: () => void toggleCam(),
+  };
+  useEffect(() => {
+    if (!joined) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === 'm') {
+        e.preventDefault();
+        shortcutHandlersRef.current.mic();
+      } else if (k === 'v') {
+        e.preventDefault();
+        shortcutHandlersRef.current.cam();
+      } else if (k === 'c') {
+        e.preventDefault();
+        setSidebarOpen((open) => {
+          if (open && sideTabRef.current === 'chat') return false;
+          setSideTab('chat');
+          setChatPreview(null);
+          return true;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [joined]);
 
   // Automatic Cross-Device Media Watchdog:
   // If a remote phone has mic/cam/screen ON but WebRTC hasn't delivered a live track yet:
@@ -2355,6 +2567,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const startVirtualDemoStream = () => {
     const socket = socketRef.current;
     if (!socket || !self) return;
+    const isHostDemo = self.role === 'host';
+    const demoLabel = isHostDemo ? self.name : 'تصویر زنده';
     socket.emit('media:toggle', { kind: 'cam', enabled: true }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok) {
         toast(res.error || 'خطا در فعال‌سازی دوربین', 'error');
@@ -2385,16 +2599,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         // avatar circle
         ctx.beginPath();
         ctx.arc(320, 155, 54, 0, Math.PI * 2);
-        ctx.fillStyle = self.avatarColor || '#06b6d4';
+        ctx.fillStyle = isHostDemo ? self.avatarColor || '#06b6d4' : '#334155';
         ctx.fill();
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 42px Vazirmatn, Tahoma, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(self.name.slice(0, 1), 320, 158);
+        ctx.fillText(isHostDemo ? self.name.slice(0, 1) : '●', 320, 158);
 
         ctx.font = 'bold 20px Vazirmatn, Tahoma, sans-serif';
-        ctx.fillText(self.name, 320, 248);
+        ctx.fillText(demoLabel, 320, 248);
         ctx.fillStyle = '#38bdf8';
         ctx.font = '14px Vazirmatn, Tahoma, sans-serif';
         ctx.fillText('دوربین مجازی آزمایشی زنده • LIVE', 320, 280);
@@ -2410,29 +2624,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       render();
 
       const stream = c.captureStream(24);
-      // Add soft WebAudio track so audio recorder works too
-      try {
-        const audioCtx = new AudioContext();
-        demoAudioCtxRef.current = audioCtx;
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.frequency.value = 220;
-        gain.gain.value = 0.002; // barely audible gentle carrier
-        const dest = audioCtx.createMediaStreamDestination();
-        osc.connect(gain);
-        gain.connect(dest);
-        osc.start();
-        dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
-      } catch {
-        // ignore if autoplay blocked
-      }
+      // Preserve existing live mic audio if mic is already ON (NEVER force mic ON for video-only demo!)
+      const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+      existingAudio.forEach((t) => stream.addTrack(t));
 
       localCamRef.current = stream;
       setLocalCamStream(stream);
       setIsDemoCam(true);
-      socket.emit('media:toggle', { kind: 'mic', enabled: true });
-      broadcastStreamToPeers('cam', participants, self.socketId);
-      toast('دوربین مجازی زنده فعال شد (قابل مشاهده برای سایرین و قابل ضبط 720p).', 'success');
+      broadcastStreamToPeers('cam', participantsRef.current, self.socketId);
+      syncFallbackPublisher();
+      toast('دوربین مجازی زنده فعال شد (فقط تصویر — در صورت نیاز صدا را جداگانه روشن کنید).', 'success');
     });
   };
 
@@ -2481,26 +2682,32 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
+    // Prevent rapid double-tap race conditions locking Android camera hardware
+    if (mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
+
     // Stop any stale ended/frozen video tracks before re-acquiring (prevents Android Chrome NotReadableError!)
     localCamRef.current?.getVideoTracks().forEach((t) => {
       try { t.stop(); } catch { /* ignore */ }
     });
 
     // Call getUserMedia DIRECTLY inside user click gesture (critical for mobile iOS Safari / Android Chrome!)
+    // Strictly video-only here so enabling camera NEVER asks for mic permission!
     let stream: MediaStream;
     try {
       const existingAudio = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
-      const needAudio = Boolean(cur.micOn && existingAudio.length === 0);
-      stream = await acquireCameraStream(facingMode, needAudio);
+      stream = await acquireCameraStream(facingMode, false);
       existingAudio.forEach((t) => {
         if (!stream.getAudioTracks().some((a) => a.id === t.id)) stream.addTrack(t);
       });
     } catch (err) {
+      mediaBusyRef.current = false;
       toast(describeMediaError(err, 'دوربین'), 'error');
       return;
     }
 
     socket.emit('media:toggle', { kind: 'cam', enabled: true }, (res: { ok: boolean; error?: string }) => {
+      mediaBusyRef.current = false;
       if (!res.ok) {
         stream.getVideoTracks().forEach((t) => t.stop());
         toast(res.error || 'امکان فعال‌سازی دوربین نیست.', 'error');
@@ -2561,7 +2768,34 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     }
 
     if (!next) {
-      localCamRef.current?.getAudioTracks().forEach((t) => (t.enabled = false));
+      const hasLiveVid = Boolean(
+        cur.camOn && localCamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+      );
+      if (hasLiveVid && localCamRef.current) {
+        // Keep video stream intact without freezing; stop & drop audio so hardware mic indicator turns OFF cleanly
+        localCamRef.current.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+          try { t.stop(); } catch { /* ignore */ }
+        });
+        const videoOnly = new MediaStream(
+          localCamRef.current.getVideoTracks().filter((t) => t.readyState === 'live')
+        );
+        localCamRef.current = videoOnly;
+        setLocalCamStream(videoOnly);
+        broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
+      } else {
+        localCamRef.current?.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+          try { t.stop(); } catch { /* ignore */ }
+        });
+        localCamRef.current = null;
+        setLocalCamStream(null);
+      }
+      if (stopVoiceCaptureRef.current) {
+        stopVoiceCaptureRef.current();
+        stopVoiceCaptureRef.current = null;
+      }
+      setMicLevel(0);
       socket.emit('media:toggle', { kind: 'mic', enabled: false });
       syncFallbackPublisher();
       return;
@@ -2593,18 +2827,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
+    if (mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
+
     // Call getUserMedia DIRECTLY inside the touch gesture for iOS Safari / Android Chrome!
     let aStream: MediaStream;
     try {
       aStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
       });
-    } catch {
-      toast('میکروفون در دسترس نیست یا مجوز مرورگر داده نشد.', 'info');
+    } catch (err) {
+      mediaBusyRef.current = false;
+      toast(describeMediaError(err, 'میکروفون'), 'error');
       return;
     }
 
     socket.emit('media:toggle', { kind: 'mic', enabled: true }, (res: { ok: boolean; error?: string }) => {
+      mediaBusyRef.current = false;
       if (!res.ok) {
         aStream.getTracks().forEach((t) => t.stop());
         toast(res.error || 'دسترسی میکروفون ندارید.', 'error');
@@ -2626,6 +2866,171 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       broadcastStreamToPeers('cam', participantsRef.current, cur.socketId);
       syncFallbackPublisher();
     });
+  };
+
+  // Dedicated 1-tap Broadcast Mode Switcher: Audio-Only | Video-Only | Both | Off
+  // Lets the teacher (or permitted speaker) cleanly broadcast ONLY voice or ONLY video without ever triggering the other device!
+  const setBroadcastMode = async (mode: 'audio-only' | 'video-only' | 'both' | 'off') => {
+    setBroadcastMenuOpen(false);
+    unlockRemoteAudio();
+    const socket = socketRef.current;
+    const cur = selfRef.current || self;
+    if (!socket || !cur) return;
+    if (mediaBusyRef.current) return;
+
+    const myId = socket.id || cur.socketId;
+    const isModRole = cur.role === 'host' || cur.role === 'operator';
+    const allowMic = isModRole || cur.canMic;
+    const allowCam = (cur.role === 'host') || (!hostOnlyStage && !cur.stageBlocked && (isModRole || cur.canCam));
+
+    const stopVideoOnly = () => {
+      stopDemoResources();
+      localCamRef.current?.getVideoTracks().forEach((t) => {
+        try { t.stop(); } catch { /* ignore */ }
+      });
+      const liveAud = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+      localCamRef.current = liveAud.length > 0 ? new MediaStream(liveAud) : null;
+      setLocalCamStream(null);
+      if (cur.camOn) socket.emit('media:toggle', { kind: 'cam', enabled: false });
+    };
+
+    const stopAudioOnly = () => {
+      localCamRef.current?.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+        try { t.stop(); } catch { /* ignore */ }
+      });
+      if (stopVoiceCaptureRef.current) {
+        stopVoiceCaptureRef.current();
+        stopVoiceCaptureRef.current = null;
+      }
+      setMicLevel(0);
+      const liveVid = localCamRef.current?.getVideoTracks().filter((t) => t.readyState === 'live') || [];
+      localCamRef.current = liveVid.length > 0 ? new MediaStream(liveVid) : null;
+      if (liveVid.length > 0 && localCamRef.current) setLocalCamStream(localCamRef.current);
+      if (cur.micOn) socket.emit('media:toggle', { kind: 'mic', enabled: false });
+    };
+
+    if (mode === 'off') {
+      stopDemoResources();
+      localCamRef.current?.getTracks().forEach((t) => {
+        try { t.stop(); } catch { /* ignore */ }
+      });
+      localCamRef.current = null;
+      setLocalCamStream(null);
+      if (stopVoiceCaptureRef.current) {
+        stopVoiceCaptureRef.current();
+        stopVoiceCaptureRef.current = null;
+      }
+      setMicLevel(0);
+      peersRef.current.forEach((pc, key) => {
+        if (key.endsWith(':cam')) {
+          pc.close();
+          peersRef.current.delete(key);
+        }
+      });
+      if (cur.camOn) socket.emit('media:toggle', { kind: 'cam', enabled: false });
+      if (cur.micOn) socket.emit('media:toggle', { kind: 'mic', enabled: false });
+      syncFallbackPublisher();
+      toast('⏹️ صدا و تصویر هر دو خاموش شدند.', 'info');
+      return;
+    }
+
+    if (mode === 'audio-only') {
+      if (!allowMic) {
+        requestPermission('mic');
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        toast('مرورگر دسترسی میکروفون ندارد (HTTPS لازم است).', 'error');
+        return;
+      }
+      const hadCam = cur.camOn;
+      stopVideoOnly();
+      const existingAud = localCamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+      if (existingAud.length > 0 && cur.micOn) {
+        existingAud.forEach((t) => (t.enabled = true));
+        if (hadCam) broadcastStreamToPeers('cam', participantsRef.current, myId);
+        syncFallbackPublisher();
+        toast('🎙️ حالت «فقط صدا» فعال است (دوربین خاموش شد).', 'success');
+        return;
+      }
+      mediaBusyRef.current = true;
+      let aStream: MediaStream;
+      try {
+        aStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false,
+        });
+      } catch (err) {
+        mediaBusyRef.current = false;
+        toast(describeMediaError(err, 'میکروفون'), 'error');
+        return;
+      }
+      socket.emit('media:toggle', { kind: 'mic', enabled: true }, (res: { ok: boolean; error?: string }) => {
+        mediaBusyRef.current = false;
+        if (!res.ok) {
+          aStream.getTracks().forEach((t) => t.stop());
+          toast(res.error || 'امکان فعال‌سازی صدا نیست.', 'error');
+          return;
+        }
+        localCamRef.current = aStream;
+        setLocalCamStream(null);
+        broadcastStreamToPeers('cam', participantsRef.current, myId);
+        syncFallbackPublisher();
+        toast('🎙️ حالت «فقط صدا» فعال شد (بدون دوربین).', 'success');
+      });
+      return;
+    }
+
+    if (mode === 'video-only') {
+      if (cur.role !== 'host' && (hostOnlyStage || cur.stageBlocked)) {
+        toast('⛔ برگزارکننده دسترسی آمدن روی صفحه را بسته است.', 'error');
+        return;
+      }
+      if (!allowCam) {
+        requestPermission('cam');
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        toast('مرورگر دسترسی دوربین ندارد (HTTPS لازم است).', 'error');
+        return;
+      }
+      const hadMic = cur.micOn;
+      stopAudioOnly();
+      const existingVid = localCamRef.current?.getVideoTracks().filter((t) => t.readyState === 'live') || [];
+      if (existingVid.length > 0 && cur.camOn) {
+        if (hadMic) broadcastStreamToPeers('cam', participantsRef.current, myId);
+        syncFallbackPublisher();
+        toast('📹 حالت «فقط تصویر» فعال است (میکروفون خاموش شد).', 'success');
+        return;
+      }
+      mediaBusyRef.current = true;
+      let vStream: MediaStream;
+      try {
+        vStream = await acquireCameraStream(facingMode, false);
+      } catch (err) {
+        mediaBusyRef.current = false;
+        toast(describeMediaError(err, 'دوربین'), 'error');
+        return;
+      }
+      socket.emit('media:toggle', { kind: 'cam', enabled: true }, (res: { ok: boolean; error?: string }) => {
+        mediaBusyRef.current = false;
+        if (!res.ok) {
+          vStream.getTracks().forEach((t) => t.stop());
+          toast(res.error || 'امکان فعال‌سازی دوربین نیست.', 'error');
+          return;
+        }
+        localCamRef.current = vStream;
+        setLocalCamStream(vStream);
+        broadcastStreamToPeers('cam', participantsRef.current, myId);
+        syncFallbackPublisher();
+        toast('📹 حالت «فقط تصویر» فعال شد (بی‌صدا).', 'success');
+      });
+      return;
+    }
+
+    // mode === 'both'
+    await startVoiceCamAndBoard(false);
   };
 
   // Unified teacher stage broadcaster — guarantees EVERY student immediately sees what the teacher opens!
@@ -2663,7 +3068,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   };
 
   // Start native OS screen capture (pure feature detection — works on Laptop, Desktop, iOS Safari 27+, enabled mobile browsers!)
-  const startNativeDisplayCapture = async () => {
+  const startNativeDisplayCapture = async (quality: MirrorQualityPreset = 'balanced') => {
     setMobileShareModalOpen(false);
     unlockRemoteAudio();
     const socket = socketRef.current;
@@ -2674,13 +3079,25 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       return;
     }
 
+    const videoConstraint: MediaTrackConstraints | boolean =
+      quality === 'hd'
+        ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }
+        : quality === 'low'
+          ? { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 18 } }
+          : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
+
     let stream: MediaStream;
     try {
       try {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraint, audio: true });
       } catch (err) {
         if ((err as DOMException)?.name === 'NotAllowedError') throw err;
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraint });
+        } catch (err2) {
+          if ((err2 as DOMException)?.name === 'NotAllowedError') throw err2;
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        }
       }
     } catch (err) {
       const name = (err as DOMException)?.name;
@@ -2696,6 +3113,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         toast(res.error || 'سقف ویدیوی همزمان پر است.', 'error');
         return;
       }
+      setStageCamFacing(null);
+      setStageCamZoom(1);
+      setStageCamMirror(false);
+      setStageCamTorch(false);
+      setStageCamFrozenUrl(null);
       setApprovedBanner((b) => (b && b.kind === 'screen' ? null : b));
       localScreenRef.current = stream;
       setLocalScreenStream(stream);
@@ -2726,6 +3148,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const stopActiveScreenShare = () => {
     const socket = socketRef.current;
     setPhoneCastSlides(null);
+    setStageCamFacing(null);
+    setStageCamZoom(1);
+    setStageCamMirror(false);
+    setStageCamTorch(false);
+    setStageCamFrozenUrl(null);
     localScreenRef.current?.getTracks().forEach((t) => t.stop());
     localScreenRef.current = null;
     setLocalScreenStream(null);
@@ -2737,6 +3164,55 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     });
     socket?.emit('media:toggle', { kind: 'screen', enabled: false });
     syncFallbackPublisher();
+  };
+
+  // Hardware/digital overhead camera controls when teacher broadcasts phone camera on the TV stage
+  const toggleStageCamTorch = async () => {
+    const track = localScreenRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !stageCamTorch;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next } as MediaTrackConstraintSet] });
+      setStageCamTorch(next);
+      toast(next ? '🔦 چراغ‌قوه دوربین روشن شد.' : 'چراغ‌قوه خاموش شد.', 'info');
+    } catch {
+      toast('چراغ‌قوه روی این دوربین/مرورگر پشتیبانی نمی‌شود.', 'info');
+    }
+  };
+
+  const cycleStageCamZoom = async () => {
+    const steps: Array<1 | 1.5 | 2 | 3> = [1, 1.5, 2, 3];
+    const next = steps[(steps.indexOf(stageCamZoom) + 1) % steps.length];
+    setStageCamZoom(next);
+    const track = localScreenRef.current?.getVideoTracks()[0];
+    if (track && typeof track.getCapabilities === 'function') {
+      try {
+        const caps = track.getCapabilities() as MediaTrackCapabilities & { zoom?: { min: number; max: number } };
+        if (caps.zoom) {
+          const hwZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, next));
+          await track.applyConstraints({ advanced: [{ zoom: hwZoom } as MediaTrackConstraintSet] });
+        }
+      } catch {
+        /* digital CSS transform still applies cleanly */
+      }
+    }
+  };
+
+  const toggleStageCamFreeze = () => {
+    if (stageCamFrozenUrl) {
+      setStageCamFrozenUrl(null);
+      return;
+    }
+    const vid = localScreenCaptureVideoRef.current;
+    if (!vid || !vid.videoWidth || !vid.videoHeight) return;
+    const c = document.createElement('canvas');
+    c.width = vid.videoWidth;
+    c.height = vid.videoHeight;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(vid, 0, 0, c.width, c.height);
+    setStageCamFrozenUrl(c.toDataURL('image/jpeg', 0.88));
+    toast('⏸️ تصویر موقتاً ثابت شد (دوباره بزنید تا زنده شود).', 'info');
   };
 
   // Attach LivePhoneCastPresenter's captureStream(12) directly into WebRTC + fallback frame relay!
@@ -2797,12 +3273,17 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     if (nextId) {
       setLayout('stage');
       setHideSharedScreen(true);
-      const uName = participantsRef.current.find((u) => u.socketId === nextId)?.name || 'سخنران';
+      const uObj = participantsRef.current.find((u) => u.socketId === nextId);
       emitStageSync({
         layout: 'stage',
         spotlightSocketId: nextId,
       });
-      toast(`⭐ دوربین «${uName}» برای همه دانش‌آموزان تمام‌صفحه شد!`, 'success');
+      toast(
+        uObj?.role === 'host'
+          ? `⭐ دوربین برگزارکننده (${uObj.name}) برای همه تمام‌صفحه شد!`
+          : '⭐ دوربین انتخاب‌شده برای همه تمام‌صفحه شد!',
+        'success'
+      );
     } else {
       emitStageSync({
         layout: 'stage',
@@ -2882,6 +3363,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         return;
       }
       setFacingMode(mode);
+      setStageCamFacing(mode);
+      setStageCamZoom(1);
+      setStageCamMirror(mode === 'user');
+      setStageCamTorch(false);
+      setStageCamFrozenUrl(null);
       localScreenRef.current = stream;
       setLocalScreenStream(stream);
       setHideSharedScreen(false);
@@ -2894,13 +3380,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       }
       toast(
         mode === 'environment'
-          ? '✅ دوربین پشت گوشی روی صفحه همه دانش‌آموزان در حال پخش است!'
-          : '✅ دوربین جلو گوشی روی صفحه همه دانش‌آموزان در حال پخش است!',
+          ? '✅ دوربین پشت گوشی زنده روی صفحه همه پخش شد (چراغ‌قوه، زوم و توقف تصویر آماده است)!'
+          : '✅ دوربین جلو گوشی زنده روی صفحه همه پخش شد!',
         'success'
       );
       stream.getVideoTracks()[0].onended = () => {
         localScreenRef.current = null;
         setLocalScreenStream(null);
+        setStageCamFacing(null);
+        setStageCamTorch(false);
+        setStageCamFrozenUrl(null);
+        peersRef.current.forEach((pc, key) => {
+          if (key.endsWith(':screen')) {
+            pc.close();
+            peersRef.current.delete(key);
+          }
+        });
         socket.emit('media:toggle', { kind: 'screen', enabled: false });
         syncFallbackPublisher();
       };
@@ -3649,7 +4144,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const isModerator = self?.role === 'host' || self?.role === 'operator';
   const canPresent = isModerator || self?.role === 'presenter';
   const canDraw = Boolean(self?.canBoard || boardAllowAll || canPresent);
-  const hostUser = participants.find((p) => p.role === 'host') || participants[0];
+  // STRICT: NEVER fall back to participants[0] (could briefly display a student tile as host during reconnect!)
+  const hostUser = participants.find((p) => p.role === 'host') || null;
 
   const isHost = self?.role === 'host';
   const canAppearOnStage = (p: LiveParticipant) =>
@@ -3705,7 +4201,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const canUseScreen = Boolean(isModerator || self?.canScreen);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#050a14] text-slate-100 flex flex-col select-none">
+    <div className="h-[100dvh] w-screen overflow-hidden bg-[#050a14] text-slate-100 flex flex-col select-none">
       {/* In-viewport ultra-low-opacity playing video refs so iOS Safari / Android Chrome NEVER suspend frame decoding */}
       <video
         ref={hiddenLocalVideoRef}
@@ -3823,6 +4319,58 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <span>{toFaDigits(activeVideos)} / {toFaDigits(maxCameras)} دوربین</span>
           </div>
 
+          {classStarted && (
+            <div
+              title="مدت زمان برگزاری زنده کلاس"
+              className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-emerald-200 font-mono text-[10.5px] font-bold"
+              dir="ltr"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              {formatDuration(classElapsedSec)}
+            </div>
+          )}
+
+          {/* Always-visible 1-tap Chat trigger in top bar (never hidden on mobile!) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (sidebarOpen && sideTab === 'chat') {
+                setSidebarOpen(false);
+              } else {
+                setSideTab('chat');
+                setSidebarOpen(true);
+                setChatPreview(null);
+              }
+            }}
+            title="باز / بسته کردن چت کلاس (کلید C)"
+            className={`relative px-2 sm:px-2.5 py-1.5 rounded-lg border font-extrabold text-[11px] flex items-center gap-1 cursor-pointer transition ${
+              sidebarOpen && sideTab === 'chat'
+                ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow'
+                : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/40 text-cyan-200'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>چت</span>
+            {unreadChat > 0 && (!sidebarOpen || sideTab !== 'chat') && (
+              <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center animate-bounce">
+                {toFaDigits(unreadChat)}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSoundMuted((m) => !m)}
+            title={soundMuted ? 'صدای اعلان‌ها خاموش است (برای روشن کردن بزنید)' : 'بی‌صدا کردن صدای زنگ اعلان‌ها'}
+            className={`hidden sm:flex p-1.5 rounded-lg border cursor-pointer transition ${
+              soundMuted
+                ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+            }`}
+          >
+            {soundMuted ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+          </button>
+
           {isModerator && (
             <button
               type="button"
@@ -3914,7 +4462,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </span>
             {waitingCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] animate-pulse">
-                {toFaDigits(waitingCount)} مهمان منتظر{waitingNames.length > 0 ? `: ${waitingNames.slice(0, 3).join('، ')}${waitingNames.length > 3 ? '...' : ''}` : ''}
+                {toFaDigits(waitingCount)} نفر در اتاق انتظار
               </span>
             )}
           </div>
@@ -3941,79 +4489,25 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         </button>
       )}
 
-      {/* Teacher / Operator Floating Permission Approval Bar (always visible even on phones!) */}
+      {/* Teacher / Operator Slim Anonymous Permission Indicator (NO student names pasted over teacher's stage!) */}
       {isModerator && permRequests.length > 0 && (
-        <div className="shrink-0 px-3 py-2 bg-amber-500/15 border-b border-amber-400/40 flex flex-wrap items-center gap-2 text-xs">
-          <div className="font-extrabold text-amber-300 flex items-center gap-1.5 shrink-0">
-            <Hand className="w-4 h-4 animate-bounce" />
-            <span>درخواست اجازه ({toFaDigits(permRequests.length)}):</span>
+        <div className="shrink-0 px-3 py-1.5 bg-amber-500/15 border-b border-amber-400/40 flex items-center justify-between gap-2 text-xs">
+          <div className="font-extrabold text-amber-200 flex items-center gap-1.5 min-w-0">
+            <Hand className="w-4 h-4 text-amber-300 animate-bounce shrink-0" />
+            <span className="truncate">
+              {toFaDigits(permRequests.length)} درخواست اجازه جدید ({permKindLabel(permRequests[0].kind)})
+            </span>
           </div>
-          <div className="flex-1 flex flex-wrap items-center gap-2 min-w-0">
-            {permRequests.slice(0, 3).map((req) => (
-              <div
-                key={req.id}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/85 border border-amber-400/40"
-              >
-                <span className="font-bold text-white truncate max-w-[120px]">{req.userName}</span>
-                <span className="text-[10px] text-amber-200">({permKindLabel(req.kind)})</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    respondPermission({
-                      targetSocketId: req.socketId,
-                      kind: req.kind,
-                      approve: true,
-                      grantBoth: req.kind === 'mic' || req.kind === 'cam',
-                    })
-                  }
-                  className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
-                >
-                  <Check className="w-3 h-3" /> {req.kind === 'mic' || req.kind === 'cam' ? 'صدا + تصویر' : 'تأیید'}
-                </button>
-                {(req.kind === 'mic' || req.kind === 'cam') && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true })
-                    }
-                    className="px-1.5 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold text-[10px] cursor-pointer"
-                  >
-                    {req.kind === 'mic' ? 'فقط صدا' : 'فقط تصویر'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: true, grantAll: true })
-                  }
-                  className="px-1.5 py-0.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[10px] cursor-pointer"
-                  title="اجازه صدا + تصویر + صفحه + تخته"
-                >
-                  همه
-                </button>
-                <button
-                  type="button"
-                  onClick={() => respondPermission({ targetSocketId: req.socketId, kind: req.kind, approve: false })}
-                  className="p-0.5 rounded-lg bg-rose-600/30 hover:bg-rose-600 text-rose-200 hover:text-white cursor-pointer"
-                  title="رد درخواست"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-            {permRequests.length > 3 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSidebarOpen(true);
-                  setSideTab('users');
-                }}
-                className="text-[11px] font-bold text-amber-200 underline cursor-pointer"
-              >
-                +{toFaDigits(permRequests.length - 3)} درخواست دیگر
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSideTab('users');
+              setSidebarOpen(true);
+            }}
+            className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] cursor-pointer shrink-0 shadow"
+          >
+            بررسی در پنل کاربران
+          </button>
         </div>
       )}
 
@@ -4239,14 +4733,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <button
                   type="button"
                   onClick={() => setMobileShareModalOpen(true)}
-                  title="پخش زنده صفحه (لپ‌تاپ / گوشی)، دوربین پشت یا لینک وب"
+                  title="آینه‌سازی زنده صفحه مثل تلویزیون (لپ‌تاپ / گوشی / دوربین جزوه‌خوان / وب)"
                   className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition ${
                     (activeScreenEntry && !hideSharedScreen) || phoneCastSlides || slide.mode === 'web'
                       ? 'bg-cyan-400 text-slate-950 shadow font-black'
                       : 'text-cyan-300 hover:bg-cyan-500/15'
                   }`}
                 >
-                  <Smartphone className="w-3.5 h-3.5" /> <span className="hidden sm:inline">اشتراک زنده</span>
+                  <Tv className="w-3.5 h-3.5" /> <span>آینه صفحه</span>
                 </button>
               )}
               {(canPresent || !followLock) && (
@@ -4330,18 +4824,72 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   <span className="hidden xl:inline">{followLock ? 'همگام خودکار: فعال' : 'همگام: آزاد'}</span>
                 </button>
               )}
+              {/* Teacher / Permitted Speaker 1-Tap Broadcast Mode Selector: Audio-Only | Video-Only | Both | Off */}
+              {(isModerator || (canUseMic && canUseCam)) && (
+                <div
+                  className="inline-flex items-center p-0.5 rounded-xl bg-slate-900 border border-white/15 gap-0.5 text-[10px] font-black shrink-0"
+                  title="انتخاب سریع حالت پخش زنده: فقط صدا، فقط تصویر یا هر دو"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void setBroadcastMode('audio-only')}
+                    className={`px-2 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
+                      self?.micOn && !self?.camOn
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'text-emerald-200 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    <Mic className="w-3 h-3" />
+                    <span>فقط صدا</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void setBroadcastMode('video-only')}
+                    className={`px-2 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
+                      self?.camOn && !self?.micOn
+                        ? 'bg-cyan-500 text-slate-950 shadow'
+                        : 'text-cyan-200 hover:bg-cyan-500/15'
+                    }`}
+                  >
+                    <Video className="w-3 h-3" />
+                    <span>فقط تصویر</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void setBroadcastMode('both')}
+                    className={`px-2 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
+                      self?.micOn && self?.camOn
+                        ? 'bg-violet-500 text-white shadow'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <span>هردو</span>
+                  </button>
+                  {(self?.micOn || self?.camOn) && (
+                    <button
+                      type="button"
+                      onClick={() => void setBroadcastMode('off')}
+                      title="خاموش کردن همزمان صدا و تصویر"
+                      className="px-1.5 py-1 rounded-lg text-rose-300 hover:bg-rose-500/25 cursor-pointer transition"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               {(canPresent || (canUseMic && canUseCam && canDraw)) &&
                 !(self?.micOn && self?.camOn && layout === 'stage' && stageTab === 'whiteboard') && (
                   <button
                     type="button"
                     onClick={() => void startVoiceCamAndBoard(true)}
                     title="روشن کردن همزمان میکروفون، دوربین و باز کردن تخته سفید"
-                    className="px-2.5 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/45 text-amber-200 font-black flex items-center gap-1 cursor-pointer transition"
+                    className="hidden xl:flex px-2.5 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/45 text-amber-200 font-black items-center gap-1 cursor-pointer transition"
                   >
                     <Mic className="w-3 h-3 text-emerald-300" />
                     <Video className="w-3 h-3 text-cyan-300" />
                     <PenTool className="w-3 h-3 text-amber-300" />
-                    <span className="hidden sm:inline">صدا+تصویر+تخته</span>
+                    <span>صدا+تصویر+تخته</span>
                   </button>
                 )}
 
@@ -4454,22 +5002,94 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     onStop={stopActiveScreenShare}
                   />
                 ) : activeScreenEntry && !hideSharedScreen ? (
-                  <VideoStreamTile
-                    stream={activeScreenEntry.stream}
-                    frameBus={activeScreenEntry.isLocal ? null : frameBusRef.current}
-                    frameKey={activeScreenEntry.isLocal ? undefined : `${activeScreenEntry.socketId}:screen`}
-                    expectingVideo={!activeScreenEntry.isLocal}
-                    muted={activeScreenEntry.isLocal}
-                    name={activeScreenEntry.name}
-                    role={activeScreenEntry.role}
-                    isScreen
-                    large
-                    onReconnect={
-                      activeScreenEntry.isLocal
-                        ? undefined
-                        : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
-                    }
-                  />
+                  <div className="w-full h-full relative">
+                    <VideoStreamTile
+                      stream={activeScreenEntry.stream}
+                      frameBus={activeScreenEntry.isLocal ? null : frameBusRef.current}
+                      frameKey={activeScreenEntry.isLocal ? undefined : `${activeScreenEntry.socketId}:screen`}
+                      expectingVideo={!activeScreenEntry.isLocal}
+                      muted={activeScreenEntry.isLocal}
+                      name={activeScreenEntry.name}
+                      role={activeScreenEntry.role}
+                      isScreen
+                      large
+                      videoTransform={
+                        activeScreenEntry.isLocal && stageCamFacing
+                          ? `${stageCamMirror ? 'scaleX(-1) ' : ''}scale(${stageCamZoom})`
+                          : undefined
+                      }
+                      frozenFrameUrl={activeScreenEntry.isLocal && stageCamFacing ? stageCamFrozenUrl : null}
+                      onReconnect={
+                        activeScreenEntry.isLocal
+                          ? undefined
+                          : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
+                      }
+                    />
+                    {/* Live Overhead / Document Camera Control Toolbar (when teacher casts phone camera to TV stage) */}
+                    {activeScreenEntry.isLocal && stageCamFacing && (
+                      <div className="absolute bottom-9 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-2xl bg-slate-950/90 border border-cyan-400/45 backdrop-blur-md shadow-2xl text-[10.5px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => void shareCameraAsStage(stageCamFacing === 'environment' ? 'user' : 'environment')}
+                          title="تعویض دوربین پشت / جلو"
+                          className="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-cyan-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <SwitchCamera className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">چرخش</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleStageCamTorch()}
+                          title="چراغ‌قوه دوربین"
+                          className={`px-2 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer ${
+                            stageCamTorch ? 'bg-amber-400 text-slate-950 font-black' : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                        >
+                          <Flashlight className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">فلش</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void cycleStageCamZoom()}
+                          title="بزرگ‌نمایی دوربین (1x / 1.5x / 2x / 3x)"
+                          className={`px-2 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer ${
+                            stageCamZoom > 1 ? 'bg-cyan-500 text-slate-950 font-black' : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                          <span dir="ltr">{stageCamZoom}x</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStageCamMirror((m) => !m)}
+                          title="قرینه افقی تصویر"
+                          className={`px-2 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer ${
+                            stageCamMirror ? 'bg-violet-500 text-white' : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                        >
+                          <FlipHorizontal2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleStageCamFreeze}
+                          title={stageCamFrozenUrl ? 'ادامه پخش زنده' : 'توقف موقت تصویر (Freeze)'}
+                          className={`px-2 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer ${
+                            stageCamFrozenUrl ? 'bg-emerald-500 text-slate-950 font-black' : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                        >
+                          {stageCamFrozenUrl ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
+                          <span className="hidden sm:inline">{stageCamFrozenUrl ? 'ادامه' : 'ثابت'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopActiveScreenShare}
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black flex items-center gap-1 cursor-pointer"
+                        >
+                          <Square className="w-3 h-3 fill-current" /> توقف
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : spotlightSocketId ? (() => {
                   const spUser = participants.find((u) => u.socketId === spotlightSocketId && canAppearOnStage(u));
                   if (!spUser) return null;
@@ -4553,7 +5173,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                             expectingVideo={Boolean(self?.camOn || hostUser?.camOn)}
                             muted
                             name={self?.camOn ? self.name : hostUser?.name || ''}
-                            role={self?.camOn ? self.role : hostUser?.role}
+                            role={self?.camOn ? self.role : hostUser?.role || 'guest'}
                             micOn={self?.camOn ? self.micOn : hostUser?.micOn}
                             isLocal={Boolean(self?.camOn)}
                             accentColor={self?.camOn ? self.avatarColor : hostUser?.avatarColor}
@@ -4569,7 +5189,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                             }`}
                           >
                             {self?.micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5 text-rose-400" />}
-                            {self?.micOn ? 'صدا باز' : 'صدا'}
+                            {self?.micOn ? 'صدا باز' : 'فقط صدا'}
                           </button>
                           <button
                             type="button"
@@ -4579,9 +5199,38 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                             }`}
                           >
                             {self?.camOn ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5 text-rose-400" />}
-                            {self?.camOn ? 'تصویر باز' : 'دوربین'}
+                            {self?.camOn ? 'تصویر باز' : 'فقط تصویر'}
                           </button>
                         </div>
+                        {(isModerator || (canUseMic && canUseCam)) && (
+                          <div className="grid grid-cols-3 gap-1 text-[9px] font-extrabold">
+                            <button
+                              type="button"
+                              onClick={() => void setBroadcastMode('audio-only')}
+                              className={`py-1 rounded-lg cursor-pointer ${
+                                self?.micOn && !self?.camOn ? 'bg-emerald-500 text-slate-950' : 'bg-white/5 text-emerald-200 hover:bg-white/10'
+                              }`}
+                            >
+                              فقط صدا
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void setBroadcastMode('video-only')}
+                              className={`py-1 rounded-lg cursor-pointer ${
+                                self?.camOn && !self?.micOn ? 'bg-cyan-500 text-slate-950' : 'bg-white/5 text-cyan-200 hover:bg-white/10'
+                              }`}
+                            >
+                              فقط تصویر
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void setBroadcastMode('off')}
+                              className="py-1 rounded-lg bg-white/5 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              قطع هردو
+                            </button>
+                          </div>
+                        )}
                       </div>
                     }
                   />
@@ -4658,7 +5307,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 .filter((p) =>
                   p.role === 'host'
                     ? true
-                    : canAppearOnStage(p) && (isModerator || p.camOn)
+                    : canAppearOnStage(p) && p.camOn
                 )
                 .map((p) => (
                 <div key={p.socketId} className="flex flex-col gap-1">
@@ -4689,7 +5338,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                               'mod:update-user',
                               { targetSocketId: p.socketId, canMic: !p.canMic, forceMute: p.canMic, notify: !p.canMic },
                               (res?: { ok: boolean }) => {
-                                if (res?.ok && !p.canMic) toast(`✅ اجازه صدا به ${p.name} داده شد.`, 'success');
+                                if (res?.ok && !p.canMic) toast('✅ اجازه صدا فعال شد.', 'success');
                               }
                             )
                           }
@@ -4706,7 +5355,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                               'mod:update-user',
                               { targetSocketId: p.socketId, canCam: !p.canCam, forceCamOff: p.canCam, notify: !p.canCam },
                               (res?: { ok: boolean }) => {
-                                if (res?.ok && !p.canCam) toast(`✅ اجازه دوربین به ${p.name} داده شد.`, 'success');
+                                if (res?.ok && !p.canCam) toast('✅ اجازه دوربین فعال شد.', 'success');
                               }
                             )
                           }
@@ -4723,7 +5372,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                               'mod:update-user',
                               { targetSocketId: p.socketId, canMic: true, canCam: true, notify: true },
                               (res?: { ok: boolean }) => {
-                                if (res?.ok) toast(`✅ اجازه صدا و دوربین برای ${p.name} ارسال شد.`, 'success');
+                                if (res?.ok) toast('✅ اجازه صدا و دوربین ارسال شد.', 'success');
                               }
                             )
                           }
@@ -4738,7 +5387,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                               'mod:update-user',
                               { targetSocketId: p.socketId, canBoard: !p.canBoard, notify: !p.canBoard },
                               (res?: { ok: boolean }) => {
-                                if (res?.ok && !p.canBoard) toast(`✅ اجازه تخته به ${p.name} داده شد.`, 'success');
+                                if (res?.ok && !p.canBoard) toast('✅ اجازه تخته فعال شد.', 'success');
                               }
                             )
                           }
@@ -4788,6 +5437,38 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             ))}
           </div>
         </section>
+
+        {/* Floating clickable live Chat preview when sidebar is closed */}
+        {chatPreview && (!sidebarOpen || sideTab !== 'chat') && (
+          <button
+            type="button"
+            onClick={() => {
+              setSideTab('chat');
+              setSidebarOpen(true);
+              setChatPreview(null);
+            }}
+            className={`absolute bottom-3 left-3 z-30 max-w-[82vw] sm:max-w-xs px-3 py-2 rounded-2xl border shadow-2xl backdrop-blur-md text-right cursor-pointer transition hover:scale-[1.02] ${
+              chatPreview.isPrivate
+                ? 'bg-amber-950/95 border-amber-400/60 text-amber-100'
+                : 'bg-slate-950/95 border-cyan-400/50 text-slate-100'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-[10px] font-black text-cyan-300">
+              <MessageSquare className="w-3 h-3 shrink-0" />
+              <span className="truncate">{chatPreview.label}</span>
+              <span className="mr-auto text-[9px] text-slate-400 font-normal">مشاهده چت ←</span>
+            </div>
+            <p className="text-[11px] truncate mt-0.5">{chatPreview.text}</p>
+          </button>
+        )}
+
+        {/* Dimmed backdrop on mobile so tapping outside closes Chat / Users drawer smoothly */}
+        {sidebarOpen && (
+          <div
+            onClick={() => setSidebarOpen(false)}
+            className="md:hidden absolute inset-0 z-30 bg-black/55 backdrop-blur-[1px]"
+          />
+        )}
 
         {/* Left Sidebar: Chat / Participants / Files (slide-over drawer on mobile so stage stays usable!) */}
         {sidebarOpen && (
@@ -4883,11 +5564,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         return;
                       }
                       const targetUser = participantsRef.current.find((u) => u.socketId === payload.targetSocketId);
+                      const targetTitle = targetUser?.role === 'operator' ? 'ادمین/اپراتور' : 'کاربر انتخاب‌شده';
                       if (payload.stageBlocked !== undefined && targetUser) {
                         toast(
                           payload.stageBlocked
-                            ? `⛔ دسترسی آمدن روی صفحه برای «${targetUser.name}» بسته شد.`
-                            : `✅ دسترسی آمدن روی صفحه برای «${targetUser.name}» باز شد.`,
+                            ? `⛔ دسترسی آمدن روی صفحه برای ${targetTitle} بسته شد.`
+                            : `✅ دسترسی آمدن روی صفحه برای ${targetTitle} باز شد.`,
                           'info'
                         );
                         return;
@@ -4899,7 +5581,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         if (payload.canBoard) parts.push('تخته');
                         if (payload.canScreen) parts.push('صفحه');
                         if (parts.length) {
-                          toast(`✅ اجازه ${parts.join(' + ')} برای ${targetUser.name} فعال شد و اعلان روی صفحه‌اش رفت.`, 'success');
+                          toast(`✅ اجازه ${parts.join(' + ')} فعال شد و اعلان روی صفحه کاربر رفت.`, 'success');
                         }
                       } else if (
                         targetUser &&
@@ -4907,7 +5589,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         payload.canCam === false &&
                         payload.canBoard === false
                       ) {
-                        toast(`⛔ همه مجوزهای ${targetUser.name} لغو شد.`, 'info');
+                        toast(`⛔ همه مجوزهای ${targetTitle} لغو شد.`, 'info');
                       }
                     })
                   }
@@ -4992,24 +5674,26 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       </div>
 
       {/* Bottom Action Control Bar */}
-      <footer className="min-h-16 shrink-0 px-2 sm:px-5 py-1.5 border-t border-white/10 bg-[#081020] flex items-center justify-between gap-2 relative">
+      <footer className="min-h-16 shrink-0 px-2 sm:px-4 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#081020] flex items-center justify-between gap-1.5 sm:gap-2 relative">
         <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400 shrink-0">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-          <span className="font-bold text-slate-200">{self?.name}</span>
-          <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10">{roleLabel(self?.role || '')}</span>
+          <span className="font-bold text-slate-200">{self?.role === 'host' ? self.name : roleLabel(self?.role || '')}</span>
+          {self?.role === 'host' && (
+            <span className="text-[10px] px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-cyan-200">برگزارکننده</span>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 mx-auto overflow-x-auto max-w-full py-0.5">
+        <div className="flex items-center gap-1 sm:gap-2 mx-auto overflow-x-auto max-w-full py-0.5 min-w-0">
           <button
             onClick={toggleMic}
             title={
               canUseMic
-                ? 'میکروفون'
+                ? 'میکروفون — فقط صدا (کلید M)'
                 : myPendingMic
                   ? 'در انتظار تأیید مدرس (برای لغو کلیک کنید)'
                   : 'درخواست اجازه میکروفون از مدرس'
             }
-            className={`relative px-2.5 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+            className={`relative overflow-hidden px-2.5 sm:px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
               self?.micOn
                 ? 'bg-emerald-600 text-white'
                 : !canUseMic && myPendingMic
@@ -5019,6 +5703,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
           >
+            {self?.micOn && (
+              <span
+                style={{ width: `${Math.max(8, micLevel)}%` }}
+                className="absolute bottom-0 right-0 h-1 bg-lime-300 transition-all duration-100 pointer-events-none"
+              />
+            )}
             {self?.micOn ? <Mic className="w-4 h-4" /> : <MicOff className={`w-4 h-4 ${!canUseMic && myPendingMic ? 'text-amber-300' : 'text-rose-400'}`} />}
             {!canUseMic && !self?.micOn && (
               <Lock className="w-2.5 h-2.5 absolute top-1 left-1 text-amber-300" />
@@ -5038,7 +5728,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             onClick={toggleCam}
             title={
               canUseCam
-                ? 'وبکم / دوربین گوشی'
+                ? 'وبکم / دوربین گوشی — فقط تصویر (کلید V)'
                 : myPendingCam
                   ? 'در انتظار تأیید مدرس (برای لغو کلیک کنید)'
                   : 'درخواست اجازه دوربین از مدرس'
@@ -5069,6 +5759,94 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   : 'دوربین'}
             </span>
           </button>
+
+          {/* Dedicated 1-Tap Broadcast Mode Menu (Audio-Only / Video-Only / Both / Off) */}
+          {(isModerator || (canUseMic && canUseCam)) && (
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setBroadcastMenuOpen((o) => !o)}
+                title="انتخاب حالت پخش: فقط صدا / فقط تصویر / صدا و تصویر / خاموش"
+                className={`px-2 py-2.5 rounded-xl text-[10px] sm:text-xs font-extrabold border flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
+                  broadcastMenuOpen
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                    : self?.micOn && !self?.camOn
+                      ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                      : self?.camOn && !self?.micOn
+                        ? 'bg-cyan-500/15 border-cyan-400/45 text-cyan-200'
+                        : 'bg-white/10 hover:bg-white/15 border-white/15 text-slate-200'
+                }`}
+              >
+                <ChevronUp className={`w-3.5 h-3.5 transition-transform ${broadcastMenuOpen ? 'rotate-180' : ''}`} />
+                <span>
+                  {self?.micOn && !self?.camOn
+                    ? 'فقط صدا'
+                    : self?.camOn && !self?.micOn
+                      ? 'فقط تصویر'
+                      : self?.micOn && self?.camOn
+                        ? 'صدا+تصویر'
+                        : 'حالت پخش'}
+                </span>
+              </button>
+              {broadcastMenuOpen && (
+                <>
+                  <div onClick={() => setBroadcastMenuOpen(false)} className="fixed inset-0 z-40" />
+                  <div className="fixed bottom-20 right-3 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 w-60 p-1.5 rounded-2xl bg-[#0b1326] border border-cyan-400/40 shadow-2xl z-50 space-y-1 text-right text-xs">
+                    <div className="px-2.5 py-1 text-[10px] font-bold text-slate-400 border-b border-white/10">
+                      انتخاب حالت پخش زنده
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void setBroadcastMode('audio-only')}
+                      className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-right cursor-pointer transition ${
+                        self?.micOn && !self?.camOn ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-100' : 'hover:bg-white/10 text-slate-100'
+                      }`}
+                    >
+                      <Mic className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <div>
+                        <div className="font-black text-[11.5px]">فقط صدا (رادیویی)</div>
+                        <div className="text-[9.5px] text-slate-400">میکروفون روشن • دوربین کاملاً خاموش</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void setBroadcastMode('video-only')}
+                      className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-right cursor-pointer transition ${
+                        self?.camOn && !self?.micOn ? 'bg-cyan-500/25 border border-cyan-400/50 text-cyan-100' : 'hover:bg-white/10 text-slate-100'
+                      }`}
+                    >
+                      <Video className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <div>
+                        <div className="font-black text-[11.5px]">فقط تصویر (بی‌صدا)</div>
+                        <div className="text-[9.5px] text-slate-400">دوربین روشن • میکروفون کاملاً خاموش</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void setBroadcastMode('both')}
+                      className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-right cursor-pointer transition ${
+                        self?.micOn && self?.camOn ? 'bg-violet-500/25 border border-violet-400/50 text-violet-100' : 'hover:bg-white/10 text-slate-100'
+                      }`}
+                    >
+                      <Cast className="w-4 h-4 text-violet-400 shrink-0" />
+                      <div>
+                        <div className="font-black text-[11.5px]">صدا و تصویر همزمان</div>
+                        <div className="text-[9.5px] text-slate-400">میکروفون + دوربین هر دو فعال</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void setBroadcastMode('off')}
+                      className="w-full p-2 rounded-xl flex items-center gap-2.5 text-right hover:bg-rose-500/20 text-rose-200 cursor-pointer transition border-t border-white/10 mt-0.5 pt-2"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current text-rose-400 shrink-0" />
+                      <span className="font-bold text-[11px]">قطع کامل صدا و تصویر</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {!isModerator && !canUseMic && !canUseCam && (
             <button
@@ -5296,24 +6074,60 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           )}
         </div>
 
-        <button
-          onClick={() => setSidebarOpen((o) => !o)}
-          className={`relative px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
-            sidebarOpen ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300' : 'border-white/10 bg-white/5 text-slate-300'
-          }`}
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span className="hidden sm:inline">پنل کناری</span>
-          {!sidebarOpen && (unreadChat > 0 || (isModerator && permRequests.length > 0)) && (
-            <span
-              className={`absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black flex items-center justify-center ${
-                isModerator && permRequests.length > 0 ? 'bg-amber-400 text-slate-950 animate-pulse' : 'bg-rose-500 text-white'
-              }`}
-            >
-              {toFaDigits(unreadChat + (isModerator ? permRequests.length : 0))}
-            </span>
-          )}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (sidebarOpen && sideTab === 'chat') {
+                setSidebarOpen(false);
+              } else {
+                setSideTab('chat');
+                setSidebarOpen(true);
+                setChatPreview(null);
+              }
+            }}
+            title="چت همگانی و خصوصی (کلید C)"
+            className={`relative px-2.5 sm:px-3 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold border flex items-center gap-1 cursor-pointer transition ${
+              sidebarOpen && sideTab === 'chat'
+                ? 'border-cyan-300 bg-cyan-500 text-slate-950 shadow'
+                : 'border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4 shrink-0" />
+            <span>چت</span>
+            {unreadChat > 0 && (!sidebarOpen || sideTab !== 'chat') && (
+              <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center animate-bounce">
+                {toFaDigits(unreadChat)}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (sidebarOpen && sideTab === 'users') {
+                setSidebarOpen(false);
+              } else {
+                setSideTab('users');
+                setSidebarOpen(true);
+              }
+            }}
+            title="مدیریت کاربران و مجوزها"
+            className={`relative px-2 sm:px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-bold border flex items-center gap-1 cursor-pointer transition ${
+              sidebarOpen && sideTab === 'users'
+                ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                : 'border-white/10 bg-white/5 hover:bg-white/10 text-slate-300'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="text-[10px] sm:text-xs">{toFaDigits(participants.length)}</span>
+            {isModerator && permRequests.length > 0 && (!sidebarOpen || sideTab !== 'users') && (
+              <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center animate-pulse">
+                {toFaDigits(permRequests.length)}
+              </span>
+            )}
+          </button>
+        </div>
       </footer>
 
       {/* Invite & Mobile Companion (QR Code) Modal — ONE UNIFIED LINK FOR BOTH GUEST & TEACHER */}
@@ -5540,8 +6354,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 : `${window.location.origin}/c/${slug}?cast=1`
               : ''
           }
+          roomCode={slug}
           onClose={() => setMobileShareModalOpen(false)}
-          onNativeScreenShare={() => void startNativeDisplayCapture()}
+          onNativeScreenShare={(q) => void startNativeDisplayCapture(q)}
           onStartPhoneSlidesCast={(slides: PhoneCastSlide[]) => {
             setMobileShareModalOpen(false);
             setHideSharedScreen(false);

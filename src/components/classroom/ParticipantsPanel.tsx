@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -19,6 +20,10 @@ import {
   Pin,
   ShieldBan,
   ShieldOff,
+  Eye,
+  EyeOff,
+  Search,
+  User,
 } from 'lucide-react';
 import type { LiveParticipant, PermissionKind, PermissionRequestItem, RoomRole } from '../../types';
 import { roleLabel, toFaDigits } from '../../utils/format';
@@ -94,20 +99,64 @@ export function ParticipantsPanel({
   spotlightSocketId,
   onSpotlight,
 }: Props) {
+  const [hideStudentNames, setHideStudentNames] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+
   const pendingSet = new Set(permRequests.map((r) => r.socketId));
-  const sorted = [...participants].sort((a, b) => {
-    const aPend = pendingSet.has(a.socketId);
-    const bPend = pendingSet.has(b.socketId);
-    if (aPend !== bPend) return aPend ? -1 : 1;
-    if (a.handRaised !== b.handRaised) return a.handRaised ? -1 : 1;
-    const rank: Record<RoomRole, number> = { host: 0, operator: 1, presenter: 2, participant: 3, guest: 4 };
-    return rank[a.role] - rank[b.role];
-  });
+  const sorted = useMemo(
+    () =>
+      [...participants].sort((a, b) => {
+        const aPend = pendingSet.has(a.socketId);
+        const bPend = pendingSet.has(b.socketId);
+        if (aPend !== bPend) return aPend ? -1 : 1;
+        if (a.handRaised !== b.handRaised) return a.handRaised ? -1 : 1;
+        const rank: Record<RoomRole, number> = { host: 0, operator: 1, presenter: 2, participant: 3, guest: 4 };
+        return rank[a.role] - rank[b.role];
+      }),
+    [participants, permRequests]
+  );
+
+  // Stable anonymous labels (شرکت‌کننده ۱، ۲...) so teacher never sees student names unless toggled ON
+  const anonIndexBySid = useMemo(() => {
+    const map = new Map<string, number>();
+    let n = 1;
+    for (const p of participants) {
+      if (p.role !== 'host' && p.role !== 'operator') {
+        map.set(p.socketId, n++);
+      }
+    }
+    return map;
+  }, [participants]);
+
+  const getDisplayName = (p: LiveParticipant) => {
+    if (p.role === 'host' || p.socketId === selfSocketId) return p.name;
+    if (p.role === 'operator') return hideStudentNames ? 'ادمین / اپراتور' : p.name;
+    if (hideStudentNames) return `شرکت‌کننده ${toFaDigits(anonIndexBySid.get(p.socketId) || 1)}`;
+    return p.name;
+  };
+
+  const getReqDisplayName = (req: PermissionRequestItem) => {
+    if (!hideStudentNames) return req.userName;
+    const p = participants.find((u) => u.socketId === req.socketId);
+    if (p) return getDisplayName(p);
+    return 'شرکت‌کننده';
+  };
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sorted;
+    return sorted.filter(
+      (p) =>
+        getDisplayName(p).toLowerCase().includes(q) ||
+        (!hideStudentNames && p.name.toLowerCase().includes(q)) ||
+        roleLabel(p.role).toLowerCase().includes(q)
+    );
+  }, [sorted, searchQuery, hideStudentNames, anonIndexBySid]);
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {isModerator && (
-        <div className="p-2 border-b border-white/10 space-y-1.5 text-[11px]">
+      <div className="p-2 border-b border-white/10 space-y-1.5 text-[11px]">
+        {isModerator && (
           <div className="flex items-center gap-1.5">
             <button
               onClick={onMuteAll}
@@ -123,32 +172,63 @@ export function ParticipantsPanel({
               <Download className="w-3.5 h-3.5" /> CSV
             </button>
           </div>
-          {isHost && onToggleStageLock && (
+        )}
+        <div className="flex items-center gap-1.5">
+          {isModerator && (
             <button
               type="button"
-              onClick={() => onToggleStageLock(!hostOnlyStage)}
-              title="بستن دسترسی آمدن روی صفحه (دوربین/اشتراک صفحه) برای همه حتی ادمین و اپراتور"
-              className={`w-full py-1.5 px-2.5 rounded-lg border font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition text-[10.5px] ${
-                hostOnlyStage
-                  ? 'bg-rose-500/25 hover:bg-rose-500/35 text-rose-100 border-rose-400/60 shadow'
-                  : 'bg-white/5 hover:bg-amber-500/15 text-slate-200 hover:text-amber-200 border-white/15'
+              onClick={() => setHideStudentNames((v) => !v)}
+              title="مخفی یا نمایان کردن اسامی دانش‌آموزان در لیست مدیریت"
+              className={`flex-1 py-1.5 px-2 rounded-lg border font-bold flex items-center justify-center gap-1.5 cursor-pointer text-[10.5px] transition ${
+                hideStudentNames
+                  ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
               }`}
             >
-              {hostOnlyStage ? (
-                <>
-                  <ShieldBan className="w-3.5 h-3.5 text-rose-300" />
-                  قفل صفحه فعال (فقط برگزارکننده — ادمین و مهمان بسته)
-                </>
-              ) : (
-                <>
-                  <ShieldOff className="w-3.5 h-3.5 text-slate-300" />
-                  بستن دسترسی آمدن روی صفحه برای همه (حتی ادمین)
-                </>
-              )}
+              {hideStudentNames ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{hideStudentNames ? 'اسامی دانش‌آموزان: مخفی' : 'اسامی دانش‌آموزان: نمایان'}</span>
             </button>
           )}
+          <span className="px-2 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[10px] text-slate-300 font-bold shrink-0">
+            {toFaDigits(participants.length)} آنلاین
+          </span>
         </div>
-      )}
+        {participants.length > 4 && (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="جستجو در شرکت‌کنندگان..."
+              className="w-full pr-8 pl-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-white outline-none focus:border-cyan-400"
+            />
+          </div>
+        )}
+        {isHost && onToggleStageLock && (
+          <button
+            type="button"
+            onClick={() => onToggleStageLock(!hostOnlyStage)}
+            title="بستن دسترسی آمدن روی صفحه (دوربین/اشتراک صفحه) برای همه حتی ادمین و اپراتور"
+            className={`w-full py-1.5 px-2.5 rounded-lg border font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition text-[10.5px] ${
+              hostOnlyStage
+                ? 'bg-rose-500/25 hover:bg-rose-500/35 text-rose-100 border-rose-400/60 shadow'
+                : 'bg-white/5 hover:bg-amber-500/15 text-slate-200 hover:text-amber-200 border-white/15'
+            }`}
+          >
+            {hostOnlyStage ? (
+              <>
+                <ShieldBan className="w-3.5 h-3.5 text-rose-300" />
+                قفل صفحه فعال (فقط برگزارکننده — ادمین و مهمان بسته)
+              </>
+            ) : (
+              <>
+                <ShieldOff className="w-3.5 h-3.5 text-slate-300" />
+                بستن دسترسی آمدن روی صفحه برای همه (حتی ادمین)
+              </>
+            )}
+          </button>
+        )}
+      </div>
 
       {/* Pending Student Permission Requests (pinned for Teacher / Operator) */}
       {isModerator && permRequests.length > 0 && onRespondPermission && (
@@ -165,7 +245,7 @@ export function ParticipantsPanel({
               className="p-2 rounded-xl bg-slate-950/80 border border-amber-400/30 space-y-1.5 text-[11px]"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-white truncate">{req.userName}</span>
+                <span className="font-bold text-white truncate">{getReqDisplayName(req)}</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold shrink-0">
                   {permKindLabel(req.kind)}
                 </span>
@@ -236,11 +316,13 @@ export function ParticipantsPanel({
       )}
 
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs min-h-0">
-        {sorted.map((p) => {
+        {filtered.map((p) => {
           const isMe = p.socketId === selfSocketId;
           const isPending = pendingSet.has(p.socketId);
           const isStudentRole = p.role === 'guest' || p.role === 'participant';
           const hasAnyMediaPerm = p.canMic || p.canCam || p.canScreen;
+          const shownName = getDisplayName(p);
+          const maskAvatar = hideStudentNames && p.role !== 'host' && !isMe;
           return (
             <div
               key={p.socketId}
@@ -256,13 +338,13 @@ export function ParticipantsPanel({
                 <div className="flex items-center gap-2 min-w-0">
                   <div
                     className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-black text-white shrink-0"
-                    style={{ backgroundColor: p.avatarColor || '#06b6d4' }}
+                    style={{ backgroundColor: maskAvatar ? '#334155' : p.avatarColor || '#06b6d4' }}
                   >
-                    {p.name.slice(0, 1)}
+                    {maskAvatar ? <User className="w-3.5 h-3.5 text-slate-300" /> : shownName.slice(0, 1)}
                   </div>
                   <div className="min-w-0">
                     <div className="font-bold text-slate-100 truncate flex items-center gap-1">
-                      <span>{p.name}</span>
+                      <span>{shownName}</span>
                       {isMe && <span className="text-[9px] text-cyan-400">(شما)</span>}
                     </div>
                     <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">

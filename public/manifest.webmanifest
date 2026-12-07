@@ -1,0 +1,13 @@
+{
+  "name": "نویدکلاس — کلاس آنلاین و وبینار زنده",
+  "short_name": "نویدکلاس",
+  "description": "پلتفرم بومی برگزاری کلاس آنلاین، وبینار زنده، تخته سفید هوشمند و آینه‌سازی صفحه",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050a14",
+  "theme_color": "#081020",
+  "categories": ["education", "productivity", "communication"]
+}

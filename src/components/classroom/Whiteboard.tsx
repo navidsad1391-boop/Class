@@ -1226,7 +1226,7 @@ export function Whiteboard({
             )}
             {activeAuthorBadge && (
               <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-400/35 font-bold animate-pulse">
-                ✏️ {activeAuthorBadge} در حال نوشتن...
+                ✏️ در حال نوشتن روی تخته...
               </span>
             )}
             {!canDraw && (

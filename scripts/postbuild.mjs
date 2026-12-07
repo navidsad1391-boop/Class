@@ -57,6 +57,12 @@ if (mode === 'dist') {
     fs.cpSync(srcImages, targetImages, { recursive: true });
   }
 
+  // Copy PWA manifest.webmanifest if present
+  const srcManifest = path.join(tmp, 'manifest.webmanifest');
+  if (fs.existsSync(srcManifest)) {
+    fs.copyFileSync(srcManifest, path.join(root, 'manifest.webmanifest'));
+  }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('✓ Published static GitHub Pages bundle to repo root (index.html, 404.html, .nojekyll, pages-assets/, images/)');
 }
