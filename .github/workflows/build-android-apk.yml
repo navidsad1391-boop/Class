@@ -1,0 +1,58 @@
+name: Build NavidClass Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build NavidClass Android APK (debug-signed, ready to install)
+        working-directory: android-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Prepare downloadable APK
+        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk NavidClass-Android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavidClass-Android-APK
+          path: NavidClass-Android.apk
+
+      - name: Publish latest GitHub Release (NavidClass-Android.apk)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: NavidClass Android Teacher App (APK)
+          body: |
+            اپلیکیشن اندروید مدرس **NavidClass** (سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پشتیبانی کامل از پنجرهٔ مجوز سیستمی ضبط نمایشگر (`MediaProjection` — دقیقاً مثل AnyDesk).
+
+            - دانش‌آموزان و مهمان‌ها نیازی به نصب برنامه ندارند و با همان لینک سایت وارد می‌شوند.
+            - مدرس روی لپ‌تاپ/کامپیوتر از خود سایت استفاده می‌کند و روی گوشی در صورت نیاز به اشتراک صفحه، این فایل APK را نصب می‌کند.
+          files: NavidClass-Android.apk
+          make_latest: true

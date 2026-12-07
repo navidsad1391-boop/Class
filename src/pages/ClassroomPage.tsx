@@ -118,9 +118,12 @@ import {
   type ScreenPermissionFeedback,
 } from '../components/classroom/PhoneScreenCast';
 import {
+  ANDROID_APK_DOWNLOAD_URL,
   hasDisplayCaptureApi,
   hasWirelessTvCastApi,
+  isInsideNavidClassAndroidApp,
   notifyAndroidBridgeStop,
+  openCurrentRoomInAndroidApp,
   requestDisplayCaptureStream,
   triggerWirelessTvCast,
 } from '../utils/screenCapture';
@@ -4538,6 +4541,43 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   {joining ? 'در حال بررسی و اتصال...' : 'ورود به‌عنوان مدرس / اپراتور'}
                 </button>
               </form>
+
+              {/* Dual-Mode Teacher Entry Hint: Site (Laptop / Audio-Cam-Board) vs Android APK (AnyDesk-style Screen Share) */}
+              {isInsideNavidClassAndroidApp() ? (
+                <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-[11px] text-emerald-200 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
+                  <span>وارد شده از برنامه اندروید مدرس — اشتراک زنده کل صفحه (MediaProjection) فعال است.</span>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 text-[10.5px] text-slate-300 space-y-2">
+                  <div className="leading-5">
+                    <span className="font-bold text-cyan-200">💻 با لپ‌تاپ:</span> همین سایت (اشتراک صفحه کامل).{' '}
+                    <span className="font-bold text-violet-200">📱 با گوشی و نیاز به اشتراک کل صفحه:</span> با برنامه اندروید وارد شوید <span className="text-slate-400">(دانش‌آموز نیاز به نصب ندارد).</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const r = openCurrentRoomInAndroidApp(typeof window !== 'undefined' ? window.location.href : undefined);
+                        toast(r.message, r.ok ? 'success' : 'info');
+                      }}
+                      className="flex-1 min-w-[140px] py-1.5 px-2.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-100 font-bold text-[10.5px] inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>باز کردن در برنامه اندروید</span>
+                    </button>
+                    <a
+                      href={ANDROID_APK_DOWNLOAD_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 font-bold text-[10.5px] inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>دانلود APK</span>
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -4661,6 +4701,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               <span className="hidden md:inline-block text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">
                 {roomTypeLabel(roomType)}
               </span>
+              {isInsideNavidClassAndroidApp() && (
+                <span
+                  title="متصل از طریق برنامه اندروید مدرس (ضبط نمایشگر MediaProjection فعال)"
+                  className="hidden sm:inline-block text-[9.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-bold"
+                >
+                  APK
+                </span>
+              )}
             </div>
           </div>
         </div>

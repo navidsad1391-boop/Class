@@ -34,12 +34,18 @@ import {
   ExternalLink,
   AlertTriangle,
   Volume2,
+  Download,
 } from 'lucide-react';
 import { toFaDigits } from '../../utils/format';
 import {
+  ANDROID_APK_DOWNLOAD_URL,
+  ANDROID_APP_SOURCE_URL,
   detectDevicePlatform,
+  getAndroidAppVersion,
   hasAndroidMediaProjectionBridge,
+  isInsideNavidClassAndroidApp,
   openAndroidWirelessDisplayIntent,
+  openCurrentRoomInAndroidApp,
   supportsSystemAudioHint,
   type MirrorQualityPreset,
   type ScreenCaptureErrorCode,
@@ -467,12 +473,75 @@ export function PhoneScreenCastModal({
                 </div>
               )}
               {hasAndroidMediaProjectionBridge() && (
-                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-[10px] text-emerald-200 font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>مجوز بومی اندروید (MediaProjection) متصل است — با زدن دکمه بالا پنجره سیستم باز می‌شود.</span>
+                <div className="px-2.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/45 text-[10.5px] text-emerald-200 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
+                  <span>
+                    متصل از طریق <b>برنامه اندروید مدرس{getAndroidAppVersion() ? ` (v${getAndroidAppVersion()})` : ''}</b> — با زدن دکمه بالا پنجرهٔ «اجازه ضبط نمایشگر» (MediaProjection مثل AnyDesk) باز می‌شود.
+                  </span>
                 </div>
               )}
             </div>
+
+            {/* Dual-Mode Teacher Selector: Website (Laptop) vs Android Teacher App (Samsung/Xiaomi APK like AnyDesk) */}
+            {!isInsideNavidClassAndroidApp() && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-l from-violet-500/12 via-slate-900/90 to-cyan-500/12 border border-violet-400/35 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-black text-white flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-violet-300 shrink-0" />
+                    دو حالت ورود مدرس (سایت یا برنامه اندروید)
+                  </span>
+                  <span className="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 font-bold">
+                    دانش‌آموز: بدون نیاز به نصب
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
+                  <div className="p-2.5 rounded-xl bg-slate-950/70 border border-white/10 space-y-1">
+                    <div className="font-black text-cyan-200 flex items-center gap-1">
+                      <Laptop className="w-3.5 h-3.5" /> با لپ‌تاپ / کامپیوتر (همین سایت)
+                    </div>
+                    <p className="text-slate-300 leading-4">
+                      بدون نصب هیچ برنامه‌ای، دکمهٔ سبز بالا پیام مجوز اشتراک کل صفحه و صدای سیستم را باز می‌کند.
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950/70 border border-violet-400/30 space-y-1">
+                    <div className="font-black text-violet-200 flex items-center gap-1">
+                      <Smartphone className="w-3.5 h-3.5" /> با گوشی سامسونگ / شیائومی (برنامه APK)
+                    </div>
+                    <p className="text-slate-300 leading-4">
+                      برای پیام «اجازه ضبط نمایشگر می‌دهید؟» مثل <b>AnyDesk</b> (حتی داخل تلگرام و شاد)، این کلاس را در برنامه باز کنید.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCurrentRoomInAndroidApp(typeof window !== 'undefined' ? window.location.href : undefined)}
+                    className="flex-1 min-w-[160px] py-2 px-3 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer shadow"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>باز کردن همین کلاس در برنامه</span>
+                  </button>
+                  <a
+                    href={ANDROID_APK_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 font-extrabold text-[11px] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>دانلود برنامه اندروید (APK)</span>
+                  </a>
+                  <a
+                    href={ANDROID_APP_SOURCE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2 px-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 font-bold text-[10px] inline-flex items-center gap-1"
+                    title="مشاهده پروژه آماده Android Studio و راهنمای ساخت APK"
+                  >
+                    راهنمای ساخت APK
+                  </a>
+                </div>
+              </div>
+            )}
 
             {/* Smart-TV Pairing Box: QR Code + 6-char Code (just like casting to a Smart TV!) */}
             {companionCastUrl && (

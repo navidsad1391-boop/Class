@@ -33,10 +33,103 @@ type LegacyNavigator = Navigator & {
 };
 
 interface NativeAndroidBridge {
+  /** Native APK/WebView version string (e.g. "1.0.0"). */
+  getAppVersion?: () => string;
   /** Native APK/WebView handler that launches MediaProjectionManager.createScreenCaptureIntent() (exact AnyDesk popup!). */
   requestScreenCapture?: (quality?: string, includeAudio?: boolean) => Promise<MediaStream | string | boolean> | boolean | void;
   stopScreenCapture?: () => void;
   openCastSettings?: () => void;
+}
+
+export const ANDROID_APP_PACKAGE = 'ir.navidclass.app';
+export const ANDROID_APK_DOWNLOAD_URL =
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Android.apk';
+export const ANDROID_RELEASES_URL = 'https://github.com/navidsad1391-boop/Class/releases';
+export const ANDROID_APP_SOURCE_URL = 'https://github.com/navidsad1391-boop/Class/tree/main/android-app';
+
+/** True when currently opened inside the NavidClass Android teacher APK. */
+export function isInsideNavidClassAndroidApp(): boolean {
+  return hasAndroidMediaProjectionBridge();
+}
+
+/** Returns installed Android APK version string when running inside the app, else null. */
+export function getAndroidAppVersion(): string | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as BridgeWindow;
+  try {
+    const v = w.NavidClassAndroid?.getAppVersion?.() || w.AndroidBridge?.getAppVersion?.();
+    if (v && typeof v === 'string') return v;
+  } catch {
+    // ignore
+  }
+  const m = (typeof navigator !== 'undefined' ? navigator.userAgent : '').match(/NavidClassAndroid\/([0-9.]+)/);
+  return m ? m[1] : null;
+}
+
+function sanitizeRoomUrlForDeepLink(rawUrl: string): string {
+  const fallback = 'https://navidsad1391-boop.github.io/Class/';
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  try {
+    const parsed = new URL(rawUrl, fallback);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return fallback;
+    if (
+      parsed.href.startsWith('https://navidsad1391-boop.github.io/Class') ||
+      (typeof window !== 'undefined' && parsed.origin === window.location.origin)
+    ) {
+      return parsed.href;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Build an Android deep link opening the exact classroom URL straight inside the installed
+ * NavidClass teacher APK (`ir.navidclass.app`). Falls back to GitHub Releases APK download when not installed.
+ */
+export function buildAndroidAppDeepLink(roomUrl: string, fallbackUrl = ANDROID_RELEASES_URL): {
+  intentUrl: string;
+  schemeUrl: string;
+} {
+  const safeRoom = sanitizeRoomUrlForDeepLink(roomUrl);
+  const encRoom = encodeURIComponent(safeRoom);
+  const encFallback = encodeURIComponent(fallbackUrl);
+  return {
+    schemeUrl: `navidclass://open?url=${encRoom}`,
+    intentUrl: `intent://open?url=${encRoom}#Intent;scheme=navidclass;package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encFallback};end`,
+  };
+}
+
+/** Launch the current classroom inside the installed NavidClass Android teacher APK (1-tap switch from site -> app). */
+export function openCurrentRoomInAndroidApp(roomUrl?: string): { ok: boolean; message: string; url: string } {
+  const target =
+    roomUrl || (typeof window !== 'undefined' ? window.location.href : 'https://navidsad1391-boop.github.io/Class/');
+  const { intentUrl, schemeUrl } = buildAndroidAppDeepLink(target);
+  const plat = detectDevicePlatform();
+  const isAndroid = plat === 'samsung' || plat === 'xiaomi' || plat === 'android';
+  const href = isAndroid ? intentUrl : schemeUrl;
+
+  if (typeof document !== 'undefined' && isAndroid) {
+    try {
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener noreferrer';
+      a.click();
+      return {
+        ok: true,
+        url: href,
+        message: 'در حال باز کردن همین کلاس در برنامه اندروید NavidClass... (اگر نصب نیست صفحه دانلود APK باز می‌شود).',
+      };
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    ok: false,
+    url: ANDROID_RELEASES_URL,
+    message: 'برنامه اندروید مخصوص گوشی‌های سامسونگ، شیائومی و اندروید است؛ روی لپ‌تاپ مستقیم از همین سایت اشتراک صفحه بگیرید.',
+  };
 }
 
 type BridgeWindow = Window & {
