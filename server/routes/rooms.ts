@@ -203,8 +203,14 @@ function isExpiredDate(raw?: string | null): boolean {
 }
 
 function rejectIfTeacherEdition(req: { headers: Record<string, unknown> }, res: { status: (c: number) => { json: (b: unknown) => void } }): boolean {
-  if (String(req.headers['x-navidclass-edition'] || '').toLowerCase() === 'teacher') {
-    res.status(403).json({ error: 'این عملیات در نسخه مدرس قفل است. ساخت و مدیریت کلاس فقط در نسخه سازنده مجاز است.' });
+  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  if (ed === 'teacher' || ed === 'student') {
+    res.status(403).json({
+      error:
+        ed === 'student'
+          ? 'این عملیات در نسخه دانش‌آموز قفل است. ساخت و مدیریت کلاس فقط در نسخه سازنده مجاز است.'
+          : 'این عملیات در نسخه مدرس قفل است. ساخت و مدیریت کلاس فقط در نسخه سازنده مجاز است.',
+    });
     return true;
   }
   return false;
@@ -213,11 +219,16 @@ function rejectIfTeacherEdition(req: { headers: Record<string, unknown> }, res: 
 // Teacher login scoped to a dedicated room link (`/room/:slug`):
 // Supports BOTH this room's dedicated teacher username/password AND global platform accounts (creator/website only)!
 router.post('/:slug/teacher-login', (req, res) => {
+  const editionHdr = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  if (editionHdr === 'student') {
+    res.status(403).json({ error: 'ورود به‌عنوان مدرس در نسخه دانش‌آموز غیرفعال است.' });
+    return;
+  }
   const slug = String(req.params.slug || '').trim();
   const { username, email, password } = req.body || {};
   const identifier = String(username ?? email ?? '').trim().toLowerCase();
   const pass = String(password || '');
-  const teacherAppLocked = String(req.headers['x-navidclass-edition'] || '').toLowerCase() === 'teacher';
+  const teacherAppLocked = editionHdr === 'teacher';
 
   if (!identifier || !pass) {
     res.status(400).json({ error: 'نام کاربری و رمز عبور مدرس را وارد کنید.' });
@@ -327,7 +338,17 @@ router.post('/:slug/teacher-login', (req, res) => {
   res.status(401).json({ error: 'نام کاربری یا رمز عبور مدرس برای این کلاس نادرست است.' });
 });
 
+const LOCKED_DEMO_SLUGS = new Set(['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live']);
+
 router.get('/:slug', optionalAuth, (req: AuthedRequest, res) => {
+  const editionHdr = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const reqSlug = String(req.params.slug || '').trim().toLowerCase();
+  if (editionHdr === 'student' && LOCKED_DEMO_SLUGS.has(reqSlug)) {
+    res.status(403).json({
+      error: 'استفاده از کلاس‌های نمونه در نسخه دانش‌آموز مجاز نیست. لطفاً لینک یا کد کلاس معلم خود را وارد کنید.',
+    });
+    return;
+  }
   const row = db
     .prepare(
       `SELECT r.*, u.name as owner_name FROM rooms r JOIN users u ON u.id = r.owner_id WHERE r.slug = ?`

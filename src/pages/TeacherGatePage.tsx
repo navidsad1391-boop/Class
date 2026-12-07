@@ -27,8 +27,8 @@ export function parseTeacherRoomInput(
 
   let candidate = trimmed;
 
-  // Unwrap deep-link query param (`navidclass-teacher://open?url=...`)
-  if (/^navidclass(?:-(?:teacher|creator))?:\/\//i.test(candidate)) {
+  // Unwrap deep-link query param (`navidclass-teacher://open?url=...` / `navidclass-student://open?url=...`)
+  if (/^navidclass(?:-(?:teacher|creator|student))?:\/\//i.test(candidate)) {
     try {
       const u = new URL(candidate);
       const inner = u.searchParams.get('url');

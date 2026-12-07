@@ -11,8 +11,8 @@ android {
         applicationId = "ir.navidclass.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
     }
 
     buildFeatures {
@@ -36,6 +36,14 @@ android {
             buildConfigField("String", "APP_EDITION", "\"teacher\"")
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/teacher-gate\"")
             manifestPlaceholders["appScheme"] = "navidclass-teacher"
+        }
+        create("student") {
+            dimension = "edition"
+            applicationId = "ir.navidclass.student"
+            versionNameSuffix = "-student"
+            buildConfigField("String", "APP_EDITION", "\"student\"")
+            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/student-gate\"")
+            manifestPlaceholders["appScheme"] = "navidclass-student"
         }
     }
 

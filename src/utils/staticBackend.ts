@@ -3,7 +3,7 @@ import type { Invoice, OrgSettings, Recording, Room, UploadedFile, User, UserRol
 import { fromBase64Url, hashPasswordSalted, randomId, toBase64Url } from './hash';
 import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './roomLink';
 import { fetchRoomMetaFromCloud, generateShortClassCode, publishRoomMetaToCloud } from './cloudRoomStore';
-import { isRoomLicenseExpired, isTeacherOnlyAndroidApp } from './screenCapture';
+import { isRoomLicenseExpired, isStudentOnlyAndroidApp, isTeacherOnlyAndroidApp } from './screenCapture';
 
 const STORAGE_KEY = 'navidclass_static_db_v1';
 const SEEDED_DEMO_SLUGS = new Set(['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live']);
@@ -707,6 +707,31 @@ export async function handleStaticApi<T = unknown>(
     throw new Error(msg);
   };
 
+  // Defense-in-depth edition lock (mirrors apiFetch so direct handleStaticApi calls are equally locked)
+  const teacherLocked = isTeacherOnlyAndroidApp();
+  const studentLocked = isStudentOnlyAndroidApp();
+  if (teacherLocked || studentLocked) {
+    if (studentLocked && /^\/api\/rooms\/[^/]+\/teacher-login$/.test(p)) {
+      fail('ورود به‌عنوان مدرس در نسخه دانش‌آموز غیرفعال است.');
+    }
+    if (method === 'POST' && (p === '/api/rooms' || p === '/api/rooms/quick-create')) {
+      fail('ساخت کلاس فقط از طریق نسخه سازنده (مدیر) مجاز است.');
+    }
+    if ((method === 'PUT' || method === 'PATCH' || method === 'DELETE') && /^\/api\/rooms\/\d+$/.test(p)) {
+      fail('ویرایش یا حذف کلاس فقط از طریق نسخه سازنده (مدیر) مجاز است.');
+    }
+    if (p === '/api/auth/register' || p === '/api/auth/login') {
+      fail('ثبت‌نام و ورود حساب کاربری در این نسخه قفل است.');
+    }
+    if (p.startsWith('/api/billing') && method !== 'GET') {
+      fail('تغییر اشتراک فقط از طریق نسخه سازنده مجاز است.');
+    }
+    const slugGet = method === 'GET' ? p.match(/^\/api\/rooms\/([^/]+)$/) : null;
+    if (studentLocked && slugGet && SEEDED_DEMO_SLUGS.has(decodeURIComponent(slugGet[1]).toLowerCase())) {
+      fail('استفاده از کلاس‌های نمونه در نسخه دانش‌آموز مجاز نیست. لطفاً لینک کلاس معلم خود را وارد کنید.');
+    }
+  }
+
   // Check if URL hash contains a `?c=` room config to keep room state fresh
   if (typeof window !== 'undefined') {
     const hashQuery = window.location.hash.split('?')[1] || '';
@@ -879,6 +904,9 @@ export async function handleStaticApi<T = unknown>(
 
   const teacherLoginMatch = p.match(/^\/api\/rooms\/([^/]+)\/teacher-login$/);
   if (teacherLoginMatch && method === 'POST') {
+    if (isStudentOnlyAndroidApp()) {
+      fail('ورود به‌عنوان مدرس در نسخه دانش‌آموز غیرفعال است.');
+    }
     const slug = decodeURIComponent(teacherLoginMatch[1]).toLowerCase();
     const b = parseJsonBody(options);
     const idf = String(b.username || b.email || '').trim().toLowerCase();

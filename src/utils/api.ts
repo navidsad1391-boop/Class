@@ -1,15 +1,28 @@
 import { handleStaticApi } from './staticBackend';
-import { isTeacherOnlyAndroidApp } from './screenCapture';
+import { getAndroidAppEdition, isStudentOnlyAndroidApp, isTeacherOnlyAndroidApp } from './screenCapture';
 
-function isBlockedInTeacherOnlyApp(url: string, methodRaw?: string): boolean {
-  if (!isTeacherOnlyAndroidApp()) return false;
+function blockedEditionError(url: string, methodRaw?: string): string | null {
+  const teacherLocked = isTeacherOnlyAndroidApp();
+  const studentLocked = isStudentOnlyAndroidApp();
+  if (!teacherLocked && !studentLocked) return null;
   const method = (methodRaw || 'GET').toUpperCase();
   const path = url.split('?')[0];
-  if (method === 'POST' && (path === '/api/rooms' || path === '/api/rooms/quick-create')) return true;
-  if ((method === 'PUT' || method === 'PATCH' || method === 'DELETE') && /^\/api\/rooms\/\d+$/.test(path)) return true;
-  if (path === '/api/auth/register' || path === '/api/auth/login') return true;
-  if (path.startsWith('/api/billing') && method !== 'GET') return true;
-  return false;
+  if (studentLocked && /^\/api\/rooms\/[^/]+\/teacher-login$/.test(path)) {
+    return 'ورود به‌عنوان مدرس در نسخه دانش‌آموز غیرفعال است. لطفاً از نسخه مدرس استفاده کنید.';
+  }
+  if (method === 'POST' && (path === '/api/rooms' || path === '/api/rooms/quick-create')) {
+    return 'ساخت کلاس فقط از طریق نسخه سازنده (مدیر) مجاز است.';
+  }
+  if ((method === 'PUT' || method === 'PATCH' || method === 'DELETE') && /^\/api\/rooms\/\d+$/.test(path)) {
+    return 'ویرایش یا حذف کلاس فقط از طریق نسخه سازنده (مدیر) مجاز است.';
+  }
+  if (path === '/api/auth/register' || path === '/api/auth/login') {
+    return 'این قابلیت در این نسخه قفل است. مدیریت حساب‌ها فقط در نسخه سازنده مجاز است.';
+  }
+  if (path.startsWith('/api/billing') && method !== 'GET') {
+    return 'تغییر اشتراک فقط از طریق نسخه سازنده مجاز است.';
+  }
+  return null;
 }
 
 export const IS_STATIC_MODE = Boolean(import.meta.env?.VITE_STATIC_MODE === 'true');
@@ -115,8 +128,9 @@ export async function apiFetch<T = unknown>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
-  if (isBlockedInTeacherOnlyApp(url, options.method)) {
-    throw new Error('این قابلیت در نسخه مدرس قفل است. ساخت یا مدیریت کلاس فقط از طریق نسخه سازنده (مدیر) انجام می‌شود.');
+  const blockMsg = blockedEditionError(url, options.method);
+  if (blockMsg) {
+    throw new Error(blockMsg);
   }
   const token = getStoredToken();
   const customSrv = IS_STATIC_MODE ? getCustomServerUrl() : '';
@@ -126,8 +140,9 @@ export async function apiFetch<T = unknown>(
   const targetUrl = customSrv && url.startsWith('/') ? `${customSrv}${url}` : url;
 
   const headers = new Headers(options.headers || {});
-  if (isTeacherOnlyAndroidApp()) {
-    headers.set('X-NavidClass-Edition', 'teacher');
+  const appEdition = getAndroidAppEdition();
+  if (appEdition === 'teacher' || appEdition === 'student') {
+    headers.set('X-NavidClass-Edition', appEdition);
   }
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);

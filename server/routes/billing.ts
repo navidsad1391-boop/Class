@@ -5,6 +5,15 @@ import { optionalAuth, requireAuth, requireStaff, type AuthedRequest } from '../
 
 const router = Router();
 
+router.use((req, res, next) => {
+  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  if ((ed === 'teacher' || ed === 'student') && req.method.toUpperCase() !== 'GET') {
+    res.status(403).json({ error: 'تغییر یا خرید اشتراک فقط از طریق نسخه سازنده مجاز است.' });
+    return;
+  }
+  next();
+});
+
 router.get('/plans', (_req, res) => {
   res.json({ catalog: ALL_CATALOG });
 });
