@@ -1,9 +1,11 @@
-// Unified W3C Screen Capture & Wireless TV Cast permission engine.
+// Unified W3C Screen Capture, Android MediaProjection APK Bridge & Wireless TV Cast engine.
 // Calls getDisplayMedia SYNCHRONOUSLY inside the user's tap gesture with minimal constraints
 // so browsers NEVER waste transient user activation before showing the OS permission dialog,
 // then applies desired resolution/frameRate via track.applyConstraints() after approval.
 
 export type MirrorQualityPreset = 'hd' | 'balanced' | 'low';
+
+export type DevicePlatform = 'samsung' | 'xiaomi' | 'android' | 'ios' | 'desktop';
 
 export type ScreenCaptureErrorCode =
   | 'INSECURE_CONTEXT'
@@ -19,6 +21,7 @@ export interface ScreenCaptureResult {
   ok: boolean;
   stream?: MediaStream;
   usedAudio?: boolean;
+  source?: 'w3c' | 'legacy' | 'android-bridge';
   code?: ScreenCaptureErrorCode;
   message?: string;
   detail?: string;
@@ -29,8 +32,53 @@ type LegacyNavigator = Navigator & {
   userActivation?: { isActive?: boolean; hasBeenActive?: boolean };
 };
 
-/** Pure feature detection for standard + legacy screen-capture permission APIs (never UA-sniff to hide!). */
+interface NativeAndroidBridge {
+  /** Native APK/WebView handler that launches MediaProjectionManager.createScreenCaptureIntent(). */
+  requestScreenCapture?: (quality?: string, includeAudio?: boolean) => Promise<MediaStream | string | boolean> | boolean | void;
+  stopScreenCapture?: () => void;
+  openCastSettings?: () => void;
+}
+
+type BridgeWindow = Window & {
+  NavidClassAndroid?: NativeAndroidBridge;
+  AndroidBridge?: NativeAndroidBridge;
+  Capacitor?: {
+    Plugins?: {
+      ScreenCapture?: {
+        requestScreenCapture?: (opts?: { quality?: string; audio?: boolean }) => Promise<{ granted?: boolean; stream?: MediaStream }>;
+      };
+    };
+  };
+  __navidClassResolveMediaProjection?: (payload: { ok: boolean; error?: string; stream?: MediaStream }) => void;
+};
+
+/** Identify user platform so Samsung (Smart View) & Xiaomi (Cast) get tailored options & guidance. */
+export function detectDevicePlatform(): DevicePlatform {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
+  if (/Android/i.test(ua)) {
+    if (/SamsungBrowser|\bSM-[A-Z0-9]+|\bGT-[A-Z0-9]+|SAMSUNG/i.test(ua)) return 'samsung';
+    if (/MiuiBrowser|XiaoMi|Redmi|POCO|\bMi\s?[0-9A-Z]/i.test(ua)) return 'xiaomi';
+    return 'android';
+  }
+  return 'desktop';
+}
+
+/** True when the page is running inside an Android APK/WebView wrapper exposing MediaProjection. */
+export function hasAndroidMediaProjectionBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as BridgeWindow;
+  return Boolean(
+    typeof w.NavidClassAndroid?.requestScreenCapture === 'function' ||
+      typeof w.AndroidBridge?.requestScreenCapture === 'function' ||
+      typeof w.Capacitor?.Plugins?.ScreenCapture?.requestScreenCapture === 'function'
+  );
+}
+
+/** Pure feature detection for standard, legacy, and native Android MediaProjection bridge APIs. */
 export function hasDisplayCaptureApi(): boolean {
+  if (hasAndroidMediaProjectionBridge()) return true;
   if (typeof navigator === 'undefined') return false;
   if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
     return true;
@@ -55,7 +103,7 @@ export function supportsSystemAudioHint(): boolean {
   return isChromium;
 }
 
-/** True when the app is embedded inside an iframe (cross-origin iframes require allow="display-capture"). */
+/** True when embedded inside a cross-origin or same-origin iframe. */
 export function isEmbeddedInIframe(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -65,44 +113,53 @@ export function isEmbeddedInIframe(): boolean {
   }
 }
 
-/** Apply preferred resolution/FPS AFTER the user grants permission (never causes picker rejection). */
+/** Apply preferred quality constraints AFTER permission is granted (never blocks the OS prompt!). */
 export async function applyMirrorQualityConstraints(
   stream: MediaStream,
   quality: MirrorQualityPreset
 ): Promise<void> {
-  const track = stream.getVideoTracks()[0];
-  if (!track || typeof track.applyConstraints !== 'function') return;
+  const videoTrack = stream.getVideoTracks()[0];
+  if (!videoTrack) return;
   try {
-    if ('contentHint' in track) {
-      (track as MediaStreamTrack & { contentHint?: string }).contentHint =
-        quality === 'low' ? 'motion' : 'detail';
+    if ('contentHint' in videoTrack) {
+      videoTrack.contentHint = 'detail';
     }
-    const target: MediaTrackConstraints =
-      quality === 'hd'
-        ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }
-        : quality === 'low'
-          ? { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 15 } }
-          : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } };
-    await track.applyConstraints(target);
   } catch {
-    // Keep the browser's native captured resolution if constraint adjustment is declined
+    // ignore unsupported property
+  }
+  if (typeof videoTrack.applyConstraints !== 'function') return;
+  const preset =
+    quality === 'hd'
+      ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }
+      : quality === 'low'
+        ? { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 15 } }
+        : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } };
+  try {
+    await videoTrack.applyConstraints(preset);
+  } catch {
+    // Some mobile/Safari tracks ignore ideal resolution changes — keep active stream cleanly
   }
 }
 
-function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureResult {
-  const e = err as { name?: string; message?: string } | undefined;
-  const name = String(e?.name || '');
-  const rawMsg = String(e?.message || '');
-  const lower = rawMsg.toLowerCase();
-
-  if (typeof window !== 'undefined' && window.isSecureContext === false) {
-    return {
-      ok: false,
-      code: 'INSECURE_CONTEXT',
-      message: 'برای ارسال پیام مجوز آینه‌سازی صفحه، سایت باید با آدرس امن HTTPS باز شود.',
-      detail: rawMsg || name,
-    };
+function buildUnsupportedBrowserMessage(): string {
+  const plat = detectDevicePlatform();
+  if (plat === 'samsung') {
+    return 'در گوشی سامسونگ، خود مرورگر (Chrome / Samsung Internet) مجوز سیستمی ضبط صفحه اندروید (MediaProjection) را به هیچ وب‌سایتی نمی‌دهد. برای پخش روی تلویزیون از Smart View گوشی یا دکمه Cast زیر استفاده کنید؛ و برای پخش صفحه داخل کلاس، با «دوربین زنده پشت گوشی»، «لپ‌تاپ/ویندوز» یا اپلیکیشن اندروید متصل به MediaProjection وارد شوید.';
   }
+  if (plat === 'xiaomi') {
+    return 'در گوشی شیائومی، خود مرورگر (Chrome / Mi Browser) مجوز سیستمی ضبط صفحه اندروید (MediaProjection) را به هیچ وب‌سایتی نمی‌دهد. برای پخش روی تلویزیون از Cast (ارسال بی‌سیم) گوشی یا دکمه زیر استفاده کنید؛ و برای پخش صفحه داخل کلاس، با «دوربین زنده پشت گوشی»، «لپ‌تاپ/ویندوز» یا اپلیکیشن اندروید متصل به MediaProjection وارد شوید.';
+  }
+  if (plat === 'android') {
+    return 'مرورگر فعلی اندروید مجوز ضبط زنده کل صفحه (MediaProjection / getDisplayMedia) را به صفحات وب نمی‌دهد. روی ویندوز/لپ‌تاپ یا داخل نسخه اپ اندروید پنجره مجوز فوری باز می‌شود؛ روی گوشی می‌توانید از Cast، دوربین زنده پشت گوشی یا عکس/وب/PDF استفاده کنید.';
+  }
+  return 'مرورگر فعلی شما API مجوز ضبط صفحه (getDisplayMedia) را ارائه نمی‌دهد. در ویندوز/لپ‌تاپ (Chrome/Edge/Firefox/Safari) یا Safari iOS 27+ پنجره مجوز بلافاصله باز می‌شود.';
+}
+
+function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureResult {
+  const domErr = err as { name?: string; message?: string } | null;
+  const name = domErr?.name || '';
+  const rawMsg = domErr?.message || '';
+  const lower = rawMsg.toLowerCase();
 
   if (lower.includes('permissions policy') || lower.includes('feature policy') || lower.includes('disallowed')) {
     return {
@@ -118,7 +175,7 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
     return {
       ok: false,
       code: 'GESTURE_REQUIRED',
-      message: 'برای نمایش پنجره مجوز، لطفاً یک بار دیگر مستقیم روی دکمه «ارسال درخواست مجوز آینه‌سازی» بزنید.',
+      message: 'برای نمایش پنجره مجوز، لطفاً یک بار دیگر مستقیم روی دکمه آینه‌سازی بزنید.',
       detail: rawMsg || name,
     };
   }
@@ -128,7 +185,7 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
       ok: false,
       code: 'AUDIO_UNSUPPORTED',
       message:
-        'این مرورگر ضبط صدای سیستم را همراه صفحه پشتیبانی نمی‌کند. تیک «صدای سیستم» را بردارید و دوباره روی دکمه مجوز بزنید.',
+        'این مرورگر ضبط صدای سیستم را همراه صفحه پشتیبانی نمی‌کند. تیک «صدای سیستم» را بردارید و دوباره تلاش کنید.',
       detail: rawMsg || name,
     };
   }
@@ -138,16 +195,14 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
       return {
         ok: false,
         code: 'IFRAME_POLICY',
-        message:
-          'مرورگر در حالت کادر (iframe) اجازه نمایش پیام مجوز صفحه را نداد. برای نمایش مجوز، کلاس را در تب جدید باز کنید.',
+        message: 'مرورگر در حالت کادر (iframe) اجازه نمایش پیام مجوز صفحه را نداد. کلاس را در تب جدید باز کنید.',
         detail: rawMsg || name,
       };
     }
     return {
       ok: false,
       code: 'PERMISSION_DENIED',
-      message:
-        'مجوز آینه‌سازی صفحه رد یا لغو شد. اگر پنجره مجوز باز نشد، دسترسی Screen Recording / ضبط صفحه مرورگر را در تنظیمات دستگاه بررسی کنید و دوباره تلاش کنید.',
+      message: 'مجوز آینه‌سازی صفحه لغو یا رد شد.',
       detail: rawMsg || name,
     };
   }
@@ -156,8 +211,7 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
     return {
       ok: false,
       code: 'HARDWARE_BUSY',
-      message:
-        'سیستم‌عامل نتوانست تصویر صفحه را ارسال کند (ممکن است برنامه دیگری در حال ضبط صفحه باشد یا مجوز ضبط سیستم خاموش باشد).',
+      message: 'سیستم‌عامل نتوانست تصویر صفحه را ارسال کند (احتمالاً برنامه دیگری در حال ضبط صفحه است یا دسترسی ضبط سیستم بسته است).',
       detail: rawMsg || name,
     };
   }
@@ -166,8 +220,7 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
     return {
       ok: false,
       code: 'NOT_SUPPORTED_BROWSER',
-      message:
-        'مرورگر فعلی شما مجوز ضبط زنده کل صفحه (getDisplayMedia) را به وب‌سایت‌ها ارائه نمی‌دهد. در لپ‌تاپ/دسکتاپ (Chrome/Edge/Firefox/Safari) یا Safari iOS 27+ پنجره مجوز بلافاصله باز می‌شود؛ در گوشی اندروید می‌توانید از «پخش روی تلویزیون (Cast)»، «دوربین زنده روی صفحه» یا لینک QR روی لپ‌تاپ استفاده کنید.',
+      message: buildUnsupportedBrowserMessage(),
       detail: rawMsg || name,
     };
   }
@@ -175,14 +228,105 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
   return {
     ok: false,
     code: 'UNKNOWN',
-    message: 'ارسال درخواست مجوز آینه‌سازی با خطا روبه‌رو شد. لطفاً دوباره روی دکمه بزنید.',
+    message: 'ارسال درخواست مجوز آینه‌سازی ناموفق بود. لطفاً دوباره روی دکمه بزنید.',
     detail: rawMsg || name,
   };
 }
 
 /**
+ * Trigger the native Android MediaProjection dialog when loaded inside the NavidClass Android APK/WebView wrapper,
+ * then automatically call getDisplayMedia() once Android grants MediaProjection if the bridge doesn't return a stream directly.
+ */
+async function tryAndroidMediaProjectionBridge(
+  quality: MirrorQualityPreset,
+  wantAudio: boolean
+): Promise<ScreenCaptureResult | null> {
+  if (typeof window === 'undefined') return null;
+  const w = window as BridgeWindow;
+  const bridge = w.NavidClassAndroid || w.AndroidBridge;
+  const capPlugin = w.Capacitor?.Plugins?.ScreenCapture;
+
+  if (typeof bridge?.requestScreenCapture === 'function') {
+    try {
+      const waitCallback = new Promise<{ ok: boolean; error?: string; stream?: MediaStream }>((resolve) => {
+        const timeout = setTimeout(() => {
+          delete w.__navidClassResolveMediaProjection;
+          resolve({ ok: false, error: 'timeout' });
+        }, 45_000);
+        w.__navidClassResolveMediaProjection = (payload) => {
+          clearTimeout(timeout);
+          delete w.__navidClassResolveMediaProjection;
+          resolve(payload);
+        };
+      });
+
+      const direct = await bridge.requestScreenCapture(quality, wantAudio);
+      if (direct && typeof direct === 'object' && 'getVideoTracks' in direct) {
+        delete w.__navidClassResolveMediaProjection;
+        void applyMirrorQualityConstraints(direct as MediaStream, quality);
+        return {
+          ok: true,
+          stream: direct as MediaStream,
+          usedAudio: (direct as MediaStream).getAudioTracks().length > 0,
+          source: 'android-bridge',
+        };
+      }
+      if (direct === false) {
+        delete w.__navidClassResolveMediaProjection;
+        return { ok: false, code: 'PERMISSION_DENIED', message: 'مجوز MediaProjection اندروید رد شد.' };
+      }
+
+      const cbRes = await waitCallback;
+      if (!cbRes.ok) {
+        return {
+          ok: false,
+          code: 'PERMISSION_DENIED',
+          message: cbRes.error && cbRes.error !== 'timeout' ? cbRes.error : 'مجوز ضبط صفحه اندروید (MediaProjection) تأیید نشد.',
+        };
+      }
+      if (cbRes.stream) {
+        void applyMirrorQualityConstraints(cbRes.stream, quality);
+        return {
+          ok: true,
+          stream: cbRes.stream,
+          usedAudio: cbRes.stream.getAudioTracks().length > 0,
+          source: 'android-bridge',
+        };
+      }
+      // Native WebView unlocked getDisplayMedia after granting MediaProjection -> continue straight to W3C call below
+      return null;
+    } catch (err) {
+      return classifyCaptureError(err, wantAudio);
+    }
+  }
+
+  if (typeof capPlugin?.requestScreenCapture === 'function') {
+    try {
+      const res = await capPlugin.requestScreenCapture({ quality, audio: wantAudio });
+      if (res?.stream) {
+        void applyMirrorQualityConstraints(res.stream, quality);
+        return {
+          ok: true,
+          stream: res.stream,
+          usedAudio: res.stream.getAudioTracks().length > 0,
+          source: 'android-bridge',
+        };
+      }
+      if (res?.granted === false) {
+        return { ok: false, code: 'PERMISSION_DENIED', message: 'مجوز ضبط صفحه اندروید رد شد.' };
+      }
+      return null;
+    } catch (err) {
+      return classifyCaptureError(err, wantAudio);
+    }
+  }
+
+  return null;
+}
+
+/**
  * Trigger the browser's native screen-capture permission prompt immediately inside the caller's click handler.
- * Do NOT `await` anything before calling this function so transient user activation stays valid!
+ * Do NOT `await` anything before calling getDisplayMedia so transient user activation stays valid!
  */
 export async function requestDisplayCaptureStream(opts?: {
   quality?: MirrorQualityPreset;
@@ -199,6 +343,12 @@ export async function requestDisplayCaptureStream(opts?: {
     };
   }
 
+  // 0. Native Android APK/WebView MediaProjection bridge (Samsung / Xiaomi / all Android devices inside APK wrapper)
+  if (hasAndroidMediaProjectionBridge()) {
+    const bridgeRes = await tryAndroidMediaProjectionBridge(quality, wantAudio);
+    if (bridgeRes) return bridgeRes;
+  }
+
   const nav = typeof navigator !== 'undefined' ? (navigator as LegacyNavigator) : null;
   if (!nav) {
     return {
@@ -208,7 +358,7 @@ export async function requestDisplayCaptureStream(opts?: {
     };
   }
 
-  // 1. Standard W3C Screen Capture API (triggers real OS/browser permission dialog!)
+  // 1. Standard W3C Screen Capture API (triggers real OS/browser permission dialog synchronously!)
   if (nav.mediaDevices && typeof nav.mediaDevices.getDisplayMedia === 'function') {
     const primaryConstraints: DisplayMediaStreamOptions = wantAudio
       ? { video: true, audio: true }
@@ -216,26 +366,28 @@ export async function requestDisplayCaptureStream(opts?: {
     try {
       const stream = await nav.mediaDevices.getDisplayMedia(primaryConstraints);
       void applyMirrorQualityConstraints(stream, quality);
-      return { ok: true, stream, usedAudio: stream.getAudioTracks().length > 0 };
+      return {
+        ok: true,
+        stream,
+        usedAudio: stream.getAudioTracks().length > 0,
+        source: 'w3c',
+      };
     } catch (err) {
-      const eName = (err as DOMException)?.name;
-      // Only auto-retry without audio if audio was requested, user didn't reject, AND user gesture is still active!
-      const gestureStillActive = nav.userActivation ? Boolean(nav.userActivation.isActive) : false;
+      const classified = classifyCaptureError(err, wantAudio);
       if (
         wantAudio &&
-        gestureStillActive &&
-        eName !== 'NotAllowedError' &&
-        eName !== 'PermissionDeniedError'
+        classified.code === 'AUDIO_UNSUPPORTED' &&
+        nav.userActivation?.isActive === true
       ) {
         try {
-          const stream = await nav.mediaDevices.getDisplayMedia({ video: true });
-          void applyMirrorQualityConstraints(stream, quality);
-          return { ok: true, stream, usedAudio: false };
-        } catch (err2) {
-          return classifyCaptureError(err2, false);
+          const videoOnlyStream = await nav.mediaDevices.getDisplayMedia({ video: true });
+          void applyMirrorQualityConstraints(videoOnlyStream, quality);
+          return { ok: true, stream: videoOnlyStream, usedAudio: false, source: 'w3c' };
+        } catch (retryErr) {
+          return classifyCaptureError(retryErr, false);
         }
       }
-      return classifyCaptureError(err, wantAudio);
+      return classified;
     }
   }
 
@@ -244,7 +396,7 @@ export async function requestDisplayCaptureStream(opts?: {
     try {
       const stream = await nav.getDisplayMedia({ video: true });
       void applyMirrorQualityConstraints(stream, quality);
-      return { ok: true, stream, usedAudio: stream.getAudioTracks().length > 0 };
+      return { ok: true, stream, usedAudio: stream.getAudioTracks().length > 0, source: 'legacy' };
     } catch (err) {
       return classifyCaptureError(err, false);
     }
@@ -258,19 +410,67 @@ export async function requestDisplayCaptureStream(opts?: {
         video: { mediaSource: 'screen' } as MediaTrackConstraints,
       });
       void applyMirrorQualityConstraints(stream, quality);
-      return { ok: true, stream, usedAudio: false };
+      return { ok: true, stream, usedAudio: false, source: 'legacy' };
     } catch (err) {
       return classifyCaptureError(err, false);
     }
   }
 
-  // 4. Genuine browser-engine absence (e.g. Chrome/Firefox Android where Google/Mozilla omit getDisplayMedia)
+  // 4. Genuine browser-engine absence (Chrome / Samsung Internet / Mi Browser / Firefox Android, iOS < 27)
   return {
     ok: false,
     code: 'NOT_SUPPORTED_BROWSER',
-    message:
-      'این مرورگر (مثل Chrome/Firefox اندروید یا iOS قبل از ۲۷) اصلاً پنجره مجوز ضبط صفحه (getDisplayMedia) را در موتور خود ندارد و اجازه ضبط برنامه‌های دیگر را به وب‌سایت نمی‌دهد. برای باز شدن پنجره مجوز از لپ‌تاپ/دسکتاپ یا Safari iOS 27+ استفاده کنید، یا روی گوشی از گزینه‌های «پخش روی تلویزیون (Cast)»، «دوربین زنده» یا «عکس/وب/PDF» بهره ببرید.',
+    message: buildUnsupportedBrowserMessage(),
     detail: 'navigator.mediaDevices.getDisplayMedia is undefined',
+  };
+}
+
+/** Notify native Android MediaProjection wrapper to release foreground capture service when stopped. */
+export function notifyAndroidBridgeStop(): void {
+  if (typeof window === 'undefined') return;
+  const w = window as BridgeWindow;
+  try {
+    w.NavidClassAndroid?.stopScreenCapture?.();
+    w.AndroidBridge?.stopScreenCapture?.();
+  } catch {
+    // ignore
+  }
+}
+
+/** Open Android system Cast / Smart View / Wireless Display settings when supported (Samsung & Xiaomi helper). */
+export function openAndroidWirelessDisplayIntent(): { ok: boolean; message: string } {
+  if (typeof window === 'undefined') {
+    return { ok: false, message: 'محیط مرورگر در دسترس نیست.' };
+  }
+  const w = window as BridgeWindow;
+  if (typeof w.NavidClassAndroid?.openCastSettings === 'function') {
+    w.NavidClassAndroid.openCastSettings();
+    return { ok: true, message: 'تنظیمات ارسال بی‌سیم صفحه (Cast / Smart View) باز شد.' };
+  }
+  const plat = detectDevicePlatform();
+  if (plat === 'samsung' || plat === 'xiaomi' || plat === 'android') {
+    try {
+      const a = document.createElement('a');
+      a.href = 'intent:#Intent;action=android.settings.CAST_SETTINGS;end';
+      a.rel = 'noopener noreferrer';
+      a.click();
+      return {
+        ok: true,
+        message:
+          plat === 'samsung'
+            ? 'درخواست باز کردن Smart View / Cast ارسال شد (اگر باز نشد از نوار بالای گوشی Smart View را بزنید).'
+            : plat === 'xiaomi'
+              ? 'درخواست باز کردن Cast (ارسال بی‌سیم) ارسال شد (اگر باز نشد از نوار بالای گوشی Cast / ارسال را بزنید).'
+              : 'درخواست باز کردن Cast / Wireless Display اندروید ارسال شد.',
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ok: false,
+    message:
+      'در ویندوز کلید Win + K، در سامسونگ Smart View (نوار بالا)، در شیائومی Cast / ارسال بی‌سیم (نوار بالا) و در آیفون Screen Mirroring را بزنید.',
   };
 }
 
@@ -284,10 +484,12 @@ export function hasWirelessTvCastApi(videoEl?: HTMLVideoElement | null): boolean
   if (v?.webkitShowPlaybackTargetPicker) return true;
   if (v?.remote && typeof v.remote.prompt === 'function') return true;
   if ('PresentationRequest' in window) return true;
+  const plat = detectDevicePlatform();
+  if (plat === 'samsung' || plat === 'xiaomi' || plat === 'android') return true;
   return false;
 }
 
-/** Open the browser/OS native wireless TV casting picker (Chromecast / AirPlay / Wireless Display). */
+/** Open the browser/OS native wireless TV casting picker (Chromecast / AirPlay / Samsung Smart View / Xiaomi Cast). */
 export async function triggerWirelessTvCast(
   roomUrl: string,
   videoEl?: HTMLVideoElement | null
@@ -318,38 +520,38 @@ export async function triggerWirelessTvCast(
     } catch (err) {
       const name = (err as DOMException)?.name;
       if (name === 'NotAllowedError') {
-        return { ok: false, message: 'انتخاب تلویزیون توسط کاربر لغو شد.' };
+        return { ok: false, message: 'انتخاب تلویزیون لغو شد.' };
       }
-      // try PresentationRequest next if no compatible remote playback video
+      // try PresentationRequest next
     }
   }
 
-  // 3. W3C Presentation API (Chromecast / Smart TV secondary display picker)
+  // 3. W3C Presentation API (Chromecast / Android / Edge wireless display)
   const PresReq = (window as unknown as {
-    PresentationRequest?: new (urls: string[]) => { start: () => Promise<unknown> };
+    PresentationRequest?: new (urls: string | string[]) => { start: () => Promise<unknown> };
   }).PresentationRequest;
-  if (typeof PresReq === 'function') {
+  if (typeof PresReq === 'function' && roomUrl) {
     try {
       const req = new PresReq([roomUrl]);
       await req.start();
-      return { ok: true, message: 'اتصال به نمایشگر / تلویزیون هوشمند برقرار شد.' };
+      return { ok: true, message: 'اتصال بی‌سیم به صفحه نمایش دوم / تلویزیون آغاز شد.' };
     } catch (err) {
       const name = (err as DOMException)?.name;
-      if (name === 'NotAllowedError' || name === 'AbortError') {
-        return { ok: false, message: 'پنجره انتخاب نمایشگر / تلویزیون بسته شد.' };
-      }
-      if (name === 'NotFoundError') {
-        return {
-          ok: false,
-          message: 'هیچ تلویزیون هوشمند یا نمایشگر بی‌سیم (Chromecast / Cast) در شبکه Wi-Fi پیدا نشد.',
-        };
+      if (name === 'AbortError' || name === 'NotAllowedError') {
+        return { ok: false, message: 'انتخاب تلویزیون لغو شد.' };
       }
     }
+  }
+
+  // 4. Samsung Smart View / Xiaomi Cast Android settings intent
+  const plat = detectDevicePlatform();
+  if (plat === 'samsung' || plat === 'xiaomi' || plat === 'android') {
+    return openAndroidWirelessDisplayIntent();
   }
 
   return {
     ok: false,
     message:
-      'برای پخش روی تلویزیون، از منوی بالای گوشی گزینه Smart View / Cast / Screen Mirroring را روشن کنید یا لینک کلاس را در مرورگر تلویزیون باز نمایید.',
+      'برای پخش روی تلویزیون در ویندوز کلید Win + K (یا منوی Cast مرورگر Chrome/Edge)، و در آیفون Screen Mirroring را بزنید.',
   };
 }
