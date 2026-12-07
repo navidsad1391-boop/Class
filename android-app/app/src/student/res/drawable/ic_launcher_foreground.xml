@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Emerald Student monitor frame -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M24,33h60c3.3,0 6,2.7 6,6v32c0,3.3 -2.7,6 -6,6H24c-3.3,0 -6,-2.7 -6,-6V39c0,-3.3 2.7,-6 6,-6z" />
+    <path
+        android:fillColor="#050A14"
+        android:pathData="M26,39h56v26H26z" />
+    <!-- Sky-blue graduation cap inside screen distinguishing Student APK -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,43l20,8l-20,8l-20,-8z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M43,56v5c0,2.5 5,4.5 11,4.5s11,-2 11,-4.5v-5l-11,4.4z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M71,52h2.5v10H71z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M42,81h24v4H42z" />
+</vector>

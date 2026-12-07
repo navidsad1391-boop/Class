@@ -6,7 +6,25 @@ import { requireAuth, signToken, type AuthedRequest } from '../auth.ts';
 const router = Router();
 const COLORS = ['#06b6d4', '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#14b8a6'];
 
+function rejectLockedEdition(
+  req: { headers: Record<string, unknown> },
+  res: { status: (c: number) => { json: (b: unknown) => void } }
+): boolean {
+  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  if (ed === 'teacher' || ed === 'student') {
+    res.status(403).json({
+      error:
+        ed === 'student'
+          ? 'ثبت‌نام و ورود حساب کاربری در نسخه دانش‌آموز غیرفعال است.'
+          : 'ثبت‌نام و ورود حساب کاربری در نسخه مدرس قفل است. فقط از طریق کد کلاس و رمز اختصاصی وارد شوید.',
+    });
+    return true;
+  }
+  return false;
+}
+
 router.post('/register', (req, res) => {
+  if (rejectLockedEdition(req, res)) return;
   const { name, email, phone, password, role } = req.body || {};
   if (!name || !email || !password || String(password).length < 4) {
     res.status(400).json({ error: 'نام، ایمیل و رمز عبور (حداقل ۴ کاراکتر) الزامی است.' });
@@ -32,6 +50,7 @@ router.post('/register', (req, res) => {
 });
 
 router.post('/login', (req, res) => {
+  if (rejectLockedEdition(req, res)) return;
   const { email, username, password } = req.body || {};
   const identifier = String(email ?? username ?? '').trim().toLowerCase();
   if (!identifier || !password) {

@@ -23,11 +23,13 @@ import {
   ShieldCheck,
   Send,
   Calendar,
+  GraduationCap,
 } from 'lucide-react';
 import { apiFetch, buildAppUrl, buildRoomShareUrl } from '../../utils/api';
 import {
   ANDROID_APP_SOURCE_URL,
   ANDROID_CREATOR_APK_DOWNLOAD_URL,
+  ANDROID_STUDENT_APK_DOWNLOAD_URL,
   ANDROID_TEACHER_APK_DOWNLOAD_URL,
   isRoomLicenseExpired,
   openCurrentRoomInAndroidApp,
@@ -218,11 +220,32 @@ export function RoomsTab() {
       `📱 دانلود برنامه اندروید مدرس (فقط کلاس، با اشتراک صفحه):`,
       ANDROID_TEACHER_APK_DOWNLOAD_URL,
       '',
-      '*(دانش‌آموزان بدون نصب برنامه، فقط با لینک کلاس بالا وارد می‌شوند.)*',
+      `🎒 برنامه اختیاری اندروید دانش‌آموز (اشتراک صفحه فقط با اجازه شما):`,
+      ANDROID_STUDENT_APK_DOWNLOAD_URL,
+      '*(دانش‌آموزان بدون نصب برنامه هم می‌توانند مستقیم با لینک بالا وارد شوند.)*',
     ].filter(Boolean);
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
-      toast('بسته دعوت مدرس (لینک + کد + نام کاربری + دانلود نسخه مدرس) کپی شد!', 'success');
+      toast('بسته دعوت مدرس (لینک + کد + نام کاربری + دانلود نسخه مدرس و دانش‌آموز) کپی شد!', 'success');
+    } catch {
+      toast('کپی انجام نشد؛ لطفاً دستی کپی کنید.', 'error');
+    }
+  };
+
+  const copyStudentInvitePack = async (r: Room, shareUrl: string) => {
+    const lines = [
+      `🎒 دعوت‌نامه شرکت در کلاس — ${r.title}`,
+      r.school_name ? `🏫 آموزشگاه: ${r.school_name}` : '',
+      `🔗 لینک ورود مستقیم (مرورگر): ${shareUrl}`,
+      `🔑 کد کلاس: ${r.slug}`,
+      '',
+      `📱 برنامه اختیاری اندروید دانش‌آموز (برای اشتراک صفحه گوشی هنگام اجازه معلم):`,
+      ANDROID_STUDENT_APK_DOWNLOAD_URL,
+      '*(میکروفون، دوربین و اشتراک صفحه فقط با اجازه معلم فعال می‌شوند.)*',
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast('دعوت‌نامه دانش‌آموز (لینک کلاس + دانلود اختیاری APK دانش‌آموز) کپی شد!', 'success');
     } catch {
       toast('کپی انجام نشد؛ لطفاً دستی کپی کنید.', 'error');
     }
@@ -330,6 +353,15 @@ export function RoomsTab() {
           >
             <Download className="w-4 h-4" /> APK مدرس
           </a>
+          <a
+            href={ANDROID_STUDENT_APK_DOWNLOAD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="نسخه ۳: برنامه اندروید دانش‌آموز — ورود به کلاس و اشتراک صفحه فقط با اجازه معلم"
+            className="px-3 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 border border-emerald-400/40 text-xs font-bold flex items-center gap-1.5 transition"
+          >
+            <GraduationCap className="w-4 h-4" /> APK دانش‌آموز
+          </a>
           <button
             onClick={openCreate}
             className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
@@ -339,12 +371,12 @@ export function RoomsTab() {
         </div>
       </div>
 
-      {/* 2-Edition Android APK Control Panel (Creator APK vs Locked Paid Teacher APK) */}
-      <div className="p-4 rounded-2xl border border-violet-400/30 bg-gradient-to-l from-violet-500/8 via-transparent to-amber-500/8 space-y-2.5 text-xs">
+      {/* 3-Edition Android APK Control Panel (Creator + Locked Teacher + Permission-Gated Student) */}
+      <div className="p-4 rounded-2xl border border-violet-400/30 bg-gradient-to-l from-violet-500/8 via-emerald-500/5 to-amber-500/8 space-y-2.5 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-black text-slate-800 dark:text-white flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-violet-400 shrink-0" />
-            دو نسخه مجزای برنامه اندروید (قابل نصب هم‌زمان روی گوشی)
+            سه نسخه مجزای برنامه اندروید (قابل نصب هم‌زمان روی گوشی)
           </div>
           <a
             href={ANDROID_APP_SOURCE_URL}
@@ -355,14 +387,14 @@ export function RoomsTab() {
             پروژه و راهنمای ساخت APK ←
           </a>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 text-[11px]">
           <div className="p-3 rounded-xl bg-amber-500/8 border border-amber-400/30 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-extrabold text-amber-700 dark:text-amber-200 flex items-center gap-1">
-                <Crown className="w-3.5 h-3.5 shrink-0" /> ۱. نسخه سازنده / مدیر (مخصوص شما)
+                <Crown className="w-3.5 h-3.5 shrink-0" /> ۱. نسخه سازنده (مدیر)
               </div>
               <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-4">
-                ساخت کلاس، تعریف نام کاربری/رمز و تاریخ انقضا، مسدودسازی کلاس و اشتراک صفحه.
+                ساخت کلاس، تعریف رمز مدرس، تاریخ انقضا، مسدودسازی و اشتراک صفحه.
               </p>
             </div>
             <a
@@ -377,10 +409,10 @@ export function RoomsTab() {
           <div className="p-3 rounded-xl bg-violet-500/8 border border-violet-400/30 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="font-extrabold text-violet-700 dark:text-violet-200 flex items-center gap-1">
-                <Lock className="w-3.5 h-3.5 shrink-0" /> ۲. نسخه مدرس (فقط کلاس • بدون استفاده رایگان)
+                <Lock className="w-3.5 h-3.5 shrink-0" /> ۲. نسخه مدرس (اشتراکی)
               </div>
               <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-4">
-                قفل‌شده روی ورود با کد کلاس و رمز اختصاصی شما؛ امکان ساخت کلاس یا ثبت‌نام ندارد.
+                قفل‌شده روی ورود با کد کلاس و رمز اختصاصی؛ بدون امکان ساخت کلاس.
               </p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -393,13 +425,44 @@ export function RoomsTab() {
                 title="کپی لینک دانلود نسخه مدرس برای ارسال به استاد"
                 className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-violet-400/35 text-violet-700 dark:text-violet-200 font-bold text-[10.5px] cursor-pointer"
               >
-                کپی لینک
+                کپی
               </button>
               <a
                 href={ANDROID_TEACHER_APK_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-black text-[10.5px]"
+              >
+                دانلود
+              </a>
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-emerald-500/8 border border-emerald-400/30 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-extrabold text-emerald-700 dark:text-emerald-200 flex items-center gap-1">
+                <GraduationCap className="w-3.5 h-3.5 shrink-0" /> ۳. نسخه دانش‌آموز (با اجازه معلم)
+              </div>
+              <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-4">
+                اختیاری — صدا، تصویر و اشتراک زنده صفحه گوشی فقط وقتی معلم اجازه دهد.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(ANDROID_STUDENT_APK_DOWNLOAD_URL);
+                  toast('لینک دانلود نسخه دانش‌آموز کپی شد!', 'success');
+                }}
+                title="کپی لینک دانلود نسخه دانش‌آموز"
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-emerald-400/35 text-emerald-700 dark:text-emerald-200 font-bold text-[10.5px] cursor-pointer"
+              >
+                کپی
+              </button>
+              <a
+                href={ANDROID_STUDENT_APK_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10.5px]"
               >
                 دانلود
               </a>
@@ -504,6 +567,14 @@ export function RoomsTab() {
                     className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" /> ارسال به مدرس
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyStudentInvitePack(r, shareUrl)}
+                    title="کپی دعوت‌نامه دانش‌آموز (لینک مستقیم مرورگر + لینک دانلود اختیاری APK دانش‌آموز)"
+                    className="px-2.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-700 dark:text-sky-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" /> ارسال به دانش‌آموز
                   </button>
                   <button
                     type="button"

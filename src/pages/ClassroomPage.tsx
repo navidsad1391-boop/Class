@@ -119,11 +119,13 @@ import {
 } from '../components/classroom/PhoneScreenCast';
 import {
   ANDROID_APK_DOWNLOAD_URL,
+  ANDROID_STUDENT_APK_DOWNLOAD_URL,
   hasDisplayCaptureApi,
   hasWirelessTvCastApi,
   isCreatorAndroidApp,
   isInsideNavidClassAndroidApp,
   isRoomLicenseExpired,
+  isStudentOnlyAndroidApp,
   isTeacherOnlyAndroidApp,
   notifyAndroidBridgeStop,
   openCurrentRoomInAndroidApp,
@@ -563,7 +565,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [roomMeta, setRoomMeta] = useState<Room | null>(null);
   const [metaError, setMetaError] = useState('');
   const teacherOnlyApp = isTeacherOnlyAndroidApp();
+  const studentOnlyApp = isStudentOnlyAndroidApp();
   const creatorApp = isCreatorAndroidApp();
+  const lockedAppGateRoute = teacherOnlyApp ? '/teacher-gate' : studentOnlyApp ? '/student-gate' : '/';
   const [entryMode, setEntryMode] = useState<'guest' | 'teacher'>(() =>
     isTeacherOnlyAndroidApp() ? 'teacher' : 'guest'
   );
@@ -1709,6 +1713,38 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               playGentleNotificationChime();
             }
           }
+          // Instant kill-switch: if host revokes canScreen or blocks stage for any student (or operator),
+          // immediately stop local display capture AND Android MediaProjection foreground service!
+          if (prev && me.role !== 'host' && (!me.canScreen || me.stageBlocked)) {
+            const hadLocalScreen = Boolean(localScreenRef.current);
+            if (hadLocalScreen) {
+              localScreenRef.current?.getTracks().forEach((t) => {
+                t.onended = null;
+                t.onmute = null;
+                t.stop();
+              });
+              localScreenRef.current = null;
+              setLocalScreenStream(null);
+              setPhoneCastSlides(null);
+              setMobileShareModalOpen(false);
+              notifyAndroidBridgeStop();
+              peersRef.current.forEach((pc, key) => {
+                if (key.endsWith(':screen')) {
+                  pc.close();
+                  peersRef.current.delete(key);
+                }
+              });
+              socketRef.current?.emit('media:toggle', { kind: 'screen', enabled: false });
+              syncFallbackPublisher();
+              toast('⛔ دسترسی اشتراک صفحه شما توسط مدرس لغو و پخش متوقف شد.', 'info');
+            } else if (prev.screen) {
+              setPhoneCastSlides(null);
+              setMobileShareModalOpen(false);
+              notifyAndroidBridgeStop();
+              socketRef.current?.emit('media:toggle', { kind: 'screen', enabled: false });
+              syncFallbackPublisher();
+            }
+          }
           prevSelfPermsRef.current = {
             mic: Boolean(me.canMic),
             cam: Boolean(me.canCam),
@@ -2088,9 +2124,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           toast('دوربین شما توسط مدرس/اپراتور غیرفعال شد.', 'info');
         }
         if (d.kind === 'screen') {
-          localScreenRef.current?.getTracks().forEach((t) => t.stop());
+          localScreenRef.current?.getTracks().forEach((t) => {
+            t.onended = null;
+            t.onmute = null;
+            t.stop();
+          });
           localScreenRef.current = null;
           setLocalScreenStream(null);
+          setPhoneCastSlides(null);
+          setMobileShareModalOpen(false);
+          notifyAndroidBridgeStop();
           peersRef.current.forEach((pc, key) => {
             if (key.endsWith(':screen')) {
               pc.close();
@@ -2329,7 +2372,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       | { autoGuest?: boolean; guestName?: string; password?: string; autoTeacher?: boolean; authToken?: string }
       | null;
     if (!authLoading && roomMeta && !joined && !joining && !autoJoinAttemptedRef.current) {
-      if (teacherOnlyApp || roomMeta.allow_guest === 0) {
+      if (studentOnlyApp) {
+        setEntryMode('guest');
+      } else if (teacherOnlyApp || roomMeta.allow_guest === 0) {
         setEntryMode('teacher');
       }
       if (!teacherOnlyApp && navState?.autoGuest && navState.guestName?.trim()) {
@@ -2342,13 +2387,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           displayGuestName: navState.guestName.trim(),
           roomPassword: navState.password || '',
         });
-      } else if (!teacherOnlyApp && (wantsAuto || navState?.autoTeacher) && (navState?.authToken || (user && token))) {
+      } else if (!teacherOnlyApp && !studentOnlyApp && (wantsAuto || navState?.autoTeacher) && (navState?.authToken || (user && token))) {
         autoJoinAttemptedRef.current = true;
         setEntryMode('teacher');
         joinRoom({ asGuest: false, authToken: navState?.authToken || token || undefined });
       }
     }
-  }, [authLoading, roomMeta, user, token, joined, joining, joinRoom, searchParams, location.state, teacherOnlyApp]);
+  }, [authLoading, roomMeta, user, token, joined, joining, joinRoom, searchParams, location.state, teacherOnlyApp, studentOnlyApp]);
 
   // Generate local offline QR code when invite/phone modal opens
   useEffect(() => {
@@ -2482,6 +2527,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     socketRef.current = null;
     if (teacherOnlyApp) {
       navigate('/teacher-gate');
+    } else if (studentOnlyApp) {
+      navigate('/student-gate');
     } else if (!embed && user && !joinedAsGuestRef.current) {
       navigate('/dashboard/rooms');
     } else {
@@ -2490,7 +2537,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       setSelf(null);
       setUnreadChat(0);
     }
-  }, [cleanupMedia, embed, navigate, teacherOnlyApp, user]);
+  }, [cleanupMedia, embed, navigate, studentOnlyApp, teacherOnlyApp, user]);
 
   useEffect(() => {
     return () => {
@@ -4272,10 +4319,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           <h2 className="text-xl font-black text-rose-400">اتاق یافت نشد</h2>
           <p className="text-sm text-slate-400">{metaError}</p>
           <Link
-            to={teacherOnlyApp ? '/teacher-gate' : '/'}
+            to={lockedAppGateRoute}
             className="inline-block px-5 py-2.5 rounded-xl bg-cyan-500 text-white text-xs font-bold"
           >
-            {teacherOnlyApp ? 'بازگشت به ورود کد کلاس' : 'بازگشت به صفحه اصلی'}
+            {teacherOnlyApp || studentOnlyApp ? 'بازگشت به ورود کد کلاس' : 'بازگشت به صفحه اصلی'}
           </Link>
         </div>
       </div>
@@ -4290,7 +4337,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         <div className="w-full max-w-md p-7 rounded-3xl border border-white/15 bg-[#0b1222] shadow-2xl space-y-5">
           {!embed && (
             <div className="flex items-center justify-between">
-              <Link to={teacherOnlyApp ? '/teacher-gate' : '/'}><Logo size="sm" /></Link>
+              <Link to={lockedAppGateRoute}><Logo size="sm" /></Link>
               <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                 <Radio className="w-3 h-3 animate-pulse" />
                 {roomMeta ? roomTypeLabel(roomMeta.room_type) : 'اتاق آنلاین'}
@@ -4337,7 +4384,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             )}
           </div>
 
-          {/* In locked Teacher Android APK (`ir.navidclass.teacher`), forbid anonymous guest bypass — paid teacher login ONLY! */}
+          {/* Locked edition headers: Teacher APK hides Guest tab; Student APK hides Teacher tab! */}
           {teacherOnlyApp ? (
             <div className="px-3.5 py-2.5 rounded-2xl bg-violet-500/15 border border-violet-400/40 text-xs font-extrabold text-violet-100 flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
@@ -4347,6 +4394,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               <Link
                 to="/teacher-gate"
                 className="text-[10.5px] font-bold text-cyan-300 hover:underline shrink-0"
+              >
+                تغییر کد کلاس
+              </Link>
+            </div>
+          ) : studentOnlyApp ? (
+            <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-xs font-extrabold text-emerald-100 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <UserIcon className="w-4 h-4 text-emerald-300" />
+                ورود دانش‌آموز (دسترسی‌ها با اجازه معلم)
+              </span>
+              <Link
+                to="/student-gate"
+                className="text-[10.5px] font-bold text-sky-300 hover:underline shrink-0"
               >
                 تغییر کد کلاس
               </Link>
@@ -4431,26 +4491,36 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 >
                   بازگشت / تغییر نام
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    cancelWaitingRoom();
-                    setEntryMode('teacher');
-                  }}
-                  className="px-4 py-2 rounded-xl bg-violet-600/30 hover:bg-violet-600 text-violet-100 border border-violet-400/40 text-xs font-bold cursor-pointer"
-                >
-                  مدرس هستید؟ ورود مدرس
-                </button>
+                {!studentOnlyApp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelWaitingRoom();
+                      setEntryMode('teacher');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-violet-600/30 hover:bg-violet-600 text-violet-100 border border-violet-400/40 text-xs font-bold cursor-pointer"
+                  >
+                    مدرس هستید؟ ورود مدرس
+                  </button>
+                )}
               </div>
             </div>
-          ) : entryMode === 'guest' ? (
+          ) : entryMode === 'guest' || studentOnlyApp ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (studentOnlyApp && roomBlockedOrExpired) return;
                 joinRoom({ asGuest: true });
               }}
               className="space-y-3 text-sm"
             >
+              {studentOnlyApp && roomBlockedOrExpired && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs leading-5 font-semibold">
+                  {roomMeta?.status === 'archived'
+                    ? '⛔ این کلاس در حال حاضر توسط مدیر غیرفعال شده است.'
+                    : '⛔ مهلت اشتراک این کلاس به پایان رسیده است. لطفاً با معلم خود تماس بگیرید.'}
+                </div>
+              )}
               <div>
                 <label className="block text-xs text-slate-300 font-semibold mb-1.5">نام شما (فقط نام لازم است)</label>
                 <input
@@ -4482,16 +4552,54 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
               <button
                 type="submit"
-                disabled={joining || !roomMeta}
+                disabled={joining || !roomMeta || (studentOnlyApp && roomBlockedOrExpired)}
                 className="w-full py-3 rounded-xl font-extrabold text-white shadow-xl cursor-pointer disabled:opacity-50"
                 style={{ background: `linear-gradient(135deg, ${settings.accent_color}, ${settings.secondary_color})` }}
               >
-                {joining ? 'در حال اتصال به کلاس...' : 'ورود به‌عنوان مهمان'}
+                {joining
+                  ? 'در حال اتصال به کلاس...'
+                  : studentOnlyApp
+                    ? 'ورود دانش‌آموز به کلاس'
+                    : 'ورود به‌عنوان مهمان'}
               </button>
 
-              <p className="text-[11px] text-slate-400 text-center leading-5">
-                بدون نیاز به ثبت‌نام یا رمز کاربری وارد کلاس می‌شوید. مدرس هستید؟ تب <button type="button" onClick={() => setEntryMode('teacher')} className="text-violet-400 font-bold hover:underline cursor-pointer">ورود مدرس</button> را بزنید.
-              </p>
+              {studentOnlyApp ? (
+                <p className="text-[11px] text-emerald-200/90 text-center leading-5 px-2.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-400/25">
+                  ✅ وارد شده از <b>برنامه اندروید دانش‌آموز</b> — میکروفون، دوربین، تخته و اشتراک زنده صفحه گوشی پس از تأیید اجازه توسط معلم فعال می‌شوند.
+                </p>
+              ) : (
+                <>
+                  <p className="text-[11px] text-slate-400 text-center leading-5">
+                    بدون نیاز به ثبت‌نام یا رمز کاربری وارد کلاس می‌شوید. مدرس هستید؟ تب <button type="button" onClick={() => setEntryMode('teacher')} className="text-violet-400 font-bold hover:underline cursor-pointer">ورود مدرس</button> را بزنید.
+                  </p>
+                  {!isInsideNavidClassAndroidApp() && (
+                    <div className="pt-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10.5px] text-slate-400 border-t border-white/10">
+                      <span>برنامه اختیاری دانش‌آموز (اندروید):</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const r = openCurrentRoomInAndroidApp(
+                            typeof window !== 'undefined' ? window.location.href : undefined,
+                            'student'
+                          );
+                          toast(r.message, r.ok ? 'success' : 'info');
+                        }}
+                        className="text-emerald-300 hover:underline font-bold cursor-pointer"
+                      >
+                        باز کردن در برنامه
+                      </button>
+                      <a
+                        href={ANDROID_STUDENT_APK_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sky-300 hover:underline font-bold"
+                      >
+                        دانلود APK دانش‌آموز
+                      </a>
+                    </div>
+                  )}
+                </>
+              )}
             </form>
           ) : (
             <div className="space-y-3.5 text-sm">
@@ -4755,15 +4863,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   title={
                     creatorApp
                       ? 'متصل از نسخه سازنده اندروید (ضبط نمایشگر MediaProjection فعال)'
-                      : 'متصل از نسخه مدرس اندروید (ضبط نمایشگر MediaProjection فعال)'
+                      : studentOnlyApp
+                        ? 'متصل از نسخه دانش‌آموز اندروید (اشتراک صفحه فقط با اجازه معلم)'
+                        : 'متصل از نسخه مدرس اندروید (ضبط نمایشگر MediaProjection فعال)'
                   }
                   className={`hidden sm:inline-block text-[9.5px] px-1.5 py-0.5 rounded-full font-bold border ${
                     creatorApp
                       ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
-                      : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                      : studentOnlyApp
+                        ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                        : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
                   }`}
                 >
-                  {creatorApp ? 'APK سازنده' : 'APK مدرس'}
+                  {creatorApp ? 'APK سازنده' : studentOnlyApp ? 'APK دانش‌آموز' : 'APK مدرس'}
                 </span>
               )}
             </div>
@@ -7649,6 +7761,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       {/* PHONE SCREEN CAST & UNIFIED CONTENT SHARE STUDIO */}
       {mobileShareModalOpen && (
         <PhoneScreenCastModal
+          isStudent={!isModerator}
           canNativeDisplayMedia={hasDisplayCaptureApi()}
           canWirelessTvCast={hasWirelessTvCastApi(hiddenScreenVideoRef.current || hiddenLocalVideoRef.current)}
           permissionFeedback={screenPermFeedback}
