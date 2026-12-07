@@ -163,13 +163,13 @@ function buildSeedDB(): StaticDB {
       company_name: 'فناوری آموزش هوشمند نویدکلاس',
       company_national_id: '14009876543',
       company_address: 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۴',
-      plan_id: 'edu-monthly-1200',
-      plan_name: 'پکیج ماهانه ۱۲۰۰ کاربره سازمانی (۶۰۰+ نفره)',
+      plan_id: 'edu-monthly-5000',
+      plan_name: 'پکیج ماهانه ۵۰۰۰ کاربره جهانی (حداکثر ظرفیت)',
       plan_type: 'monthly',
-      max_concurrent_users: 1200,
-      max_cameras_edu: 6,
-      max_cameras_vc: 20,
-      max_rooms: 1200,
+      max_concurrent_users: 5000,
+      max_cameras_edu: 8,
+      max_cameras_vc: 24,
+      max_rooms: 5000,
       plan_expires_at: futureIso(90),
       recording_quota_hours: 60,
       recording_used_seconds: 1840,
@@ -301,13 +301,15 @@ function loadDB(): StaticDB {
       const parsed = JSON.parse(raw) as StaticDB;
       if (parsed && Array.isArray(parsed.rooms) && Array.isArray(parsed.users) && parsed.org) {
         if (
-          (parsed.org.plan_id === 'edu-monthly-100' || parsed.org.plan_id === 'edu-monthly-1000') &&
-          (parsed.org.max_concurrent_users || 0) <= 1000
+          (parsed.org.plan_id === 'edu-monthly-100' ||
+            parsed.org.plan_id === 'edu-monthly-1000' ||
+            parsed.org.plan_id === 'edu-monthly-1200') &&
+          (parsed.org.max_concurrent_users || 0) <= 1200
         ) {
-          parsed.org.plan_id = 'edu-monthly-1200';
-          parsed.org.plan_name = 'پکیج ماهانه ۱۲۰۰ کاربره سازمانی (۶۰۰+ نفره)';
-          parsed.org.max_concurrent_users = 1200;
-          parsed.org.max_rooms = Math.max(1200, parsed.org.max_rooms || 1200);
+          parsed.org.plan_id = 'edu-monthly-5000';
+          parsed.org.plan_name = 'پکیج ماهانه ۵۰۰۰ کاربره جهانی (حداکثر ظرفیت)';
+          parsed.org.max_concurrent_users = 5000;
+          parsed.org.max_rooms = Math.max(5000, parsed.org.max_rooms || 5000);
         }
         return parsed;
       }

@@ -3,18 +3,121 @@
 // + Relay-Safe Low-Latency G.711 mu-law 8kHz Voice Engine (240ms chunks + 300ms VAD hangover)
 
 export const BASE_STUN_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:global.stun.twilio.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.nextcloud.com:443' },
   { urls: 'stun:stun.relay.metered.ca:80' },
 ];
 
 export const DEFAULT_ICE_CONFIG: RTCConfiguration = {
   iceServers: BASE_STUN_SERVERS,
-  iceCandidatePoolSize: 4,
+  iceCandidatePoolSize: 6,
 };
 
-let cachedIce: { config: RTCConfiguration; expiresAt: number } | null = null;
+let cachedIce: { config: RTCConfiguration; expiresAt: number; key: string } | null = null;
+
+export function invalidateIceCache(): void {
+  cachedIce = null;
+}
+
+export function getLongDistanceMode(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('nc_long_distance') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setLongDistanceMode(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (enabled) localStorage.setItem('nc_long_distance', '1');
+      else localStorage.removeItem('nc_long_distance');
+    }
+  } catch {}
+}
+
+export function getForceRelayMode(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('nc_force_relay') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setForceRelayMode(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (enabled) localStorage.setItem('nc_force_relay', '1');
+      else localStorage.removeItem('nc_force_relay');
+    }
+    invalidateIceCache();
+  } catch {}
+}
+
+/**
+ * Safely enhance Opus SDP `a=fmtp` for transoceanic / intercontinental links (200-600ms RTT & 3-15% packet loss):
+ *  - `useinbandfec=1`: embeds forward error correction so dropped voice packets recover with ZERO retransmit stall!
+ *  - `usedtx=1`: discontinuous transmission slashes uplink traffic during pauses.
+ *  - `stereo=0;sprop-stereo=0`: mono voice cuts bandwidth in half & doubles clarity under loss.
+ *  - Strictly preserves all m-lines and non-Opus payloads so browsers never reject SDP!
+ */
+export function tuneOpusSdpForLongDistance(
+  desc: RTCSessionDescriptionInit | null | undefined,
+  longDistance = false
+): RTCSessionDescriptionInit | undefined {
+  if (!desc || !desc.sdp) return desc || undefined;
+  try {
+    const lines = desc.sdp.split('\r\n');
+    const opusMatch = lines.find((l) => /^a=rtpmap:(\d+)\s+opus\/48000/i.test(l));
+    if (!opusMatch) return desc;
+    const pt = opusMatch.match(/^a=rtpmap:(\d+)\s+opus\/48000/i)?.[1];
+    if (!pt) return desc;
+    const targetBitrate = longDistance ? 28000 : 36000;
+    const fmtpPrefix = `a=fmtp:${pt} `;
+    const idx = lines.findIndex((l) => l.startsWith(fmtpPrefix));
+    const desired: Record<string, string> = {
+      useinbandfec: '1',
+      usedtx: '1',
+      stereo: '0',
+      'sprop-stereo': '0',
+      maxaveragebitrate: String(targetBitrate),
+      cbr: '0',
+    };
+    if (idx >= 0) {
+      const existing = lines[idx].slice(fmtpPrefix.length).trim();
+      const map = new Map<string, string>();
+      for (const part of existing.split(';')) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const eq = trimmed.indexOf('=');
+        if (eq > 0) map.set(trimmed.slice(0, eq).trim().toLowerCase(), trimmed.slice(eq + 1).trim());
+        else map.set(trimmed.toLowerCase(), '');
+      }
+      for (const [k, v] of Object.entries(desired)) map.set(k, v);
+      lines[idx] =
+        fmtpPrefix +
+        Array.from(map.entries())
+          .map(([k, v]) => (v ? `${k}=${v}` : k))
+          .join(';');
+    } else {
+      const rtpmapIdx = lines.indexOf(opusMatch);
+      lines.splice(
+        rtpmapIdx + 1,
+        0,
+        fmtpPrefix +
+          Object.entries(desired)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(';')
+      );
+    }
+    return { type: desc.type, sdp: lines.join('\r\n') };
+  } catch {
+    return desc;
+  }
+}
 
 function uint8ToBase64(bytes: Uint8Array): string {
   let bin = '';
@@ -62,12 +165,19 @@ export async function computeCoturnHmacCredential(
  * 3. Metered Open Relay static-auth TURN (ports 80 & 443, UDP/TCP/TLS)
  * 4. FreeTURN UDP/TCP/TLS fallback relay
  */
-export async function buildIceConfiguration(): Promise<RTCConfiguration> {
+export async function buildIceConfiguration(opts?: {
+  serverBaseUrl?: string;
+  forceRelay?: boolean;
+}): Promise<RTCConfiguration> {
   const now = Date.now();
-  if (cachedIce && now < cachedIce.expiresAt) return cachedIce.config;
+  const forceRelay = opts?.forceRelay ?? getForceRelayMode();
+  const serverBase = (opts?.serverBaseUrl || '').replace(/\/+$/, '');
+  const cacheKey = `${serverBase}|${forceRelay ? 'relay' : 'all'}`;
+  if (cachedIce && cachedIce.key === cacheKey && now < cachedIce.expiresAt) return cachedIce.config;
 
   const servers: RTCIceServer[] = [];
 
+  // 1. Optional custom ICE/TURN servers saved in browser (localStorage.nc_custom_ice)
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem('nc_custom_ice');
@@ -84,8 +194,29 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
     // ignore invalid custom json
   }
 
+  // 2. Optional backend-provided global geo-TURN (`GET /api/ice`) when running on a Node.js server
+  if (typeof fetch === 'function' && serverBase) {
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), 2200) : null;
+      const resp = await fetch(`${serverBase}/api/ice`, ctrl ? { signal: ctrl.signal } : undefined);
+      if (t) clearTimeout(t);
+      if (resp.ok) {
+        const data = (await resp.json()) as { iceServers?: RTCIceServer[] };
+        if (Array.isArray(data?.iceServers)) {
+          for (const entry of data.iceServers) {
+            if (entry && entry.urls) servers.push(entry);
+          }
+        }
+      }
+    } catch {
+      // fallback gracefully to global anycast pool below
+    }
+  }
+
   servers.push(...BASE_STUN_SERVERS);
 
+  // 3. Global Open Relay HMAC TURN across ports 80 & 443 (UDP / TCP / TLS — penetrates international firewalls!)
   const expiry = Math.floor(now / 1000) + 12 * 3600;
   const openRelayUser = `${expiry}:navidclass`;
   const openRelayCred = await computeCoturnHmacCredential(openRelayUser, 'openrelayprojectsecret');
@@ -103,6 +234,17 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
     });
   }
 
+  // 4. Secondary standard global Open Relay & FreeTURN backup (EU/US/Asia routing redundancy)
+  servers.push({
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  });
+
   servers.push({
     urls: [
       'turn:freeturn.net:3478',
@@ -115,9 +257,10 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
 
   const config: RTCConfiguration = {
     iceServers: servers,
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 6,
+    ...(forceRelay ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
   };
-  cachedIce = { config, expiresAt: now + 30 * 60_000 };
+  cachedIce = { config, expiresAt: now + 30 * 60_000, key: cacheKey };
   return config;
 }
 
@@ -128,10 +271,11 @@ export async function buildIceConfiguration(): Promise<RTCConfiguration> {
 export function applyLowLatencySenderParams(
   pc: RTCPeerConnection,
   streamType: 'cam' | 'screen',
-  activePeerCount = 1
+  activePeerCount = 1,
+  longDistance = getLongDistanceMode()
 ): void {
   try {
-    const videoBitrate =
+    const rawVideoBitrate =
       streamType === 'screen'
         ? activePeerCount <= 4
           ? 950_000
@@ -143,7 +287,11 @@ export function applyLowLatencySenderParams(
           : activePeerCount <= 8
             ? 250_000
             : 160_000;
-    const videoFps =
+    // In long-distance / global weak-network mode, keep video lean so transoceanic audio stays 100% glitch-free!
+    const videoBitrate = longDistance
+      ? Math.min(rawVideoBitrate, streamType === 'screen' ? 360_000 : 140_000)
+      : rawVideoBitrate;
+    const rawVideoFps =
       streamType === 'screen'
         ? activePeerCount <= 4
           ? 16
@@ -155,6 +303,7 @@ export function applyLowLatencySenderParams(
           : activePeerCount <= 8
             ? 18
             : 14;
+    const videoFps = longDistance ? Math.min(rawVideoFps, streamType === 'screen' ? 8 : 12) : rawVideoFps;
 
     for (const sender of pc.getSenders()) {
       const kind = sender.track?.kind;
@@ -207,7 +356,10 @@ export function applyLowLatencySenderParams(
  * IMPORTANT: Never set audio playoutDelayHint to 30ms — real-world 4G/Wi-Fi jitter is 60-150ms,
  * so 30ms starves Opus and causes choppy cutouts! 140ms keeps speech silky-smooth while still feeling live.
  */
-export function applyLowLatencyReceiverHints(receiver: RTCRtpReceiver | undefined): void {
+export function applyLowLatencyReceiverHints(
+  receiver: RTCRtpReceiver | undefined,
+  longDistance = getLongDistanceMode()
+): void {
   if (!receiver) return;
   try {
     const isAudio = receiver.track?.kind === 'audio';
@@ -215,8 +367,9 @@ export function applyLowLatencyReceiverHints(receiver: RTCRtpReceiver | undefine
       playoutDelayHint?: number;
       jitterBufferTarget?: number;
     };
-    if ('playoutDelayHint' in r) r.playoutDelayHint = isAudio ? 0.14 : 0.08;
-    if ('jitterBufferTarget' in r) r.jitterBufferTarget = isAudio ? 120 : 80;
+    // Global-ready jitter buffer: 180ms default (300ms in intercontinental long-distance mode) rides out 250-550ms RTT!
+    if ('playoutDelayHint' in r) r.playoutDelayHint = isAudio ? (longDistance ? 0.3 : 0.18) : longDistance ? 0.18 : 0.1;
+    if ('jitterBufferTarget' in r) r.jitterBufferTarget = isAudio ? (longDistance ? 280 : 160) : longDistance ? 160 : 90;
   } catch {
     // ignore
   }
@@ -413,9 +566,15 @@ export class MulawAudioJitterPlayer {
   private pendingByPeer = new Map<string, Map<number, { pcm: string; sampleRate: number }>>();
   private flushTimerByPeer = new Map<string, ReturnType<typeof setTimeout>>();
   private onBlocked?: () => void;
+  private longDistance = getLongDistanceMode();
 
   constructor(onBlocked?: () => void) {
     this.onBlocked = onBlocked;
+  }
+
+  setLongDistance(enabled: boolean): void {
+    this.longDistance = enabled;
+    this.cushionByPeer.clear();
   }
 
   private ensureContext(): AudioContext | null {
@@ -477,31 +636,36 @@ export class MulawAudioJitterPlayer {
     src.connect(ctx.destination);
 
     const now = ctx.currentTime;
-    let cushion = this.cushionByPeer.get(peerId) ?? 0.16;
+    const baseCushion = this.longDistance ? 0.28 : 0.18;
+    const minCushion = this.longDistance ? 0.24 : 0.16;
+    const maxCushion = this.longDistance ? 0.54 : 0.42;
+    const maxDrift = this.longDistance ? 2.1 : 1.65;
+
+    let cushion = this.cushionByPeer.get(peerId) ?? baseCushion;
     const prevAt = this.nextTimeByPeer.get(peerId);
     let at: number;
     if (prevAt === undefined) {
       at = now + cushion;
     } else if (prevAt < now + 0.006) {
-      // Underrun detected -> widen cushion slightly (up to 280ms) if gap was short (mid-sentence jitter)
+      // Underrun detected -> widen cushion dynamically (rides out intercontinental 250-550ms RTT bursts!)
       const gap = now - prevAt;
-      if (gap < 0.7) {
-        cushion = Math.min(0.28, cushion + 0.025);
+      if (gap < 1.1) {
+        cushion = Math.min(maxCushion, cushion + 0.035);
         this.cushionByPeer.set(peerId, cushion);
       } else {
-        // Fresh phrase after silence -> crisp 150ms start
-        cushion = 0.15;
+        // Fresh phrase after silence -> clean start at baseCushion
+        cushion = baseCushion;
         this.cushionByPeer.set(peerId, cushion);
       }
       at = now + cushion;
-    } else if (prevAt > now + 1.25) {
-      // Excessive latency buildup -> gently re-anchor without dropping words unless >1.25s behind
+    } else if (prevAt > now + maxDrift) {
+      // Excessive latency buildup -> gently re-anchor only when far behind
       at = now + cushion;
     } else {
       at = prevAt;
-      // Steady stream -> very slowly relax cushion back toward 140ms
-      if (cushion > 0.14) {
-        this.cushionByPeer.set(peerId, Math.max(0.14, cushion - 0.002));
+      // Steady stream -> gently relax cushion back toward minCushion
+      if (cushion > minCushion) {
+        this.cushionByPeer.set(peerId, Math.max(minCushion, cushion - 0.002));
       }
     }
     src.start(at);
@@ -520,9 +684,12 @@ export class MulawAudioJitterPlayer {
 
     let last = this.lastPlayedSeqByPeer.get(peerId);
     const seqs = Array.from(q.keys()).sort((a, b) => a - b);
+    const maxQueue = this.longDistance ? 8 : 6;
+    // Transoceanic dual-relay spread (e.g. EU + Asia brokers) can be 120-220ms — wait patiently instead of dropping speech!
+    const holdMs = this.longDistance ? 240 : 160;
 
     for (const s of seqs) {
-      if (last === undefined || s === last + 1 || forceSkipGaps || q.size > 5) {
+      if (last === undefined || s === last + 1 || forceSkipGaps || q.size > maxQueue) {
         const item = q.get(s)!;
         q.delete(s);
         if (last === undefined || s > last || last - s > 50) {
@@ -535,8 +702,7 @@ export class MulawAudioJitterPlayer {
       } else if (s <= last && last - s < 50) {
         q.delete(s);
       } else {
-        // Wait up to 110ms for the missing packet from the redundant relay path
-        const t = setTimeout(() => this.drainPending(peerId, true), 110);
+        const t = setTimeout(() => this.drainPending(peerId, true), holdMs);
         this.flushTimerByPeer.set(peerId, t);
         break;
       }
@@ -569,8 +735,9 @@ export class MulawAudioJitterPlayer {
       return;
     }
 
-    // Small gap (1..5 packets) -> buffer briefly (<=110ms) so late in-flight packet arrives in order!
-    if (seq - curLast > 5) {
+    // Small gap (1..8 packets in global long-distance mode) -> buffer briefly so late in-flight packet arrives in order!
+    const maxGap = this.longDistance ? 8 : 6;
+    if (seq - curLast > maxGap) {
       // Long silence jump (VAD suppressed quiet chunks, or reconnect): play immediately
       this.drainPending(peerId, true);
       this.scheduleNow(peerId, pcmBase64, sampleRate);

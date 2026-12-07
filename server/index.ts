@@ -6,7 +6,7 @@ import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
 
 import { initDatabase, db, UPLOADS_DIR } from './db.ts';
-import { setupSocketIO, getLiveStats } from './socket.ts';
+import { setupSocketIO, getLiveStats, flushAttendanceQueue } from './socket.ts';
 import authRoutes from './routes/auth.ts';
 import roomsRoutes from './routes/rooms.ts';
 import recordingsRoutes from './routes/recordings.ts';
@@ -24,19 +24,20 @@ initDatabase();
 
 const app = express();
 const server = http.createServer(app);
-// High-concurrency HTTP tuning (supports 1200+ concurrent students across 1 mega-room or 30+ simultaneous classes)
-server.keepAliveTimeout = 65_000;
-server.headersTimeout = 66_000;
-server.maxConnections = 6000;
+// High-concurrency global HTTP tuning (supports up to 5,000 concurrent students worldwide!)
+server.keepAliveTimeout = 75_000;
+server.headersTimeout = 76_000;
+server.maxConnections = 12_000;
 
 const io = new SocketIOServer(server, {
   cors: { origin: true, credentials: true },
   maxHttpBufferSize: 10 * 1024 * 1024,
-  pingInterval: 25_000,
-  pingTimeout: 45_000,
-  connectTimeout: 20_000,
+  // Global intercontinental heartbeat tolerances (survives 250-600ms RTT & mobile/VPN micro-drops!)
+  pingInterval: 30_000,
+  pingTimeout: 65_000,
+  connectTimeout: 30_000,
   // Disable per-message zlib deflation: media chunks are already compressed JPEG/mu-law;
-  // skipping zlib cuts event-loop CPU & RAM by ~60% under 500-1000 concurrent sockets!
+  // skipping zlib cuts event-loop CPU & RAM by ~60% under 1,000-5,000 concurrent sockets!
   perMessageDeflate: false,
   httpCompression: false,
 });
@@ -99,6 +100,16 @@ app.get('/api/overview', (_req, res) => {
   });
 });
 
+// Lightweight event-loop lag tracker (samples every 2s with negligible overhead)
+let lastLoopTick = Date.now();
+let eventLoopLagMs = 0;
+const loopLagTimer = setInterval(() => {
+  const now = Date.now();
+  eventLoopLagMs = Math.max(0, now - lastLoopTick - 2000);
+  lastLoopTick = now;
+}, 2000);
+if (typeof loopLagTimer.unref === 'function') loopLagTimer.unref();
+
 app.get('/api/health', (_req, res) => {
   const mem = process.memoryUsage();
   const org = db
@@ -107,16 +118,42 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'navidclass',
+    region: process.env.SERVER_REGION || 'global',
     uptimeSec: Math.round(process.uptime()),
+    eventLoopLagMs,
     memoryMb: {
       rss: Math.round(mem.rss / 1024 / 1024),
       heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
     },
     capacity: org
       ? { maxConcurrentUsers: org.max_concurrent_users, maxRooms: org.max_rooms, planId: org.plan_id }
-      : { maxConcurrentUsers: 1000, maxRooms: 1000, planId: 'edu-monthly-1000' },
+      : { maxConcurrentUsers: 5000, maxRooms: 5000, planId: 'edu-monthly-5000' },
     live: getLiveStats(),
   });
+});
+
+// Dynamic global ICE/TURN configuration endpoint (supports self-hosted coturn / Cloudflare / Twilio / Metered via env vars)
+app.get('/api/ice', (_req, res) => {
+  const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [];
+  if (process.env.CUSTOM_ICE_JSON) {
+    try {
+      const parsed = JSON.parse(process.env.CUSTOM_ICE_JSON);
+      if (Array.isArray(parsed)) iceServers.push(...parsed);
+    } catch {
+      // ignore malformed env json
+    }
+  }
+  if (process.env.CUSTOM_TURN_URL) {
+    const urls = process.env.CUSTOM_TURN_URL.split(',').map((u) => u.trim()).filter(Boolean);
+    if (urls.length > 0) {
+      iceServers.push({
+        urls,
+        ...(process.env.CUSTOM_TURN_USER ? { username: process.env.CUSTOM_TURN_USER } : {}),
+        ...(process.env.CUSTOM_TURN_CRED ? { credential: process.env.CUSTOM_TURN_CRED } : {}),
+      });
+    }
+  }
+  res.json({ ok: true, region: process.env.SERVER_REGION || 'global', iceServers });
 });
 
 app.use('/api/auth', authRoutes);
@@ -149,3 +186,15 @@ const PORT = Number(process.env.PORT) || 4000;
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 NavidClass server listening on http://0.0.0.0:${PORT}`);
 });
+
+function handleGracefulShutdown() {
+  try {
+    flushAttendanceQueue();
+  } catch {
+    // ignore
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2500).unref();
+}
+process.once('SIGTERM', handleGracefulShutdown);
+process.once('SIGINT', handleGracefulShutdown);

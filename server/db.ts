@@ -55,13 +55,13 @@ export function initDatabase() {
       company_national_id TEXT DEFAULT '۱۴۰۰۹۸۷۶۵۴۳',
       company_address TEXT DEFAULT 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۶',
       -- active subscription state
-      plan_id TEXT DEFAULT 'edu-monthly-1200',
-      plan_name TEXT DEFAULT 'ماهانه ۱۲۰۰ کاربره سازمانی (پشتیبانی کلاس‌های ۶۰۰+ نفره و ۳۰ کلاس همزمان)',
+      plan_id TEXT DEFAULT 'edu-monthly-5000',
+      plan_name TEXT DEFAULT 'ماهانه ۵۰۰۰ کاربره جهانی (حداکثر ظرفیت سازمانی و وبینار)',
       plan_type TEXT DEFAULT 'monthly', -- monthly | daily | video_conference
-      max_concurrent_users INTEGER DEFAULT 1200,
-      max_cameras_edu INTEGER DEFAULT 6,
-      max_cameras_vc INTEGER DEFAULT 20,
-      max_rooms INTEGER DEFAULT 1200,
+      max_concurrent_users INTEGER DEFAULT 5000,
+      max_cameras_edu INTEGER DEFAULT 8,
+      max_cameras_vc INTEGER DEFAULT 24,
+      max_rooms INTEGER DEFAULT 5000,
       plan_expires_at TEXT,
       recording_quota_hours REAL DEFAULT 60,
       recording_used_seconds INTEGER DEFAULT 0,
@@ -434,15 +434,15 @@ export function initDatabase() {
     }
   }
 
-  // Safe migration: upgrade legacy default seeded plan so 600-user mega-rooms & 20×40 (800+) classes never hit an artificial cap
+  // Safe migration: upgrade legacy default seeded plan to maximum 5,000-user tier (matches server/plans.ts ceiling)
   try {
     db.exec(`
       UPDATE org_settings
-      SET plan_id = 'edu-monthly-1200',
-          plan_name = 'ماهانه ۱۲۰۰ کاربره سازمانی (پشتیبانی کلاس‌های ۶۰۰+ نفره و ۳۰ کلاس همزمان)',
-          max_concurrent_users = 1200,
-          max_rooms = CASE WHEN max_rooms < 1200 THEN 1200 ELSE max_rooms END
-      WHERE id = 1 AND plan_id IN ('edu-monthly-100', 'edu-monthly-1000') AND max_concurrent_users <= 1000;
+      SET plan_id = 'edu-monthly-5000',
+          plan_name = 'ماهانه ۵۰۰۰ کاربره جهانی (حداکثر ظرفیت سازمانی و وبینار)',
+          max_concurrent_users = 5000,
+          max_rooms = CASE WHEN max_rooms < 5000 THEN 5000 ELSE max_rooms END
+      WHERE id = 1 AND plan_id IN ('edu-monthly-100', 'edu-monthly-1000', 'edu-monthly-1200') AND max_concurrent_users <= 1200;
     `);
   } catch {
     // ignore if table not yet seeded

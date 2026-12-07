@@ -6,37 +6,42 @@ import { schnorr } from '@noble/secp256k1';
 import { sha256Hex } from './hash';
 import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './roomLink';
 
-// Verified port-443 public Nostr relays supporting NIP-78 replaceable events (kind 30078)
+// Globally distributed port-443 public Nostr relays (North America, Europe, Asia-Pacific/Japan, Anycast)
+// supporting NIP-78 replaceable events (kind 30078)
 export const NOSTR_STORAGE_RELAYS = [
-  'wss://nos.lol',
-  'wss://relay.primal.net',
-  'wss://relay.nostr.net',
-  'wss://nostr-01.yakihonne.com',
-  'wss://relay.snort.social',
-  'wss://nostr.mom',
-  'wss://relay.nostr.wirednet.jp',
-  'wss://nostr.sathoarder.com',
+  'wss://nos.lol',                  // EU (Germany/Finland)
+  'wss://relay.primal.net',         // US / Global CDN
+  'wss://relay.nostr.net',          // Global
+  'wss://nostr-01.yakihonne.com',   // Global / Asia
+  'wss://relay.snort.social',       // EU / Global
+  'wss://nostr.mom',                // EU
+  'wss://relay.nostr.wirednet.jp',  // Asia-Pacific (Japan)
+  'wss://nostr.sathoarder.com',     // US
+  'wss://relay.nostr.band',         // EU / Global
 ];
 
-// Fast port-443 public Nostr relays for real-time ephemeral room events (kind 25419)
+// Fast globally distributed port-443 Nostr relays for real-time ephemeral room events (kind 25419)
 export const NOSTR_LIVE_RELAYS = [
-  'wss://nos.lol',
-  'wss://relay.primal.net',
-  'wss://relay.nostr.net',
-  'wss://nostr-01.yakihonne.com',
-  'wss://relay.snort.social',
-  'wss://nostr.mom',
-  'wss://relay.damus.io',
-  'wss://relay.nostr.com',
-  'wss://yabu.me',
+  'wss://nos.lol',                  // EU (Germany)
+  'wss://relay.primal.net',         // US / Global Anycast
+  'wss://relay.nostr.net',          // Global
+  'wss://nostr-01.yakihonne.com',   // Asia / Global
+  'wss://relay.snort.social',       // EU / Global
+  'wss://nostr.mom',                // EU
+  'wss://relay.damus.io',           // North America (Cloudflare)
+  'wss://relay.nostr.com',          // US
+  'wss://yabu.me',                  // Asia-Pacific (Japan)
+  'wss://relay.nostr.wirednet.jp',  // Asia-Pacific (Japan)
+  'wss://relay.nostr.band',         // EU / Global
 ];
 
-// Public anonymous MQTT-over-WSS brokers (connected in PARALLEL to avoid split-brain!)
+// Globally distributed anonymous MQTT-over-WSS brokers (includes PORT 443 to pierce strict firewalls worldwide!)
 export const MQTT_BROKERS = [
-  { name: 'EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },
-  { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
-  { name: 'Mosquitto', url: 'wss://test.mosquitto.org:8081' }, // Eclipse Mosquitto listens on /
-  { name: 'ConnectMQ', url: 'wss://broker.connectmq.com:8084/mqtt' },
+  { name: 'Eclipse443', url: 'wss://mqtt.eclipseprojects.io:443/mqtt' }, // Port 443 — bypasses corporate/school/ISP blocks!
+  { name: 'EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },               // Global / Asia-EU-US
+  { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },          // Europe / North America
+  { name: 'Mosquitto', url: 'wss://test.mosquitto.org:8081' },           // UK / Europe
+  { name: 'ConnectMQ', url: 'wss://broker.connectmq.com:8084/mqtt' },    // North America / Global
 ];
 
 export const NTFY_BASE = 'https://ntfy.sh';

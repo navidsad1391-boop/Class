@@ -68,6 +68,7 @@ import {
   MoreHorizontal,
   SlidersHorizontal,
   VolumeX,
+  Globe,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -90,9 +91,15 @@ import {
   DEFAULT_ICE_CONFIG,
   extractSdpSessionId,
   FallbackFrameBus,
+  getForceRelayMode,
+  getLongDistanceMode,
+  invalidateIceCache,
   MulawAudioJitterPlayer,
   playGentleNotificationChime,
+  setForceRelayMode,
+  setLongDistanceMode,
   startMulawVoiceCapture,
+  tuneOpusSdpForLongDistance,
 } from '../utils/mediaRelay';
 import { Logo } from '../components/Logo';
 import { Whiteboard } from '../components/classroom/Whiteboard';
@@ -698,6 +705,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [permDrawerHideNames, setPermDrawerHideNames] = useState(true);
   const [stageToolsOpen, setStageToolsOpen] = useState(false);
   const [moreDockOpen, setMoreDockOpen] = useState(false);
+  // True online participant count for mega-rooms (>250..5,000 users) + global long-distance network presets
+  const [roomTotalCount, setRoomTotalCount] = useState(0);
+  const [longDistanceMode, setLongDistanceState] = useState<boolean>(() => getLongDistanceMode());
+  const [forceRelayMode, setForceRelayState] = useState<boolean>(() => getForceRelayMode());
+  const [customIceInput, setCustomIceInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('nc_custom_ice') || '';
+    } catch {
+      return '';
+    }
+  });
+  const longDistanceRef = useRef(longDistanceMode);
+  useEffect(() => {
+    longDistanceRef.current = longDistanceMode;
+    mulawPlayerRef.current?.setLongDistance(longDistanceMode);
+  }, [longDistanceMode]);
   const mulawPlayerRef = useRef<MulawAudioJitterPlayer | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const localScreenCaptureVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -789,7 +812,10 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
   // Pre-warm dynamic STUN + time-limited HMAC TURN ICE servers before joining
   useEffect(() => {
-    buildIceConfiguration()
+    const srvBase = !isStaticTransportActive()
+      ? (IS_STATIC_MODE ? getCustomServerUrl() : '') || window.location.origin
+      : '';
+    buildIceConfiguration({ serverBaseUrl: srvBase, forceRelay: getForceRelayMode() })
       .then((cfg) => {
         iceConfigRef.current = cfg;
       })
@@ -878,13 +904,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           // If uplink buffer is genuinely congested (>38KB queued), skip this video frame so audio stays instant!
           if (buffered <= 38_000) {
             if (cur.camOn && fallbackCamSubsRef.current.size > 0 && hiddenLocalVideoRef.current) {
-              const highLoad = buffered > 16_000;
+              const highLoad = buffered > 16_000 || longDistanceRef.current;
               const data = captureVideoElementFrame(
                 hiddenLocalVideoRef.current,
                 canvas,
-                highLoad ? 200 : 256,
-                highLoad ? 0.32 : 0.40,
-                highLoad ? 12_000 : 20_000
+                highLoad ? 192 : 256,
+                highLoad ? 0.30 : 0.40,
+                highLoad ? 11_000 : 20_000
               );
               if (data) {
                 camFrameSeqRef.current++;
@@ -893,8 +919,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             if (cur.screenOn && fallbackScreenSubsRef.current.size > 0 && localScreenCaptureVideoRef.current) {
               const now = Date.now();
-              if (now - lastScreenSentAtRef.current >= 380) {
-                const data = captureVideoElementFrame(localScreenCaptureVideoRef.current, canvas, 640, 0.50, 28_000);
+              const screenMinGap = longDistanceRef.current ? 550 : 380;
+              if (now - lastScreenSentAtRef.current >= screenMinGap) {
+                const data = captureVideoElementFrame(
+                  localScreenCaptureVideoRef.current,
+                  canvas,
+                  longDistanceRef.current ? 448 : 640,
+                  longDistanceRef.current ? 0.42 : 0.50,
+                  longDistanceRef.current ? 18_000 : 28_000
+                );
                 if (data) {
                   // Skip resending identical static slide/screen frames unless 2.2s elapsed
                   const mid = Math.floor(data.length / 2);
@@ -1057,7 +1090,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     };
 
     pc.ontrack = (e) => {
-      applyLowLatencyReceiverHints(e.receiver);
+      applyLowLatencyReceiverHints(e.receiver, longDistanceRef.current);
       const addTrack = (tr: MediaStreamTrack) => {
         collectedTracks.set(tr.id, tr);
         tr.onunmute = () => publishRemoteSnapshot();
@@ -1113,9 +1146,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           if (shouldInitiateRestart) {
             iceRestartedRef.current.add(key);
             pc.createOffer({ iceRestart: true })
-              .then((offer) => pc.setLocalDescription(offer))
+              .then((offer) => pc.setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current)))
               .then(() => {
-                applyLowLatencySenderParams(pc, streamType, peersRef.current.size);
+                applyLowLatencySenderParams(pc, streamType, peersRef.current.size, longDistanceRef.current);
                 socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
               })
               .catch(() => {});
@@ -1126,9 +1159,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
 
     if (initiator) {
       pc.createOffer()
-        .then((offer) => pc.setLocalDescription(offer))
+        .then((offer) => pc.setLocalDescription(tuneOpusSdpForLongDistance(offer, longDistanceRef.current)))
         .then(() => {
-          applyLowLatencySenderParams(pc, streamType, peersRef.current.size);
+          applyLowLatencySenderParams(pc, streamType, peersRef.current.size, longDistanceRef.current);
           socketRef.current?.emit('webrtc:offer', { to: remoteSocketId, sdp: pc.localDescription, streamType });
         })
         .catch(() => {});
@@ -1223,9 +1256,13 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (!mulawPlayerRef.current) {
         mulawPlayerRef.current = new MulawAudioJitterPlayer(() => setAudioBlocked(true));
       }
+      mulawPlayerRef.current.setLongDistance(longDistanceRef.current);
       mulawPlayerRef.current.unlock();
-      // Ensure HMAC-SHA1 TURN servers are initialized before any peer connection runs
-      await buildIceConfiguration()
+      const customSrv = IS_STATIC_MODE ? getCustomServerUrl() : '';
+      const useStaticSock = isStaticTransportActive();
+      const iceServerBase = !useStaticSock ? customSrv || window.location.origin : '';
+      // Ensure global multi-continent STUN + HMAC-SHA1 port-443 TURN (+ optional /api/ice geo-TURN) are ready
+      await buildIceConfiguration({ serverBaseUrl: iceServerBase, forceRelay: getForceRelayMode() })
         .then((cfg) => {
           iceConfigRef.current = cfg;
         })
@@ -1236,14 +1273,15 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
-      const customSrv = IS_STATIC_MODE ? getCustomServerUrl() : '';
-      const useStaticSock = isStaticTransportActive();
       const socket: Socket | RoomSocketLike = useStaticSock
         ? createStaticRoomSocket()
         : io(customSrv || undefined, {
             path: '/socket.io',
             transports: ['websocket', 'polling'],
-            timeout: 15000,
+            timeout: 25_000,
+            reconnectionDelay: 1000,
+            reconnectionDelayMax: 12_000,
+            randomizationFactor: 0.5,
           });
       socketRef.current = socket;
 
@@ -1363,6 +1401,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               setLayout('gallery');
             }
             setParticipants(initParts);
+            setRoomTotalCount(Math.max(initParts.length, Number(r.totalParticipants) || 0));
             setPermRequests((r.permRequests as PermissionRequestItem[]) || []);
             setApprovedBanner(null);
             setPermissionPopup(null);
@@ -1479,8 +1518,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         toast(wState.message, 'info');
       });
 
-      socket.on('room:user-joined', (data: { participant: LiveParticipant; participants: LiveParticipant[]; activeVideos: number; globalOnline: number }) => {
+      socket.on('room:user-joined', (data: { participant: LiveParticipant; participants: LiveParticipant[]; totalParticipants?: number; activeVideos: number; globalOnline: number }) => {
         setParticipants(data.participants);
+        setRoomTotalCount(Math.max(data.participants.length, Number(data.totalParticipants) || 0));
         setActiveVideos(data.activeVideos);
         setGlobalOnline(data.globalOnline);
         // Never stamp guest/student names over the teacher's or classroom's screen!
@@ -1491,8 +1531,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         if (localScreenRef.current) createPeer(data.participant.socketId, 'screen', true);
       });
 
-      socket.on('room:user-left', (data: { socketId: string; participants: LiveParticipant[]; activeVideos: number; globalOnline: number }) => {
+      socket.on('room:user-left', (data: { socketId: string; participants: LiveParticipant[]; totalParticipants?: number; activeVideos: number; globalOnline: number }) => {
         setParticipants(data.participants);
+        setRoomTotalCount(Math.max(data.participants.length, Number(data.totalParticipants) || 0));
         setActiveVideos(data.activeVideos);
         setGlobalOnline(data.globalOnline);
         for (const t of ['cam', 'screen']) {
@@ -1527,9 +1568,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         });
       });
 
-      socket.on('room:participants-updated', (data: { participants: LiveParticipant[]; activeVideos: number }) => {
+      socket.on('room:participants-updated', (data: { participants: LiveParticipant[]; totalParticipants?: number; activeVideos: number; globalOnline?: number }) => {
         setParticipants(data.participants);
+        setRoomTotalCount(Math.max(data.participants.length, Number(data.totalParticipants) || 0));
         setActiveVideos(data.activeVideos);
+        if (typeof data.globalOnline === 'number') setGlobalOnline(data.globalOnline);
         const me = data.participants.find((p) => p.socketId === socket.id);
         if (me) {
           const prev = prevSelfPermsRef.current;
@@ -1989,8 +2032,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
           await flushPendingIce(key, pc);
           const ans = await pc.createAnswer();
-          await pc.setLocalDescription(ans);
-          applyLowLatencySenderParams(pc, sType, peersRef.current.size);
+          await pc.setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current));
+          applyLowLatencySenderParams(pc, sType, peersRef.current.size, longDistanceRef.current);
           socket.emit('webrtc:answer', { to: d.from, sdp: pc.localDescription, streamType: sType });
         } catch {
           try {
@@ -1999,8 +2042,8 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             await fresh.setRemoteDescription(new RTCSessionDescription(d.sdp));
             await flushPendingIce(key, fresh);
             const ans = await fresh.createAnswer();
-            await fresh.setLocalDescription(ans);
-            applyLowLatencySenderParams(fresh, sType, peersRef.current.size);
+            await fresh.setLocalDescription(tuneOpusSdpForLongDistance(ans, longDistanceRef.current));
+            applyLowLatencySenderParams(fresh, sType, peersRef.current.size, longDistanceRef.current);
             socket.emit('webrtc:answer', { to: d.from, sdp: fresh.localDescription, streamType: sType });
           } catch {
             // ignore disconnected peer
@@ -4477,9 +4520,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <span>{toFaDigits(globalOnline)} / {toFaDigits(maxConcurrentUsers)}</span>
           </div>
 
-          {participants.length >= 16 && (
+          {Math.max(participants.length, roomTotalCount) >= 16 && (
             <div
-              title="حالت کلاس بزرگ (Hub-and-Spoke) به‌طور خودکار فعال شده است: ترافیک اضافه حذف و پخش صدا/تصویر برای ۶۰۰+ نفر بهینه شده است."
+              title="حالت کلاس بزرگ (Hub-and-Spoke) به‌طور خودکار فعال شده است: ترافیک اضافه حذف و پخش صدا/تصویر تا ۵٬۰۰۰ نفر بهینه شده است."
               className="hidden xl:flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-[10px] font-extrabold"
             >
               <span>⚡ حالت کلاس بزرگ</span>
@@ -4938,7 +4981,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                         }}
                         className="w-full py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 font-bold cursor-pointer"
                       >
-                        باز کردن پنل کامل کاربران ({toFaDigits(participants.length)} نفر)
+                        باز کردن پنل کامل کاربران ({toFaDigits(Math.max(participants.length, roomTotalCount))} نفر)
                       </button>
                     </div>
                   </div>
@@ -4980,6 +5023,30 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !longDistanceMode;
+              setLongDistanceState(next);
+              setLongDistanceMode(next);
+              toast(
+                next
+                  ? '🌐 حالت مسیر دور (جهانی / نت ضعیف) فعال شد — بافر ضدقطعی صدا و فشرده‌سازی هوشمند ویدیو روشن شد.'
+                  : '⚡ حالت عادی (تأخیر کم) فعال شد.',
+                'info'
+              );
+            }}
+            title="بهینه‌سازی ویژه اتصال از کشورهای مختلف و فواصل دور (بافر صوتی بیشتر + Opus FEC + ویدیوی کم‌حجم)"
+            className={`p-1.5 rounded-lg border cursor-pointer flex items-center gap-1 text-[10px] font-bold transition ${
+              longDistanceMode
+                ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden 2xl:inline">{longDistanceMode ? 'مسیر دور: فعال' : 'مسیر دور'}</span>
+          </button>
 
           {hasRemoteActiveMedia && (
             <button
@@ -6130,7 +6197,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   sideTab === 'users' ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5' : 'border-transparent text-slate-400'
                 }`}
               >
-                <Users className="w-3.5 h-3.5" /> کاربران ({toFaDigits(participants.length)})
+                <Users className="w-3.5 h-3.5" /> کاربران ({toFaDigits(Math.max(participants.length, roomTotalCount))})
                 {isModerator && permRequests.length > 0 && (
                   <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black flex items-center justify-center animate-pulse">
                     {toFaDigits(permRequests.length)}
@@ -6191,6 +6258,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               {sideTab === 'users' && (
                 <ParticipantsPanel
                   participants={participants}
+                  totalCount={roomTotalCount}
                   selfSocketId={self?.socketId || ''}
                   isModerator={isModerator}
                   isHost={isHost}
@@ -6859,7 +6927,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }`}
           >
             <Users className="w-4 h-4 shrink-0" />
-            <span className="text-[10px] sm:text-xs">{toFaDigits(participants.length)}</span>
+            <span className="text-[10px] sm:text-xs">{toFaDigits(Math.max(participants.length, roomTotalCount))}</span>
             {isModerator && permRequests.length > 0 && (!sidebarOpen || sideTab !== 'users') && (
               <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center animate-pulse">
                 {toFaDigits(permRequests.length)}
@@ -6933,10 +7001,142 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               <b>اتصال گوشی به‌عنوان دوربین/صفحه دوم:</b> پس از اسکن QR، از پنل «کاربران» به گوشی نقش <b>ارائه‌دهنده (Presenter)</b> بدهید تا صفحه گوشی یا دوربین پشت را پخش کند (صدای گوشی دوم را ببندید تا اکو نشود).
             </div>
 
+            <details className="rounded-xl bg-sky-500/10 border border-sky-400/25 p-2.5 text-[10.5px] text-slate-200">
+              <summary className="cursor-pointer font-bold text-sky-200 select-none flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 inline" /> تنظیمات اتصال جهانی و فواصل دور (سراسر دنیا / فیلترشکن / فایروال)
+              </summary>
+              <div className="mt-2.5 space-y-2 text-[10.5px]">
+                <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/60 border border-white/10 cursor-pointer">
+                  <div>
+                    <div className="font-bold text-white">حالت مسیر دور (بین‌قاره‌ای / نت ضعیف)</div>
+                    <div className="text-[9.5px] text-slate-400">
+                      بافر صوتی ضدقطعی (۳۰۰ms)، ترمیم بسته گمشده Opus FEC و ویدیوی کم‌مصرف
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={longDistanceMode}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setLongDistanceState(next);
+                      setLongDistanceMode(next);
+                      toast(next ? '🌐 حالت مسیر دور فعال شد.' : 'حالت عادی فعال شد.', 'info');
+                    }}
+                    className="w-4 h-4 accent-sky-400 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/60 border border-white/10 cursor-pointer">
+                  <div>
+                    <div className="font-bold text-white">عبور اجباری از رله امن پورت ۴۴۳ (TURN-TLS)</div>
+                    <div className="text-[9.5px] text-slate-400">
+                      مناسب شبکه‌های محدود دانشگاهی/اداری یا کشورهایی که UDP مستقیم را می‌بندند
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={forceRelayMode}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      setForceRelayState(next);
+                      setForceRelayMode(next);
+                      invalidateIceCache();
+                      const srvBase = !isStaticTransportActive()
+                        ? (IS_STATIC_MODE ? getCustomServerUrl() : '') || window.location.origin
+                        : '';
+                      const cfg = await buildIceConfiguration({ serverBaseUrl: srvBase, forceRelay: next }).catch(
+                        () => DEFAULT_ICE_CONFIG
+                      );
+                      iceConfigRef.current = cfg;
+                      toast(
+                        next
+                          ? '🛡️ رله امن پورت ۴۴۳ فعال شد — روی «بروزرسانی صدا/تصویر» بزنید یا دوباره وصل شوید.'
+                          : 'حالت هوشمند (مستقیم + رله خودکار) فعال شد.',
+                        'info'
+                      );
+                    }}
+                    className="w-4 h-4 accent-emerald-400 shrink-0"
+                  />
+                </label>
+
+                <div className="p-2 rounded-lg bg-slate-950/60 border border-white/10 space-y-1.5">
+                  <div className="font-bold text-slate-200 text-[10px]">
+                    سرور TURN اختصاصی (اختیاری — آرایه JSON برای coturn / Cloudflare / Metered)
+                  </div>
+                  <textarea
+                    dir="ltr"
+                    rows={2}
+                    value={customIceInput}
+                    onChange={(e) => setCustomIceInput(e.target.value)}
+                    placeholder='[{"urls":"turns:turn.example.com:443?transport=tcp","username":"u","credential":"p"}]'
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-[10px] font-mono text-sky-200 outline-none focus:border-sky-400 resize-none"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const trimmed = customIceInput.trim();
+                        if (!trimmed) {
+                          try { localStorage.removeItem('nc_custom_ice'); } catch {}
+                        } else {
+                          try {
+                            const parsed = JSON.parse(trimmed);
+                            if (!Array.isArray(parsed)) throw new Error('not array');
+                            localStorage.setItem('nc_custom_ice', JSON.stringify(parsed));
+                          } catch {
+                            toast('فرمت JSON نامعتبر است. باید یک آرایه معتبر از سرورهای ICE باشد.', 'error');
+                            return;
+                          }
+                        }
+                        invalidateIceCache();
+                        const srvBase = !isStaticTransportActive()
+                          ? (IS_STATIC_MODE ? getCustomServerUrl() : '') || window.location.origin
+                          : '';
+                        iceConfigRef.current = await buildIceConfiguration({
+                          serverBaseUrl: srvBase,
+                          forceRelay: forceRelayMode,
+                        }).catch(() => DEFAULT_ICE_CONFIG);
+                        toast(
+                          trimmed
+                            ? '✅ سرور TURN اختصاصی ذخیره و فعال شد.'
+                            : 'سرور TURN اختصاصی پاک شد (حالت جهانی پیش‌فرض فعال).',
+                          'success'
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-[10px] font-bold cursor-pointer"
+                    >
+                      ذخیره TURN
+                    </button>
+                    {customIceInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setCustomIceInput('');
+                          try { localStorage.removeItem('nc_custom_ice'); } catch {}
+                          invalidateIceCache();
+                          const srvBase = !isStaticTransportActive()
+                            ? (IS_STATIC_MODE ? getCustomServerUrl() : '') || window.location.origin
+                            : '';
+                          iceConfigRef.current = await buildIceConfiguration({
+                            serverBaseUrl: srvBase,
+                            forceRelay: forceRelayMode,
+                          }).catch(() => DEFAULT_ICE_CONFIG);
+                          toast('تنظیمات TURN اختصاصی حذف شد.', 'info');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[10px] cursor-pointer"
+                      >
+                        حذف
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </details>
+
             {IS_STATIC_MODE && (
               <details className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5 text-[10.5px] text-slate-300">
                 <summary className="cursor-pointer font-bold text-cyan-200 select-none">
-                  ⚡ اتصال به سرور اختصاصی سازمانی (برای ۶۰۰ تا ۱۲۰۰ کاربر تضمینی)
+                  ⚡ اتصال به سرور اختصاصی سازمانی (ظرفیت تا ۵٬۰۰۰ کاربر همزمان)
                   {getCustomServerUrl() ? ' • متصل' : ' • حالت خودکار بدون سرور'}
                 </summary>
                 <div className="mt-2 space-y-2">
