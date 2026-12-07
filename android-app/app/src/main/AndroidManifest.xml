@@ -30,7 +30,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Direct 1-tap open from website button: navidclass://open?url=https://navidsad1391-boop.github.io/Class/... -->
+            <!-- Edition-specific deep link: navidclass-creator://open or navidclass-teacher://open -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${appScheme}" android:host="open" />
+            </intent-filter>
+
+            <!-- Legacy deep link compatibility -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -38,7 +46,7 @@
                 <data android:scheme="navidclass" android:host="open" />
             </intent-filter>
 
-            <!-- Offer opening NavidClass room links directly inside the teacher Android app -->
+            <!-- Open NavidClass HTTPS classroom links directly in the app -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

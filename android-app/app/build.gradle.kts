@@ -11,8 +11,32 @@ android {
         applicationId = "ir.navidclass.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("creator") {
+            dimension = "edition"
+            applicationId = "ir.navidclass.creator"
+            versionNameSuffix = "-creator"
+            buildConfigField("String", "APP_EDITION", "\"creator\"")
+            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/dashboard/rooms\"")
+            manifestPlaceholders["appScheme"] = "navidclass-creator"
+        }
+        create("teacher") {
+            dimension = "edition"
+            applicationId = "ir.navidclass.teacher"
+            versionNameSuffix = "-teacher"
+            buildConfigField("String", "APP_EDITION", "\"teacher\"")
+            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/teacher-gate\"")
+            manifestPlaceholders["appScheme"] = "navidclass-teacher"
+        }
     }
 
     buildTypes {

@@ -29,22 +29,29 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * Full Dual-Mode Teacher Android App for NavidClass (Samsung One UI & Xiaomi HyperOS/MIUI).
+ * NavidClass Android App — Dual-Edition Architecture (Samsung One UI, Xiaomi HyperOS/MIUI, Android 8–15):
  *
- * Features:
- *  - Opens the exact same live classroom website (`https://navidsad1391-boop.github.io/Class/`)
- *  - 1-tap deep linking from mobile browsers (`navidclass://open?url=...` and HTTPS room links)
- *  - Exact AnyDesk-style OS dialog (`MediaProjectionManager.createScreenCaptureIntent()`)
- *  - Keeps JS/WebRTC alive while teacher switches to Telegram, Shad, WhatsApp, PDF or Gallery
- *  - Full camera/mic runtime permission handling, PDF/Word/image file chooser, and download support
+ *  1. Creator Edition (`ir.navidclass.creator`, BuildConfig.APP_EDITION == "creator"):
+ *     Full owner/admin dashboard to create rooms, issue dedicated teacher username/password & expiry date,
+ *     enable/block classes, share teacher links, AND join any classroom with live MediaProjection capture.
+ *
+ *  2. Teacher Edition (`ir.navidclass.teacher`, BuildConfig.APP_EDITION == "teacher"):
+ *     Classroom-only locked app — CANNOT create rooms, CANNOT register, CANNOT open landing/dashboard/free pages!
+ *     Strictly enforces allowed classroom routes (`#/teacher-gate`, `#/c/<slug>`, `#/room/<slug>`, `#/embed/<slug>`)
+ *     at BOTH native WebView level (`shouldOverrideUrlLoading`, `doUpdateVisitedHistory`, `extractSafeTargetUrl`)
+ *     AND React application level. Full AnyDesk-style `MediaProjection` screen capture stays enabled inside
+ *     authorized paid/assigned classrooms.
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ALLOWED_ORIGIN = "https://navidsad1391-boop.github.io"
-        private const val DEFAULT_SITE_URL = "https://navidsad1391-boop.github.io/Class/"
-        private const val APP_VERSION = "1.0.0"
+        private const val APP_VERSION = "2.0.0"
+        private const val TEACHER_GATE_URL = "https://navidsad1391-boop.github.io/Class/#/teacher-gate"
     }
+
+    private val isTeacherOnlyEdition: Boolean
+        get() = BuildConfig.APP_EDITION == "teacher"
 
     private lateinit var webView: WebView
     private var pendingQuality: String = "balanced"
@@ -141,15 +148,21 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
-            userAgentString = "$userAgentString NavidClassAndroid/$APP_VERSION"
+            userAgentString = "$userAgentString NavidClassAndroid/$APP_VERSION NavidClassEdition/${BuildConfig.APP_EDITION}"
         }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val str = uri.toString()
-                if (str.startsWith("$ALLOWED_ORIGIN/Class")) return false
-                // Open external links (e.g. GitHub, shared web links) safely in the system browser
+                if (str.startsWith("$ALLOWED_ORIGIN/Class")) {
+                    if (isTeacherOnlyEdition && !isAllowedTeacherUrl(str)) {
+                        view?.loadUrl(TEACHER_GATE_URL)
+                        return true
+                    }
+                    return false
+                }
+                // In Teacher edition, never open Creator APK links or external signup pages inside WebView
                 if (uri.scheme == "https" || uri.scheme == "http" || uri.scheme == "intent") {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -158,6 +171,20 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 return false
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (isTeacherOnlyEdition && url != null && url.startsWith("$ALLOWED_ORIGIN/Class")) {
+                    if (!isAllowedTeacherUrl(url)) {
+                        view?.post {
+                            view.evaluateJavascript(
+                                "if (location.hash !== '#/teacher-gate') { location.replace('#/teacher-gate'); }",
+                                null
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -229,11 +256,17 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else if (ScreenCaptureService.isCapturing) {
+                if (ScreenCaptureService.isCapturing) {
                     // Minimize instead of closing when teacher is actively sharing screen (like AnyDesk!)
                     moveTaskToBack(true)
+                } else if (webView.canGoBack()) {
+                    val cur = webView.url ?: ""
+                    if (isTeacherOnlyEdition && cur.contains("#/teacher-gate")) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        webView.goBack()
+                    }
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -249,7 +282,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val target = extractSafeTargetUrl(intent)
-        if (target != DEFAULT_SITE_URL && target != webView.url) {
+        if (target != webView.url && (target != BuildConfig.START_URL || isTeacherOnlyEdition)) {
             webView.loadUrl(target)
         }
     }
@@ -268,15 +301,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Strictly allow only official NavidClass HTTPS origin (blocks open redirects/phishing). */
-    private fun extractSafeTargetUrl(intent: Intent?): String {
-        val data = intent?.data ?: return DEFAULT_SITE_URL
-        val candidate = when (data.scheme) {
-            "navidclass" -> data.getQueryParameter("url") ?: DEFAULT_SITE_URL
-            "https" -> data.toString()
-            else -> DEFAULT_SITE_URL
+    /**
+     * In Teacher Edition (`ir.navidclass.teacher`), ONLY classroom pages and the teacher lock gate are permitted.
+     * Blocks landing, registration, free room creation, dashboard, billing, services, and contact pages.
+     */
+    private fun isAllowedTeacherUrl(url: String): Boolean {
+        if (!url.startsWith("$ALLOWED_ORIGIN/Class")) return false
+        val parsed = try {
+            Uri.parse(url)
+        } catch (_: Throwable) {
+            return false
         }
-        return if (candidate.startsWith("$ALLOWED_ORIGIN/Class")) candidate else DEFAULT_SITE_URL
+        val frag = (parsed.fragment ?: "").substringBefore("?").trim()
+        if (frag.isNotEmpty()) {
+            return frag == "/teacher-gate" ||
+                frag.startsWith("/c/") ||
+                frag.startsWith("/room/") ||
+                frag.startsWith("/embed/")
+        }
+        val path = (parsed.path ?: "").removePrefix("/Class")
+        return path == "/teacher-gate" ||
+            path.startsWith("/c/") ||
+            path.startsWith("/room/") ||
+            path.startsWith("/embed/")
+    }
+
+    /** Strictly allow only official NavidClass HTTPS origin + edition-permitted routes. */
+    private fun extractSafeTargetUrl(intent: Intent?): String {
+        val data = intent?.data ?: return BuildConfig.START_URL
+        val candidate = when (data.scheme) {
+            "navidclass", "navidclass-creator", "navidclass-teacher" ->
+                data.getQueryParameter("url") ?: BuildConfig.START_URL
+            "https" -> data.toString()
+            else -> BuildConfig.START_URL
+        }
+        if (!candidate.startsWith("$ALLOWED_ORIGIN/Class")) return BuildConfig.START_URL
+        if (isTeacherOnlyEdition) {
+            return if (isAllowedTeacherUrl(candidate)) candidate else TEACHER_GATE_URL
+        }
+        return candidate
     }
 
     private fun requestInitialPermissions() {
@@ -300,6 +363,10 @@ class MainActivity : AppCompatActivity() {
     inner class NavidClassBridge {
         @JavascriptInterface
         fun getAppVersion(): String = APP_VERSION
+
+        /** Returns "creator" (full owner/admin APK) or "teacher" (locked classroom-only APK). */
+        @JavascriptInterface
+        fun getAppEdition(): String = BuildConfig.APP_EDITION
 
         @JavascriptInterface
         fun requestScreenCapture(quality: String?, includeAudio: Boolean) {
