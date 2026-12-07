@@ -72,7 +72,15 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { useToast } from '../context/ToastContext';
-import { apiFetch, buildRoomShareUrl, IS_STATIC_MODE, setStoredToken } from '../utils/api';
+import {
+  apiFetch,
+  buildRoomShareUrl,
+  getCustomServerUrl,
+  IS_STATIC_MODE,
+  isStaticTransportActive,
+  setCustomServerUrl,
+  setStoredToken,
+} from '../utils/api';
 import { formatDuration, roleLabel, roomTypeLabel, toFaDigits } from '../utils/format';
 import {
   applyLowLatencyReceiverHints,
@@ -1228,12 +1236,18 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
-      const socket: Socket | RoomSocketLike = IS_STATIC_MODE
+      const customSrv = IS_STATIC_MODE ? getCustomServerUrl() : '';
+      const useStaticSock = isStaticTransportActive();
+      const socket: Socket | RoomSocketLike = useStaticSock
         ? createStaticRoomSocket()
-        : io({ path: '/socket.io', transports: ['websocket', 'polling'], timeout: 12000 });
+        : io(customSrv || undefined, {
+            path: '/socket.io',
+            transports: ['websocket', 'polling'],
+            timeout: 15000,
+          });
       socketRef.current = socket;
 
-      if (IS_STATIC_MODE) {
+      if (useStaticSock) {
         socket.on('relay:status', (d: RelayStatusPayload) => {
           setRelayStatus(d.state);
           setRelayInfo(d);
@@ -2455,7 +2469,11 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       if (!s || !myId) return;
       const now = Date.now();
 
-      const largeRoom = participantsRef.current.length > MAX_DIRECT_WEBRTC_PEERS + 1;
+      const peerCount = participantsRef.current.length;
+      const largeRoom = peerCount > MAX_DIRECT_WEBRTC_PEERS + 1;
+      // Back off periodic `fallback-sub` re-confirm as room scales toward 600 users so 600 viewers
+      // never spam the speaker with 40 redundant packets/sec!
+      const fallbackReconfirmGap = peerCount > 200 ? 60_000 : peerCount > 45 ? 40_000 : largeRoom ? 25_000 : 15_000;
 
       for (const p of participantsRef.current) {
         if (p.socketId === myId) continue;
@@ -2488,12 +2506,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             const inFallback = subscribedFallbackOutRef.current.has(camKey);
             // In large rooms (>13 users), immediately subscribe to single-uplink relay (400ms) instead of hammering speaker with WebRTC offers!
             const subThreshold = largeRoom ? 400 : 2200;
-            const retryGap = largeRoom ? 90_000 : inFallback ? 28_000 : 7_500;
+            const retryGap = largeRoom ? 120_000 : inFallback ? 28_000 : 7_500;
             if (waitMs >= 1600 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(camKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'cam' });
             }
-            if (waitMs >= subThreshold && (!inFallback || now - lastSub >= 15_000)) {
+            if (waitMs >= subThreshold && (!inFallback || now - lastSub >= fallbackReconfirmGap)) {
               subscribedFallbackOutRef.current.add(camKey);
               lastFallbackSubAtRef.current.set(camKey, now);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'cam', enabled: true });
@@ -2532,12 +2550,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             const lastSub = lastFallbackSubAtRef.current.get(scrKey) ?? 0;
             const inFallback = subscribedFallbackOutRef.current.has(scrKey);
             const subThreshold = largeRoom ? 400 : 2200;
-            const retryGap = largeRoom ? 90_000 : inFallback ? 28_000 : 7_500;
+            const retryGap = largeRoom ? 120_000 : inFallback ? 28_000 : 7_500;
             if (waitMs >= 1600 && now - lastReq >= retryGap && (!pc || pc.iceConnectionState !== 'checking')) {
               lastMediaReqAtRef.current.set(scrKey, now);
               s.emit('webrtc:request-media', { to: p.socketId, streamType: 'screen' });
             }
-            if (waitMs >= subThreshold && (!inFallback || now - lastSub >= 15_000)) {
+            if (waitMs >= subThreshold && (!inFallback || now - lastSub >= fallbackReconfirmGap)) {
               subscribedFallbackOutRef.current.add(scrKey);
               lastFallbackSubAtRef.current.set(scrKey, now);
               s.emit('media:fallback-sub', { to: p.socketId, streamType: 'screen', enabled: true });
@@ -4459,7 +4477,16 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <span>{toFaDigits(globalOnline)} / {toFaDigits(maxConcurrentUsers)}</span>
           </div>
 
-          {IS_STATIC_MODE && (
+          {participants.length >= 16 && (
+            <div
+              title="حالت کلاس بزرگ (Hub-and-Spoke) به‌طور خودکار فعال شده است: ترافیک اضافه حذف و پخش صدا/تصویر برای ۶۰۰+ نفر بهینه شده است."
+              className="hidden xl:flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-[10px] font-extrabold"
+            >
+              <span>⚡ حالت کلاس بزرگ</span>
+            </div>
+          )}
+
+          {isStaticTransportActive() && (
             <div
               title={
                 relayStatus === 'connected'
@@ -6905,6 +6932,61 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-5">
               <b>اتصال گوشی به‌عنوان دوربین/صفحه دوم:</b> پس از اسکن QR، از پنل «کاربران» به گوشی نقش <b>ارائه‌دهنده (Presenter)</b> بدهید تا صفحه گوشی یا دوربین پشت را پخش کند (صدای گوشی دوم را ببندید تا اکو نشود).
             </div>
+
+            {IS_STATIC_MODE && (
+              <details className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5 text-[10.5px] text-slate-300">
+                <summary className="cursor-pointer font-bold text-cyan-200 select-none">
+                  ⚡ اتصال به سرور اختصاصی سازمانی (برای ۶۰۰ تا ۱۲۰۰ کاربر تضمینی)
+                  {getCustomServerUrl() ? ' • متصل' : ' • حالت خودکار بدون سرور'}
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <p className="text-[10px] text-slate-400 leading-5">
+                    در حالت پیش‌فرض سیستم با معماری <b>Hub-and-Spoke</b> بدون سرور کار می‌کند. اگر سرور Node.js اختصاصی (لیارا / Render / Docker) دارید، آدرس آن را وارد کنید تا بدون نیاز به ساخت مجدد، همه لینک‌های دعوت مستقیم به آن وصل شوند:
+                  </p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const inp = (e.currentTarget.elements.namedItem('srvUrl') as HTMLInputElement)?.value || '';
+                      const saved = setCustomServerUrl(inp);
+                      toast(
+                        saved
+                          ? `✅ به سرور اختصاصی ${saved} متصل شد — صفحه بارگذاری مجدد می‌شود...`
+                          : 'بازگشت به حالت خودکار بدون سرور...',
+                        'info'
+                      );
+                      setTimeout(() => window.location.reload(), 450);
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      name="srvUrl"
+                      dir="ltr"
+                      defaultValue={getCustomServerUrl()}
+                      placeholder="https://my-class-server.ir"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/15 text-[11px] text-white outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10.5px] cursor-pointer shrink-0"
+                    >
+                      ذخیره
+                    </button>
+                    {getCustomServerUrl() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomServerUrl(null);
+                          window.location.reload();
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 font-bold text-[10px] cursor-pointer shrink-0"
+                      >
+                        حذف
+                      </button>
+                    )}
+                  </form>
+                </div>
+              </details>
+            )}
           </div>
         </div>
       )}

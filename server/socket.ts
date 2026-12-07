@@ -191,9 +191,31 @@ export interface LiveRoomState {
   recordingBy: string;
   recordingStartedAt: number | null;
   lastActivityAt: number;
+  rosterFlushTimer?: ReturnType<typeof setTimeout> | null;
 }
 
 const liveRooms = new Map<string, LiveRoomState>();
+
+// Coalesce room-wide participant broadcasts when a single room has >25 online users!
+// Eliminates O(N²) JSON storms (e.g. 600 students joining 1 room: 360,000 serialized entries -> ~6,000!)
+const LARGE_ROOM_COALESCE_THRESHOLD = 25;
+function getTotalOnlineFast(): number {
+  let n = 0;
+  for (const r of liveRooms.values()) n += r.participants.size;
+  return n;
+}
+function scheduleParticipantsSnapshot(io: Server, room: LiveRoomState, delayMs = 120): void {
+  if (room.rosterFlushTimer) return;
+  room.rosterFlushTimer = setTimeout(() => {
+    room.rosterFlushTimer = null;
+    if (room.participants.size === 0) return;
+    io.to(room.slug).emit('room:participants-updated', {
+      participants: serializeParticipants(room),
+      activeVideos: countActiveVideos(room),
+      globalOnline: getTotalOnlineFast(),
+    });
+  }, delayMs);
+}
 
 // 5-second TTL cache for organization capacity so 500-1000 simultaneous joins don't hammer SQLite
 let cachedOrgLimit: { max_concurrent_users: number; plan_name: string; fetchedAt: number } | null = null;
@@ -611,13 +633,18 @@ export function setupSocketIO(io: Server) {
             });
           }
 
-          const newGlobalOnline = getLiveStats().totalOnline;
-          socket.to(roomRow.slug).emit('room:user-joined', {
-            participant,
-            participants: serializeParticipants(room),
-            activeVideos: countActiveVideos(room),
-            globalOnline: newGlobalOnline,
-          });
+          const newGlobalOnline = getTotalOnlineFast();
+          if (room.participants.size > LARGE_ROOM_COALESCE_THRESHOLD) {
+            // Large classroom (26..1200 users in 1 room): coalesce full roster snapshot every 120ms!
+            scheduleParticipantsSnapshot(io, room, room.participants.size > 200 ? 180 : 120);
+          } else {
+            socket.to(roomRow.slug).emit('room:user-joined', {
+              participant,
+              participants: serializeParticipants(room),
+              activeVideos: countActiveVideos(room),
+              globalOnline: newGlobalOnline,
+            });
+          }
           if (isModerator(role)) {
             broadcastWaitStatus(io, roomRow.slug, room);
           }
@@ -1993,13 +2020,21 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
     io.to(slug).emit('rec:status', { isRecording: false, recordingBy: '', recordingStartedAt: null });
   }
 
-  io.to(slug).emit('room:user-left', {
-    socketId: socket.id,
-    name: p.name,
-    participants: serializeParticipants(room),
-    activeVideos: countActiveVideos(room),
-    globalOnline: getLiveStats().totalOnline,
-  });
+  if (room.participants.size > LARGE_ROOM_COALESCE_THRESHOLD) {
+    scheduleParticipantsSnapshot(io, room, room.participants.size > 200 ? 180 : 120);
+  } else {
+    if (room.rosterFlushTimer) {
+      clearTimeout(room.rosterFlushTimer);
+      room.rosterFlushTimer = null;
+    }
+    io.to(slug).emit('room:user-left', {
+      socketId: socket.id,
+      name: p.name,
+      participants: serializeParticipants(room),
+      activeVideos: countActiveVideos(room),
+      globalOnline: getTotalOnlineFast(),
+    });
+  }
   if (isModerator(p.role)) {
     broadcastWaitStatus(io, slug, room);
   }

@@ -55,13 +55,13 @@ export function initDatabase() {
       company_national_id TEXT DEFAULT '۱۴۰۰۹۸۷۶۵۴۳',
       company_address TEXT DEFAULT 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۶',
       -- active subscription state
-      plan_id TEXT DEFAULT 'edu-monthly-1000',
-      plan_name TEXT DEFAULT 'ماهانه ۱۰۰۰ کاربره سازمانی (پشتیبانی بیش از ۲۰ کلاس همزمان)',
+      plan_id TEXT DEFAULT 'edu-monthly-1200',
+      plan_name TEXT DEFAULT 'ماهانه ۱۲۰۰ کاربره سازمانی (پشتیبانی کلاس‌های ۶۰۰+ نفره و ۳۰ کلاس همزمان)',
       plan_type TEXT DEFAULT 'monthly', -- monthly | daily | video_conference
-      max_concurrent_users INTEGER DEFAULT 1000,
+      max_concurrent_users INTEGER DEFAULT 1200,
       max_cameras_edu INTEGER DEFAULT 6,
       max_cameras_vc INTEGER DEFAULT 20,
-      max_rooms INTEGER DEFAULT 1000,
+      max_rooms INTEGER DEFAULT 1200,
       plan_expires_at TEXT,
       recording_quota_hours REAL DEFAULT 60,
       recording_used_seconds INTEGER DEFAULT 0,
@@ -434,15 +434,15 @@ export function initDatabase() {
     }
   }
 
-  // Safe migration: upgrade legacy default 100-user seeded plan so 20×40 (800+) concurrent classes never hit an artificial cap
+  // Safe migration: upgrade legacy default seeded plan so 600-user mega-rooms & 20×40 (800+) classes never hit an artificial cap
   try {
     db.exec(`
       UPDATE org_settings
-      SET plan_id = 'edu-monthly-1000',
-          plan_name = 'ماهانه ۱۰۰۰ کاربره سازمانی (پشتیبانی بیش از ۲۰ کلاس همزمان)',
-          max_concurrent_users = 1000,
-          max_rooms = CASE WHEN max_rooms < 1000 THEN 1000 ELSE max_rooms END
-      WHERE id = 1 AND plan_id = 'edu-monthly-100' AND max_concurrent_users <= 100;
+      SET plan_id = 'edu-monthly-1200',
+          plan_name = 'ماهانه ۱۲۰۰ کاربره سازمانی (پشتیبانی کلاس‌های ۶۰۰+ نفره و ۳۰ کلاس همزمان)',
+          max_concurrent_users = 1200,
+          max_rooms = CASE WHEN max_rooms < 1200 THEN 1200 ELSE max_rooms END
+      WHERE id = 1 AND plan_id IN ('edu-monthly-100', 'edu-monthly-1000') AND max_concurrent_users <= 1000;
     `);
   } catch {
     // ignore if table not yet seeded

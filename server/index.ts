@@ -24,10 +24,10 @@ initDatabase();
 
 const app = express();
 const server = http.createServer(app);
-// High-concurrency HTTP tuning (supports 1000+ concurrent students across 20+ simultaneous classes)
+// High-concurrency HTTP tuning (supports 1200+ concurrent students across 1 mega-room or 30+ simultaneous classes)
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
-server.maxConnections = 4000;
+server.maxConnections = 6000;
 
 const io = new SocketIOServer(server, {
   cors: { origin: true, credentials: true },
