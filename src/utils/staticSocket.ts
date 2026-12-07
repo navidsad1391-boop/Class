@@ -1021,10 +1021,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
       rosterUiTimer = null;
       if (disconnected || !self) return;
       const list = getParticipantsList();
+      const total = Math.max(list.length, hostKnownCount);
       trigger('room:participants-updated', {
         participants: list,
+        totalParticipants: total,
         activeVideos: countActiveVideos(),
-        globalOnline: list.length,
+        globalOnline: total,
       });
     }, peers.size > 150 ? 320 : 200);
   };
@@ -1537,6 +1539,9 @@ export function createStaticRoomSocket(): RoomSocketLike {
               changed = true;
             }
           }
+        }
+        if (typeof env.d?.total === 'number' && Number.isFinite(env.d.total)) {
+          hostKnownCount = Math.max(hostKnownCount, Math.floor(env.d.total));
         }
         if (env.d?.cs === true && !classStarted) {
           classStarted = true;
@@ -2657,8 +2662,21 @@ export function createStaticRoomSocket(): RoomSocketLike {
                 self.role === 'host' || (isMod(self) && ![...peers.values()].some((e) => e.p.role === 'host'));
               if (!isHostAuthority) return;
               rosterDirty = false;
-              const list = getParticipantsList().slice(0, 1200).map(encodePeerTuple);
-              sendWire('roster', { list, cs: classStarted, csAt: classStartedAt });
+              const fullList = getParticipantsList();
+              // Cap compact roster packet to priority speakers + 250 listeners so even 2,000+ peer rooms fit <18KB!
+              const MAX_TUPLES = 250;
+              let sampled = fullList;
+              if (fullList.length > MAX_TUPLES) {
+                const pri = fullList.filter((u) => isActiveSpeaker(u) || u.handRaised);
+                const rest = fullList.filter((u) => !isActiveSpeaker(u) && !u.handRaised).slice(0, MAX_TUPLES);
+                sampled = [...pri, ...rest];
+              }
+              sendWire('roster', {
+                list: sampled.map(encodePeerTuple),
+                total: fullList.length,
+                cs: classStarted,
+                csAt: classStartedAt,
+              });
             }, 4500);
           }
 

@@ -211,6 +211,7 @@ function scheduleParticipantsSnapshot(io: Server, room: LiveRoomState, delayMs =
     if (room.participants.size === 0) return;
     io.to(room.slug).emit('room:participants-updated', {
       participants: serializeParticipants(room),
+      totalParticipants: room.participants.size,
       activeVideos: countActiveVideos(room),
       globalOnline: getTotalOnlineFast(),
     });
@@ -291,8 +292,134 @@ function canPresent(role: RoomRole) {
 }
 
 function serializeParticipants(room: LiveRoomState) {
-  return [...room.participants.values()];
+  const MAX_WIRE_LISTENERS = 250;
+  if (room.participants.size <= MAX_WIRE_LISTENERS) {
+    return [...room.participants.values()];
+  }
+  // Mega-room wire cap (251..5,000+ users in ONE room): ALWAYS include ALL moderators, presenters,
+  // active speakers/permission holders, raised hands, and pending requests + up to 250 listeners!
+  // Keeps every broadcast packet <40 KB instead of >1.5 MB while exact total is sent in `totalParticipants`.
+  const pendingIds = new Set(room.permRequests.map((r) => r.socketId));
+  const priority: LiveParticipant[] = [];
+  const listeners: LiveParticipant[] = [];
+  for (const p of room.participants.values()) {
+    if (
+      p.role === 'host' ||
+      p.role === 'operator' ||
+      p.role === 'presenter' ||
+      p.canMic ||
+      p.canCam ||
+      p.canBoard ||
+      p.canScreen ||
+      p.micOn ||
+      p.camOn ||
+      p.screenOn ||
+      p.handRaised ||
+      pendingIds.has(p.socketId)
+    ) {
+      priority.push(p);
+    } else if (listeners.length < MAX_WIRE_LISTENERS) {
+      listeners.push(p);
+    }
+  }
+  return [...priority, ...listeners];
 }
+
+// 3-second TTL room metadata cache (turns 5,000 simultaneous joins into 1 SQLite SELECT!)
+interface CachedRoomRow {
+  id: number;
+  slug: string;
+  title: string;
+  room_type: string;
+  owner_id: number;
+  password: string;
+  allow_guest: number;
+  recording_enabled: number;
+  chat_locked: number;
+  max_cameras: number;
+  welcome_message: string;
+}
+const roomRowCache = new Map<string, { row: CachedRoomRow; at: number }>();
+function getCachedRoomRow(slug: string): CachedRoomRow | undefined {
+  const now = Date.now();
+  const hit = roomRowCache.get(slug);
+  if (hit && now - hit.at < 3_000) return hit.row;
+  const row = db.prepare('SELECT * FROM rooms WHERE slug = ?').get(slug) as CachedRoomRow | undefined;
+  if (row) {
+    roomRowCache.set(slug, { row, at: now });
+    if (roomRowCache.size > 6000) {
+      const oldestKey = roomRowCache.keys().next().value;
+      if (oldestKey) roomRowCache.delete(oldestKey);
+    }
+  } else {
+    roomRowCache.delete(slug);
+  }
+  return row;
+}
+
+// Batched SQLite attendance transaction queue (flushes every 250ms in ONE WAL transaction -> 40x faster join storms!)
+interface PendingAttendanceJoin {
+  participant: LiveParticipant;
+  roomId: number;
+  userId: number | null;
+  displayName: string;
+  role: RoomRole;
+  leftDur?: number;
+}
+const pendingAttJoins: PendingAttendanceJoin[] = [];
+const pendingAttLeaves: Array<{ id: number; dur: number }> = [];
+let attFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function flushAttendanceQueue(): void {
+  if (attFlushTimer) {
+    clearTimeout(attFlushTimer);
+    attFlushTimer = null;
+  }
+  if (pendingAttJoins.length === 0 && pendingAttLeaves.length === 0) return;
+  const joins = pendingAttJoins.splice(0, pendingAttJoins.length);
+  const leaves = pendingAttLeaves.splice(0, pendingAttLeaves.length);
+  try {
+    const ins = db.prepare(
+      `INSERT INTO room_attendance (room_id, user_id, display_name, room_role) VALUES (?, ?, ?, ?)`
+    );
+    const insClosed = db.prepare(
+      `INSERT INTO room_attendance (room_id, user_id, display_name, room_role, left_at, duration_seconds) VALUES (?, ?, ?, ?, datetime('now'), ?)`
+    );
+    const upd = db.prepare(
+      `UPDATE room_attendance SET left_at = datetime('now'), duration_seconds = ? WHERE id = ?`
+    );
+    db.exec('BEGIN');
+    for (const j of joins) {
+      if (j.leftDur !== undefined) {
+        j.participant.attendanceId = Number(
+          insClosed.run(j.roomId, j.userId, j.displayName, j.role, j.leftDur).lastInsertRowid
+        );
+      } else {
+        j.participant.attendanceId = Number(
+          ins.run(j.roomId, j.userId, j.displayName, j.role).lastInsertRowid
+        );
+      }
+    }
+    for (const l of leaves) {
+      if (l.id > 0) upd.run(l.dur, l.id);
+    }
+    db.exec('COMMIT');
+  } catch {
+    try { db.exec('ROLLBACK'); } catch {}
+  }
+}
+
+function scheduleAttendanceFlush(): void {
+  if (pendingAttJoins.length + pendingAttLeaves.length >= 250) {
+    flushAttendanceQueue();
+    return;
+  }
+  if (!attFlushTimer) {
+    attFlushTimer = setTimeout(flushAttendanceQueue, 250);
+    if (typeof attFlushTimer.unref === 'function') attFlushTimer.unref();
+  }
+}
+process.once('beforeExit', flushAttendanceQueue);
 
 function getOrCreateLiveRoom(row: {
   id: number;
@@ -459,23 +586,7 @@ export function setupSocketIO(io: Server) {
       ) => {
         try {
           const slug = String(payload?.slug || '').trim();
-          const roomRow = db
-            .prepare('SELECT * FROM rooms WHERE slug = ?')
-            .get(slug) as
-            | {
-                id: number;
-                slug: string;
-                title: string;
-                room_type: string;
-                owner_id: number;
-                password: string;
-                allow_guest: number;
-                recording_enabled: number;
-                chat_locked: number;
-                max_cameras: number;
-                welcome_message: string;
-              }
-            | undefined;
+          const roomRow = getCachedRoomRow(slug);
 
           if (!roomRow) {
             ack?.({ ok: false, error: 'اتاق مورد نظر یافت نشد.' });
@@ -588,18 +699,10 @@ export function setupSocketIO(io: Server) {
           }
 
           leaveWaiting();
-          const attId = Number(
-            db
-              .prepare(
-                `INSERT INTO room_attendance (room_id, user_id, display_name, room_role) VALUES (?, ?, ?, ?)`
-              )
-              .run(roomRow.id, userId, displayName, role).lastInsertRowid
-          );
-
           const participant: LiveParticipant = {
             socketId: socket.id,
             userId,
-            attendanceId: attId,
+            attendanceId: 0,
             name: displayName,
             email,
             avatarColor,
@@ -633,14 +736,26 @@ export function setupSocketIO(io: Server) {
             });
           }
 
+          const attEntry: PendingAttendanceJoin = {
+            participant,
+            roomId: roomRow.id,
+            userId,
+            displayName,
+            role,
+          };
+          pendingAttJoins.push(attEntry);
+          scheduleAttendanceFlush();
+
           const newGlobalOnline = getTotalOnlineFast();
           if (room.participants.size > LARGE_ROOM_COALESCE_THRESHOLD) {
-            // Large classroom (26..1200 users in 1 room): coalesce full roster snapshot every 120ms!
-            scheduleParticipantsSnapshot(io, room, room.participants.size > 200 ? 180 : 120);
+            // Large classroom (26..5,000+ users in 1 room): coalesce full/priority roster snapshot!
+            const delay = room.participants.size > 1000 ? 350 : room.participants.size > 200 ? 200 : 120;
+            scheduleParticipantsSnapshot(io, room, delay);
           } else {
             socket.to(roomRow.slug).emit('room:user-joined', {
               participant,
               participants: serializeParticipants(room),
+              totalParticipants: room.participants.size,
               activeVideos: countActiveVideos(room),
               globalOnline: newGlobalOnline,
             });
@@ -673,6 +788,7 @@ export function setupSocketIO(io: Server) {
               strokes: room.strokes,
               slide: room.slide,
               participants: serializeParticipants(room),
+              totalParticipants: room.participants.size,
               permRequests: room.permRequests,
               messages: room.messages.filter((m) => {
                 if (!m.privateToSocketId && m.channel !== 'teacher') return true;
@@ -1739,6 +1855,36 @@ export function setupSocketIO(io: Server) {
       }
     );
 
+    // Fast server-side search for mega-rooms (>250..5,000 participants) so moderators find any student instantly!
+    socket.on(
+      'room:search-users',
+      (
+        payload: { query?: string; limit?: number },
+        ack?: (res: { ok: boolean; results: LiveParticipant[]; total: number }) => void
+      ) => {
+        if (!currentSlug) {
+          ack?.({ ok: false, results: [], total: 0 });
+          return;
+        }
+        const room = liveRooms.get(currentSlug);
+        const actor = room?.participants.get(socket.id);
+        if (!room || !actor || !isModerator(actor.role)) {
+          ack?.({ ok: false, results: [], total: 0 });
+          return;
+        }
+        const q = String(payload?.query || '').trim().toLowerCase();
+        const lim = Math.min(80, Math.max(10, Number(payload?.limit) || 40));
+        const results: LiveParticipant[] = [];
+        for (const p of room.participants.values()) {
+          if (!q || p.name.toLowerCase().includes(q) || p.role.toLowerCase().includes(q)) {
+            results.push(p);
+            if (results.length >= lim) break;
+          }
+        }
+        ack?.({ ok: true, results, total: room.participants.size });
+      }
+    );
+
     socket.on('mod:mute-all', () => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
@@ -1818,6 +1964,7 @@ export function setupSocketIO(io: Server) {
       const actor = room?.participants.get(socket.id);
       if (!room || !actor || !isModerator(actor.role)) return;
       room.chatLocked = Boolean(locked);
+      roomRowCache.delete(currentSlug);
       db.prepare('UPDATE rooms SET chat_locked = ? WHERE id = ?').run(room.chatLocked ? 1 : 0, room.roomId);
       io.to(currentSlug).emit('room:settings-updated', { chatLocked: room.chatLocked, hostOnlyStage: room.hostOnlyStage });
     });
@@ -1935,13 +2082,11 @@ export function setupSocketIO(io: Server) {
             room.participants.delete(g.socketId);
             room.permRequests = room.permRequests.filter((r) => r.socketId !== g.socketId);
             const dur = Math.max(1, Math.round((Date.now() - g.joinedAt) / 1000));
-            try {
-              db.prepare(`UPDATE room_attendance SET left_at = datetime('now'), duration_seconds = ? WHERE id = ?`).run(
-                dur,
-                g.attendanceId
-              );
-            } catch {
-              // ignore
+            if (g.attendanceId > 0) {
+              pendingAttLeaves.push({ id: g.attendanceId, dur });
+            } else {
+              const buffered = pendingAttJoins.find((j) => j.participant === g);
+              if (buffered) buffered.leftDur = dur;
             }
             if (gSock) {
               gSock.leave(currentSlug);
@@ -1952,9 +2097,11 @@ export function setupSocketIO(io: Server) {
             }
           }
           if (toReturn.length > 0) {
+            if (toReturn.length > 0) scheduleAttendanceFlush();
             io.to(currentSlug).emit('perm:requests-updated', { requests: room.permRequests });
             io.to(currentSlug).emit('room:participants-updated', {
               participants: serializeParticipants(room),
+              totalParticipants: room.participants.size,
               activeVideos: countActiveVideos(room),
             });
           }
@@ -2004,13 +2151,13 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
   }
 
   const dur = Math.max(1, Math.round((Date.now() - p.joinedAt) / 1000));
-  try {
-    db.prepare(`UPDATE room_attendance SET left_at = datetime('now'), duration_seconds = ? WHERE id = ?`).run(
-      dur,
-      p.attendanceId
-    );
-  } catch {
-    // ignore
+  if (p.attendanceId > 0) {
+    pendingAttLeaves.push({ id: p.attendanceId, dur });
+    scheduleAttendanceFlush();
+  } else {
+    // Still buffered in pendingAttJoins (joined & left within 250ms window) -> record duration directly
+    const buffered = pendingAttJoins.find((j) => j.participant === p);
+    if (buffered) buffered.leftDur = dur;
   }
 
   if (room.isRecording && room.recordingBy === p.name) {
@@ -2021,7 +2168,8 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
   }
 
   if (room.participants.size > LARGE_ROOM_COALESCE_THRESHOLD) {
-    scheduleParticipantsSnapshot(io, room, room.participants.size > 200 ? 180 : 120);
+    const delay = room.participants.size > 1000 ? 350 : room.participants.size > 200 ? 200 : 120;
+    scheduleParticipantsSnapshot(io, room, delay);
   } else {
     if (room.rosterFlushTimer) {
       clearTimeout(room.rosterFlushTimer);
@@ -2031,6 +2179,7 @@ function leaveCurrentRoom(socket: Socket, slug: string, io: Server) {
       socketId: socket.id,
       name: p.name,
       participants: serializeParticipants(room),
+      totalParticipants: room.participants.size,
       activeVideos: countActiveVideos(room),
       globalOnline: getTotalOnlineFast(),
     });

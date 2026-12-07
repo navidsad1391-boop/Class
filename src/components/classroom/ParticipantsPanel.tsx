@@ -30,6 +30,8 @@ import { roleLabel, toFaDigits } from '../../utils/format';
 
 interface Props {
   participants: LiveParticipant[];
+  /** True online total in mega-rooms (>250..5,000 users) when wire payload sends priority + sampled listeners */
+  totalCount?: number;
   selfSocketId: string;
   isModerator: boolean;
   /** True ONLY for the actual classroom host (برگزارکننده/مدرس). Allows locking stage even against admins/operators! */
@@ -85,6 +87,7 @@ export function permKindLabel(kind: PermissionKind): string {
 
 export function ParticipantsPanel({
   participants,
+  totalCount,
   selfSocketId,
   isModerator,
   isHost = false,
@@ -212,7 +215,7 @@ export function ParticipantsPanel({
             </button>
           )}
           <span className="px-2 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[10px] text-slate-300 font-bold shrink-0">
-            {toFaDigits(participants.length)} آنلاین
+            {toFaDigits(Math.max(participants.length, totalCount || 0))} آنلاین
           </span>
         </div>
         {participants.length > 4 && (
@@ -776,7 +779,13 @@ export function ParticipantsPanel({
       </div>
 
       <div className="px-3 py-2 border-t border-white/10 text-[10px] text-slate-400 bg-black/20">
-        مجموع حاضرین آنلاین این اتاق: <b className="text-cyan-400">{toFaDigits(participants.length)}</b> نفر
+        مجموع حاضرین آنلاین این اتاق:{' '}
+        <b className="text-cyan-400">{toFaDigits(Math.max(participants.length, totalCount || 0))}</b> نفر
+        {(totalCount || 0) > participants.length && (
+          <span className="block text-[9.5px] text-slate-500 mt-0.5">
+            (نمایش همه مدرسان، دارای‌مجوزها، دست‌های بالا + {toFaDigits(participants.length)} نمونه برای سرعت بالا)
+          </span>
+        )}
       </div>
     </div>
   );
