@@ -238,7 +238,11 @@ export function ScreenAnnotationOverlay({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!open || !canAnnotate) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic touch/WebView capture errors
+    }
     const pt = toNorm(e);
     if (tool === 'laser') {
       drawingRef.current = true;
@@ -453,7 +457,7 @@ export function ScreenAnnotationOverlay({
                 }}
                 style={{ backgroundColor: c }}
                 className={`w-4 h-4 rounded-full cursor-pointer transition ${
-                  color === c ? 'ring-2 ring-white scale-115' : 'opacity-80 hover:opacity-100'
+                  color === c ? 'ring-2 ring-white scale-110' : 'opacity-80 hover:opacity-100'
                 }`}
               />
             ))}

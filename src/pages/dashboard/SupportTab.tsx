@@ -46,10 +46,14 @@ export function SupportTab() {
   const [form, setForm] = useState({ subject: '', category: 'technical', priority: 'normal', message: '' });
 
   const load = async () => {
-    const d = await apiFetch<{ tickets: Ticket[]; leads: Lead[] }>('/api/support/tickets');
-    setTickets(d.tickets);
-    setLeads(d.leads);
-    if (!activeId && d.tickets[0]) setActiveId(d.tickets[0].id);
+    const d = await apiFetch<{ tickets?: Ticket[]; leads?: Lead[] }>('/api/support/tickets');
+    const safeTickets = (Array.isArray(d.tickets) ? d.tickets : []).map((t) => ({
+      ...t,
+      messages: Array.isArray(t.messages) ? t.messages : [],
+    }));
+    setTickets(safeTickets);
+    setLeads(Array.isArray(d.leads) ? d.leads : []);
+    if (!activeId && safeTickets[0]) setActiveId(safeTickets[0].id);
   };
 
   useEffect(() => {

@@ -271,9 +271,9 @@ function buildSeedDB(): StaticDB {
     ],
     comments: [],
     tasks: [
-      { id: 1, title: 'آماده‌سازی اسلاید جلسه ریاضی', description: 'تبدیل جزوه Word و بررسی سوالات تمرینی', status: 'todo', priority: 'high', assignee_name: 'استاد سارا احمدی', due_date: 'این هفته', tags: ['آموزش'], created_at: nowIso() },
-      { id: 2, title: 'ارسال لینک اختصاصی کلاس به مدیر مدرسه', description: 'کپی لینک و کد QR از صفحه اول', status: 'in_progress', priority: 'medium', assignee_name: 'نوید صادقی', due_date: 'امروز', tags: ['هماهنگی'], created_at: nowIso() },
-      { id: 3, title: 'بررسی کیفیت صدا و تخته سفید هوشمند', description: 'تست میکروفون و اشتراک صفحه گوشی', status: 'done', priority: 'low', assignee_name: 'نوید صادقی', due_date: 'انجام شد', tags: ['فنی'], created_at: nowIso() },
+      { id: 1, title: 'آماده‌سازی اسلاید جلسه ریاضی', description: 'تبدیل جزوه Word و بررسی سوالات تمرینی', status: 'todo', priority: 'high', assignee_name: 'استاد سارا احمدی', due_date: 'این هفته', tags: ['آموزش'], checklist: [{ text: 'بارگذاری فایل PDF تمرین‌ها', done: true }, { text: 'بررسی صفحات تخته سفید', done: false }], created_at: nowIso() },
+      { id: 2, title: 'ارسال لینک اختصاصی کلاس به مدیر مدرسه', description: 'کپی لینک و کد QR از صفحه اول', status: 'in_progress', priority: 'medium', assignee_name: 'نوید صادقی', due_date: 'امروز', tags: ['هماهنگی'], checklist: [{ text: 'ارسال لینک ورود مدرس و دانش‌آموز', done: false }], created_at: nowIso() },
+      { id: 3, title: 'بررسی کیفیت صدا و تخته سفید هوشمند', description: 'تست میکروفون و اشتراک صفحه گوشی', status: 'done', priority: 'low', assignee_name: 'نوید صادقی', due_date: 'انجام شد', tags: ['فنی'], checklist: [{ text: 'تست صدا و تصویر', done: true }], created_at: nowIso() },
     ],
     domains: [{ id: 1, domain: 'class.myschool.ir', cname_target: 'edge.navidclass.ir', dns_verified: 1, ssl_status: 'active', created_at: nowIso() }],
     apiKeys: [{ id: 1, name: 'کلید اتصال سامانه مدرسه', key_prefix: 'nc_live_demo', key_value: 'nc_live_demo_849201abcdef', permissions: 'rooms:read,rooms:write', active: 1, created_at: nowIso() }],
@@ -281,6 +281,9 @@ function buildSeedDB(): StaticDB {
     tickets: [
       {
         id: 1,
+        ticket_number: 'NC-1001',
+        sender_name: 'نوید صادقی',
+        category: 'technical',
         subject: 'راهنمای شروع سریع کلاس‌های مدرسه',
         department: 'پشتیبانی فنی',
         priority: 'normal',
@@ -288,8 +291,8 @@ function buildSeedDB(): StaticDB {
         user_name: 'نوید صادقی',
         created_at: nowIso(),
         messages: [
-          { sender: 'نوید صادقی', role: 'user', text: 'چطور لینک اختصاصی برای هر کلاس مدرسه بسازیم؟', at: nowIso() },
-          { sender: 'پشتیبانی نویدکلاس', role: 'support', text: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', at: nowIso() },
+          { id: 101, sender_name: 'نوید صادقی', is_staff: 0, message: 'چطور لینک اختصاصی برای هر کلاس مدرسه بسازیم؟', created_at: nowIso() },
+          { id: 102, sender_name: 'پشتیبانی نویدکلاس', is_staff: 1, message: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', created_at: nowIso() },
         ],
       },
     ],
@@ -1379,7 +1382,7 @@ export async function handleStaticApi<T = unknown>(
       c!.discount_type === 'percent' ? Math.round((amount * c!.discount_value) / 100) : Math.min(amount, c!.discount_value);
     return { valid: true, coupon: c, discountAmount: discount, finalAmount: Math.max(0, amount - discount) } as T;
   }
-  if (p === '/api/billing/invoices' && method === 'GET') return { invoices: db.invoices } as T;
+  if (p === '/api/billing/invoices' && method === 'GET') return { invoices: db.invoices, subscription: db.org } as T;
   if (p === '/api/billing/checkout' && method === 'POST') {
     const b = parseJsonBody(options);
     const planId = String(b.planId || '');
@@ -1426,60 +1429,156 @@ export async function handleStaticApi<T = unknown>(
   }
 
   // ---- Exams ----
-  if (p === '/api/exams' && method === 'GET') return { exams: db.exams } as T;
+  const normalizeExamQuestions = (rawQs: unknown): Array<{ id: number; q_type: 'mcq' | 'tf' | 'essay'; prompt: string; options: string[]; correct_answer?: string; points: number }> => {
+    if (!Array.isArray(rawQs)) return [];
+    return rawQs.map((qRaw, idx) => {
+      const q = (qRaw || {}) as Record<string, unknown>;
+      const rawType = String(q.q_type || q.type || 'mcq');
+      const q_type: 'mcq' | 'tf' | 'essay' = rawType === 'essay' ? 'essay' : rawType === 'tf' ? 'tf' : 'mcq';
+      const numId = typeof q.id === 'number' ? q.id : Number(String(q.id || '').replace(/\D/g, '')) || idx + 1;
+      const corr =
+        q.correct_answer !== undefined
+          ? String(q.correct_answer)
+          : q.correctIndex !== undefined
+            ? String(q.correctIndex)
+            : undefined;
+      return {
+        id: numId,
+        q_type,
+        prompt: String(q.prompt || q.text || ''),
+        options: Array.isArray(q.options) ? q.options.map((o) => String(o)) : q_type === 'tf' ? ['درست', 'نادرست'] : [],
+        correct_answer: corr,
+        points: Number(q.points || 0),
+      };
+    });
+  };
+  const normalizeExamSummary = (exRaw: Record<string, unknown>) => {
+    const qs = normalizeExamQuestions(exRaw.questions);
+    const maxScore = Number(exRaw.max_score || qs.reduce((s, q) => s + Number(q.points || 0), 0) || 100);
+    return {
+      ...exRaw,
+      creator_name: String(exRaw.creator_name || 'مدرس کلاس'),
+      questions_count: Number(exRaw.questions_count ?? qs.length),
+      max_score: maxScore,
+      attempts_count: Number(exRaw.attempts_count ?? 0),
+    };
+  };
+  const normalizeExamAttempt = (aRaw: Record<string, unknown>) => {
+    const autoScore = Number(aRaw.auto_score ?? aRaw.score ?? 0);
+    const manualScore = Number(aRaw.manual_score ?? 0);
+    const totalScore = Number(aRaw.total_score ?? (aRaw.score !== undefined ? aRaw.score : autoScore + manualScore));
+    const maxScore = Number(aRaw.max_score ?? aRaw.total_points ?? 100);
+    return {
+      ...aRaw,
+      user_name: String(aRaw.user_name || aRaw.student_name || 'شرکت‌کننده'),
+      answers_json: typeof aRaw.answers_json === 'string' ? aRaw.answers_json : JSON.stringify(aRaw.answers || {}),
+      essay_scores_json: typeof aRaw.essay_scores_json === 'string' ? aRaw.essay_scores_json : JSON.stringify(aRaw.essay_scores || {}),
+      auto_score: autoScore,
+      manual_score: manualScore,
+      total_score: totalScore,
+      max_score: maxScore,
+      status: String(aRaw.status || 'graded'),
+      submitted_at: String(aRaw.submitted_at || nowIso()),
+    };
+  };
+  if (p === '/api/exams' && method === 'GET') {
+    const exams = (db.exams || []).map((x) => normalizeExamSummary(x as Record<string, unknown>));
+    const myAttempts = (db.examAttempts || []).map((a) => normalizeExamAttempt(a as Record<string, unknown>));
+    return { exams, myAttempts } as T;
+  }
   if (p === '/api/exams' && method === 'POST') {
     const b = parseJsonBody(options);
-    const ex = { id: ++db.nextId, ...b, status: 'published', attempts_count: 0, created_at: nowIso() };
+    const qs = normalizeExamQuestions(b.questions);
+    const ex = {
+      id: ++db.nextId,
+      ...b,
+      questions: qs,
+      creator_name: authUser?.name || 'مدرس کلاس',
+      questions_count: qs.length,
+      max_score: qs.reduce((s, q) => s + Number(q.points || 0), 0) || 100,
+      status: 'published',
+      attempts_count: 0,
+      created_at: nowIso(),
+    };
     db.exams.unshift(ex);
     saveDB(db);
-    return { exam: ex } as T;
+    return { exam: normalizeExamSummary(ex as Record<string, unknown>) } as T;
   }
   const exSub = p.match(/^\/api\/exams\/(\d+)\/submit$/);
   if (exSub && method === 'POST') {
     const eid = Number(exSub[1]);
-    const ex = db.exams.find((x) => x.id === eid) as { questions?: Array<{ id: string; type: string; correctIndex?: number; points: number }>; attempts_count?: number } | undefined;
+    const ex = db.exams.find((x) => x.id === eid) as Record<string, unknown> | undefined;
     if (!ex) fail('آزمون یافت نشد.');
+    const qs = normalizeExamQuestions(ex!.questions);
     const b = parseJsonBody(options);
-    const answers = (b.answers || {}) as Record<string, unknown>;
+    const answers = (b.answers || {}) as Record<string, string>;
     let autoScore = 0;
-    let totalPoints = 0;
-    for (const q of ex!.questions || []) {
-      totalPoints += Number(q.points || 0);
-      if (q.type === 'mcq' && Number(answers[q.id]) === q.correctIndex) autoScore += Number(q.points || 0);
+    let maxScore = 0;
+    for (const q of qs) {
+      maxScore += Number(q.points || 0);
+      if (q.q_type !== 'essay' && q.correct_answer !== undefined && String(answers[String(q.id)] ?? '') === String(q.correct_answer)) {
+        autoScore += Number(q.points || 0);
+      }
     }
+    const hasEssay = qs.some((q) => q.q_type === 'essay');
     const attempt = {
       id: ++db.nextId,
       exam_id: eid,
+      user_name: authUser?.name || String(b.student_name || 'شرکت‌کننده'),
       student_name: authUser?.name || String(b.student_name || 'شرکت‌کننده'),
-      answers,
+      answers_json: JSON.stringify(answers),
+      essay_scores_json: '{}',
+      auto_score: autoScore,
+      manual_score: 0,
+      total_score: autoScore,
+      max_score: maxScore || 100,
       score: autoScore,
-      total_points: totalPoints || 100,
-      status: (ex!.questions || []).some((q) => q.type === 'essay') ? 'pending_review' : 'graded',
+      total_points: maxScore || 100,
+      status: hasEssay ? 'pending_review' : 'graded',
       submitted_at: nowIso(),
     };
     db.examAttempts.unshift(attempt);
     ex!.attempts_count = Number(ex!.attempts_count || 0) + 1;
     saveDB(db);
-    return { attempt } as T;
+    return { attempt: normalizeExamAttempt(attempt), hasEssay } as T;
   }
   const exGrade = p.match(/^\/api\/exams\/attempts\/(\d+)\/grade$/);
   if (exGrade && method === 'POST') {
     const aid = Number(exGrade[1]);
-    const att = db.examAttempts.find((a) => a.id === aid);
+    const att = db.examAttempts.find((a) => a.id === aid) as Record<string, unknown> | undefined;
     if (att) {
       const b = parseJsonBody(options);
-      att.score = Number(b.score ?? att.score);
+      if (b.essay_scores && typeof b.essay_scores === 'object') {
+        const scoresObj = b.essay_scores as Record<string, number>;
+        const manual = Object.values(scoresObj).reduce((s, v) => s + Number(v || 0), 0);
+        const autoS = Number(att.auto_score ?? att.score ?? 0);
+        att.essay_scores_json = JSON.stringify(scoresObj);
+        att.manual_score = manual;
+        att.total_score = autoS + manual;
+        att.score = autoS + manual;
+      } else if (b.score !== undefined) {
+        att.total_score = Number(b.score);
+        att.score = Number(b.score);
+      }
       att.status = 'graded';
       saveDB(db);
     }
-    return { attempt: att } as T;
+    return { attempt: att ? normalizeExamAttempt(att) : null } as T;
   }
   const exOne = p.match(/^\/api\/exams\/(\d+)$/);
   if (exOne) {
     const eid = Number(exOne[1]);
     if (method === 'GET') {
-      const exam = db.exams.find((x) => x.id === eid);
-      return { exam, attempts: db.examAttempts.filter((a) => a.exam_id === eid) } as T;
+      const exam = db.exams.find((x) => x.id === eid) as Record<string, unknown> | undefined;
+      const questions = exam ? normalizeExamQuestions(exam.questions) : [];
+      const attempts = (db.examAttempts || [])
+        .filter((a) => a.exam_id === eid)
+        .map((a) => normalizeExamAttempt(a as Record<string, unknown>));
+      return {
+        exam: exam ? normalizeExamSummary(exam) : null,
+        questions,
+        attempts,
+      } as T;
     }
     if (method === 'DELETE') {
       db.exams = db.exams.filter((x) => x.id !== eid);
@@ -1511,11 +1610,21 @@ export async function handleStaticApi<T = unknown>(
   const cEnroll = p.match(/^\/api\/courses\/(\d+)\/enroll$/);
   if (cEnroll && method === 'POST') {
     const cid = Number(cEnroll[1]);
-    db.enrollments.push({ id: ++db.nextId, course_id: cid, user_id: authUser?.id || 1, enrolled_at: nowIso() });
+    const b = parseJsonBody(options);
     const course = db.courses.find((c) => c.id === cid);
+    const basePrice = Number(course?.price || 0);
+    const code = String(b.couponCode || '').toUpperCase().trim();
+    const cp = code ? db.coupons.find((x) => x.code === code && x.active) : undefined;
+    const discount = cp
+      ? cp.discount_type === 'percent'
+        ? Math.round((basePrice * Number(cp.discount_value || 0)) / 100)
+        : Math.min(basePrice, Number(cp.discount_value || 0))
+      : 0;
+    const paidAmount = Math.max(0, basePrice - discount);
+    db.enrollments.push({ id: ++db.nextId, course_id: cid, user_id: authUser?.id || 1, enrolled_at: nowIso() });
     if (course) course.enrolled_count = Number(course.enrolled_count || 0) + 1;
     saveDB(db);
-    return { ok: true } as T;
+    return { ok: true, paidAmount, discount } as T;
   }
   const cSub = p.match(/^\/api\/courses\/(\d+)\/lessons\/(\d+)\/submit$/);
   if (cSub && method === 'POST') {
@@ -1574,7 +1683,12 @@ export async function handleStaticApi<T = unknown>(
     if (method === 'GET') {
       const posts = db.posts
         .filter((x) => x.group_id === gid)
-        .map((x) => ({ ...x, comments: db.comments.filter((c) => c.post_id === x.id) }));
+        .map((x) => ({
+          ...x,
+          liked: Boolean((x as Record<string, unknown>).liked),
+          likes_count: Number((x as Record<string, unknown>).likes_count ?? (x as Record<string, unknown>).likes ?? 0),
+          comments: db.comments.filter((c) => c.post_id === x.id),
+        }));
       return { posts } as T;
     }
     if (method === 'POST') {
@@ -1588,6 +1702,8 @@ export async function handleStaticApi<T = unknown>(
         author_color: authUser?.avatar_color || '#06b6d4',
         content: String(b.content || ''),
         likes: 0,
+        likes_count: 0,
+        liked: false,
         pinned: 0,
         comments: [],
         created_at: nowIso(),
@@ -1608,9 +1724,15 @@ export async function handleStaticApi<T = unknown>(
       return { ok: true } as T;
     }
     if (post && act === 'like') {
-      post.likes = Number(post.likes || 0) + 1;
+      const rec = post as Record<string, unknown>;
+      const nextLiked = !Boolean(rec.liked);
+      const cur = Number(rec.likes_count ?? rec.likes ?? 0);
+      const nextCount = Math.max(0, cur + (nextLiked ? 1 : -1));
+      rec.liked = nextLiked;
+      rec.likes_count = nextCount;
+      rec.likes = nextCount;
       saveDB(db);
-      return { post } as T;
+      return { post, liked: nextLiked, likes_count: nextCount } as T;
     }
     if (post && act === 'pin') {
       post.pinned = post.pinned ? 0 : 1;
@@ -1627,10 +1749,28 @@ export async function handleStaticApi<T = unknown>(
   }
 
   // ---- Tasks ----
-  if (p === '/api/tasks' && method === 'GET') return { tasks: db.tasks } as T;
+  if (p === '/api/tasks' && method === 'GET') {
+    const tasks = (db.tasks || []).map((t) => {
+      const rec = t as Record<string, unknown>;
+      return {
+        ...rec,
+        tags: Array.isArray(rec.tags) ? rec.tags : [],
+        checklist: Array.isArray(rec.checklist) ? rec.checklist : [],
+      };
+    });
+    return { tasks } as T;
+  }
   if (p === '/api/tasks' && method === 'POST') {
     const b = parseJsonBody(options);
-    const t = { id: ++db.nextId, ...b, status: b.status || 'todo', priority: b.priority || 'medium', created_at: nowIso() };
+    const t = {
+      id: ++db.nextId,
+      ...b,
+      status: b.status || 'todo',
+      priority: b.priority || 'medium',
+      tags: Array.isArray(b.tags) ? b.tags : [],
+      checklist: Array.isArray(b.checklist) ? b.checklist : [],
+      created_at: nowIso(),
+    };
     db.tasks.unshift(t);
     saveDB(db);
     return { task: t } as T;
@@ -1734,39 +1874,90 @@ export async function handleStaticApi<T = unknown>(
   }
 
   // ---- Support ----
+  const normalizeTicket = (raw: Record<string, unknown>) => {
+    const rawMsgs = Array.isArray(raw.messages) ? raw.messages : [];
+    const messages = rawMsgs.map((mRaw, idx) => {
+      const m = (mRaw || {}) as Record<string, unknown>;
+      return {
+        id: Number(m.id || idx + 1),
+        sender_name: String(m.sender_name || m.sender || 'کاربر'),
+        is_staff: m.is_staff !== undefined ? Number(m.is_staff) : m.role === 'support' || m.role === 'admin' ? 1 : 0,
+        message: String(m.message || m.text || ''),
+        created_at: String(m.created_at || m.at || nowIso()),
+      };
+    });
+    const tid = Number(raw.id || 1);
+    return {
+      ...raw,
+      id: tid,
+      ticket_number: String(raw.ticket_number || `NC-${1000 + tid}`),
+      sender_name: String(raw.sender_name || raw.user_name || 'کاربر'),
+      category: String(raw.category || 'technical'),
+      subject: String(raw.subject || 'تیکت پشتیبانی'),
+      priority: String(raw.priority || 'normal'),
+      status: String(raw.status || 'open'),
+      created_at: String(raw.created_at || nowIso()),
+      messages,
+    };
+  };
   if (p === '/api/support/contact' && method === 'POST') {
     return { ok: true, message: 'پیام شما با موفقیت ثبت شد.' } as T;
   }
-  if (p === '/api/support/tickets' && method === 'GET') return { tickets: db.tickets } as T;
+  if (p === '/api/support/tickets' && method === 'GET') {
+    return {
+      tickets: (db.tickets || []).map((x) => normalizeTicket(x as Record<string, unknown>)),
+      leads: [],
+    } as T;
+  }
   if (p === '/api/support/tickets' && method === 'POST') {
     const b = parseJsonBody(options);
+    const id = ++db.nextId;
     const t = {
-      id: ++db.nextId,
+      id,
+      ticket_number: `NC-${1000 + id}`,
+      sender_name: authUser?.name || 'کاربر',
+      category: String(b.category || 'technical'),
       subject: String(b.subject || 'تیکت جدید'),
       department: String(b.department || 'پشتیبانی فنی'),
       priority: String(b.priority || 'normal'),
       status: 'open',
       user_name: authUser?.name || 'کاربر',
       created_at: nowIso(),
-      messages: [{ sender: authUser?.name || 'کاربر', role: 'user', text: String(b.message || ''), at: nowIso() }],
+      messages: [
+        {
+          id: ++db.nextId,
+          sender_name: authUser?.name || 'کاربر',
+          is_staff: 0,
+          message: String(b.message || ''),
+          created_at: nowIso(),
+        },
+      ],
     };
     db.tickets.unshift(t);
     saveDB(db);
-    return { ticket: t } as T;
+    return { ticket: normalizeTicket(t) } as T;
   }
   const tkAct = p.match(/^\/api\/support\/tickets\/(\d+)\/(reply|status)$/);
   if (tkAct && method === 'POST') {
-    const t = db.tickets.find((x) => x.id === Number(tkAct[1])) as { messages?: unknown[]; status?: string } | undefined;
+    const t = db.tickets.find((x) => x.id === Number(tkAct[1])) as Record<string, unknown> | undefined;
     if (t) {
       const b = parseJsonBody(options);
       if (tkAct[2] === 'reply') {
-        (t.messages = t.messages || []).push({ sender: authUser?.name || 'کاربر', role: 'user', text: String(b.message || ''), at: nowIso() });
+        const msgs = (Array.isArray(t.messages) ? t.messages : []) as unknown[];
+        msgs.push({
+          id: ++db.nextId,
+          sender_name: authUser?.name || 'کاربر',
+          is_staff: authUser?.role === 'admin' ? 1 : 0,
+          message: String(b.message || ''),
+          created_at: nowIso(),
+        });
+        t.messages = msgs;
       } else {
         t.status = String(b.status || 'closed');
       }
       saveDB(db);
     }
-    return { ticket: t } as T;
+    return { ticket: t ? normalizeTicket(t) : null } as T;
   }
 
   return { ok: true } as T;

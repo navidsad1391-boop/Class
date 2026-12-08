@@ -73,9 +73,9 @@ export function ExamsTab() {
   ]);
 
   const load = async () => {
-    const d = await apiFetch<{ exams: ExamSummary[]; myAttempts: Attempt[] }>('/api/exams');
-    setExams(d.exams);
-    setMyAttempts(d.myAttempts);
+    const d = await apiFetch<{ exams?: ExamSummary[]; myAttempts?: Attempt[] }>('/api/exams');
+    setExams(Array.isArray(d.exams) ? d.exams : []);
+    setMyAttempts(Array.isArray(d.myAttempts) ? d.myAttempts : []);
   };
 
   useEffect(() => {

@@ -171,7 +171,7 @@ export function ClassCountdownWidget({
   return (
     <div
       dir="rtl"
-      className={`pointer-events-auto absolute bottom-2 left-2 z-25 rounded-2xl border backdrop-blur-md shadow-2xl px-3 py-2 min-w-[168px] transition ${
+      className={`pointer-events-auto absolute bottom-2 left-2 z-[25] rounded-2xl border backdrop-blur-md shadow-2xl px-3 py-2 min-w-[168px] transition ${
         finished
           ? 'bg-rose-950/92 border-rose-400/70 text-rose-100 animate-pulse'
           : urgent
