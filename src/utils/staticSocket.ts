@@ -511,6 +511,8 @@ class NtfyPort443Channel {
       eventName === 'mod:apply' ||
       eventName === 'media:fallback-sub' ||
       eventName === 'class:state' ||
+      eventName === 'tool:timer' ||
+      eventName === 'tool:picker' ||
       eventName === 'wait:status' ||
       eventName === 'wait:ping';
 

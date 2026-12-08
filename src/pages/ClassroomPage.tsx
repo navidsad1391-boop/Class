@@ -688,6 +688,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   const [wbBg, setWbBg] = useState<WhiteboardBg>('white');
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [remoteLasers, setRemoteLasers] = useState<Record<string, { x: number; y: number; active: boolean }>>({});
+  const laserTimersRef = useRef<Map<string, number>>(new Map());
   const [slide, setSlide] = useState<SlideState>({
     mode: 'builtin',
     fileUrl: '',
@@ -2117,6 +2118,19 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
       socket.on('wb:laser', (pos: { socketId: string; x: number; y: number; active: boolean }) => {
         setRemoteLasers((prev) => ({ ...prev, [pos.socketId]: { x: pos.x, y: pos.y, active: pos.active } }));
+        if (pos.active) {
+          const prevT = laserTimersRef.current.get(pos.socketId);
+          if (prevT) window.clearTimeout(prevT);
+          const tid = window.setTimeout(() => {
+            laserTimersRef.current.delete(pos.socketId);
+            setRemoteLasers((prev) => {
+              const cur = prev[pos.socketId];
+              if (!cur || !cur.active) return prev;
+              return { ...prev, [pos.socketId]: { ...cur, active: false } };
+            });
+          }, 2600);
+          laserTimersRef.current.set(pos.socketId, tid);
+        }
       });
 
       socket.on('tool:timer', (t: ClassTimerState | null) => {
@@ -2528,6 +2542,22 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     setBroadcastMenuOpen(false);
     setStageCamFacing(null);
     setStageCamZoom(1);
+    setRemoteLasers({});
+    for (const tid of laserTimersRef.current.values()) window.clearTimeout(tid);
+    laserTimersRef.current.clear();
+    setEduTimer(null);
+    setEduPick(null);
+    setEduPickModName(null);
+    setDismissedPickId(null);
+    setPickedHistory([]);
+    setTimerModalOpen(false);
+    setPickerModalOpen(false);
+    setAttendanceModalOpen(false);
+    attendanceLedgerRef.current.clear();
+    attendanceActiveSidsRef.current.clear();
+    attendancePrevHandsRef.current.clear();
+    attendanceCountedMsgsRef.current.clear();
+    attendanceCountedSubsRef.current.clear();
     setStageCamMirror(false);
     setStageCamTorch(false);
     setStageCamFrozenUrl(null);
@@ -6862,7 +6892,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               setSidebarOpen(true);
               setChatPreview(null);
             }}
-            className={`absolute bottom-3 left-3 z-30 max-w-[82vw] sm:max-w-xs px-3 py-2 rounded-2xl border shadow-2xl backdrop-blur-md text-right cursor-pointer transition hover:scale-[1.02] ${
+            className={`absolute left-3 z-30 max-w-[82vw] sm:max-w-xs px-3 py-2 rounded-2xl border shadow-2xl backdrop-blur-md text-right cursor-pointer transition-all hover:scale-[1.02] ${
+              eduTimer ? 'bottom-24' : 'bottom-3'
+            } ${
               chatPreview.isPrivate
                 ? 'bg-amber-950/95 border-amber-400/60 text-amber-100'
                 : 'bg-slate-950/95 border-cyan-400/50 text-slate-100'

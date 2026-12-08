@@ -47,8 +47,14 @@ export function TasksTab() {
   });
 
   const load = async () => {
-    const d = await apiFetch<{ tasks: TaskItem[] }>('/api/tasks');
-    setTasks(d.tasks);
+    const d = await apiFetch<{ tasks?: TaskItem[] }>('/api/tasks');
+    setTasks(
+      (Array.isArray(d.tasks) ? d.tasks : []).map((t) => ({
+        ...t,
+        tags: Array.isArray(t.tags) ? t.tags : [],
+        checklist: Array.isArray(t.checklist) ? t.checklist : [],
+      }))
+    );
   };
 
   useEffect(() => {
