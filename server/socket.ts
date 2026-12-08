@@ -30,7 +30,7 @@ export type WhiteboardBg = 'white' | 'dark' | 'chalk' | 'grid' | 'dots' | 'lined
 export interface WhiteboardStroke {
   id: string;
   page: number;
-  layer: 'simple' | 'magic';
+  layer: 'simple' | 'magic' | 'screen';
   tool:
     | 'pen'
     | 'highlighter'
@@ -190,6 +190,23 @@ export interface LiveRoomState {
   isRecording: boolean;
   recordingBy: string;
   recordingStartedAt: number | null;
+  eduTimer: {
+    id: string;
+    label: string;
+    totalSec: number;
+    remainingSec: number;
+    running: boolean;
+    endsAt: number | null;
+    by: string;
+    updatedAt: number;
+  } | null;
+  eduPick: {
+    id: string;
+    pickedSocketId: string;
+    by: string;
+    ts: number;
+  } | null;
+  eduPickName: string | null;
   lastActivityAt: number;
   rosterFlushTimer?: ReturnType<typeof setTimeout> | null;
 }
@@ -466,6 +483,9 @@ function getOrCreateLiveRoom(row: {
       isRecording: false,
       recordingBy: '',
       recordingStartedAt: null,
+      eduTimer: null,
+      eduPick: null,
+      eduPickName: null,
       lastActivityAt: Date.now(),
     };
     liveRooms.set(row.slug, state);
@@ -802,6 +822,9 @@ export function setupSocketIO(io: Server) {
               isRecording: room.isRecording,
               recordingBy: room.recordingBy,
               recordingStartedAt: room.recordingStartedAt,
+              eduTimer: room.eduTimer,
+              eduPick: room.eduPick,
+              eduPickName: isModerator(role) ? room.eduPickName : null,
               activeVideos: countActiveVideos(room),
               globalOnline: newGlobalOnline,
               maxConcurrentUsers: org.max_concurrent_users,
@@ -1565,7 +1588,7 @@ export function setupSocketIO(io: Server) {
       io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
     });
 
-    socket.on('wb:undo', (payload: { page: number; layer: 'simple' | 'magic' }) => {
+    socket.on('wb:undo', (payload: { page: number; layer: 'simple' | 'magic' | 'screen' }) => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
       const p = room?.participants.get(socket.id);
@@ -1582,7 +1605,7 @@ export function setupSocketIO(io: Server) {
       io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
     });
 
-    socket.on('wb:clear', (payload: { page: number; layer: 'simple' | 'magic' }) => {
+    socket.on('wb:clear', (payload: { page: number; layer: 'simple' | 'magic' | 'screen' }) => {
       if (!currentSlug) return;
       const room = liveRooms.get(currentSlug);
       const p = room?.participants.get(socket.id);
@@ -1590,6 +1613,87 @@ export function setupSocketIO(io: Server) {
       room.strokes = room.strokes.filter((s) => !(s.page === payload.page && s.layer === payload.layer));
       io.to(currentSlug).emit('wb:sync', { strokes: room.strokes });
     });
+
+    // Educational Tools: Synced Countdown Timer (moderator only)
+    socket.on(
+      'tool:timer',
+      (
+        payload: {
+          id?: string;
+          label?: string;
+          totalSec?: number;
+          remainingSec?: number;
+          running?: boolean;
+          endsAt?: number | null;
+          updatedAt?: number;
+        } | null
+      ) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const p = room?.participants.get(socket.id);
+        if (!room || !p || !isModerator(p.role)) return;
+        if (!payload) {
+          room.eduTimer = null;
+          io.to(currentSlug).emit('tool:timer', null);
+          return;
+        }
+        const totalSec = Math.max(5, Math.min(7200, Math.round(Number(payload.totalSec) || 60)));
+        const remainingSec = Math.max(0, Math.min(7200, Math.round(Number(payload.remainingSec ?? totalSec))));
+        const running = Boolean(payload.running);
+        const now = Date.now();
+        room.eduTimer = {
+          id: String(payload.id || `tmr_${now}`).slice(0, 64),
+          label: String(payload.label || 'تایمر کلاس').trim().slice(0, 50),
+          totalSec,
+          remainingSec,
+          running,
+          endsAt: running ? (typeof payload.endsAt === 'number' ? payload.endsAt : now + remainingSec * 1000) : null,
+          by: p.name,
+          updatedAt: now,
+        };
+        io.to(currentSlug).emit('tool:timer', room.eduTimer);
+      }
+    );
+
+    // Educational Tools: Privacy-Safe Random Student Picker (moderator only; NEVER broadcasts pickedName to students!)
+    socket.on(
+      'tool:picker',
+      (payload: { id?: string; pickedSocketId?: string; ts?: number } | null) => {
+        if (!currentSlug) return;
+        const room = liveRooms.get(currentSlug);
+        const actor = room?.participants.get(socket.id);
+        if (!room || !actor || !isModerator(actor.role)) return;
+        if (!payload || !payload.pickedSocketId) {
+          room.eduPick = null;
+          room.eduPickName = null;
+          io.to(currentSlug).emit('tool:picker', null);
+          return;
+        }
+        const targetSid = String(payload.pickedSocketId);
+        const target = room.participants.get(targetSid);
+        if (!target) return;
+        const now = Date.now();
+        room.eduPick = {
+          id: String(payload.id || `pk_${now}`).slice(0, 64),
+          pickedSocketId: target.socketId,
+          by: actor.name,
+          ts: now,
+        };
+        room.eduPickName = target.name;
+        // O(1) broadcast WITHOUT pickedName so other students NEVER receive anyone's name!
+        io.to(currentSlug).emit('tool:picker', room.eduPick);
+        // Unicast real name ONLY to room moderators (handles >250 mega-rooms too)
+        for (const [sid, mp] of room.participants) {
+          if (isModerator(mp.role)) {
+            io.to(sid).emit('tool:picker-name', {
+              id: room.eduPick.id,
+              pickedSocketId: target.socketId,
+              pickedName: target.name,
+            });
+          }
+        }
+      }
+    );
 
     socket.on(
       'wb:config',

@@ -10,6 +10,7 @@ import {
   UserX,
   MessageSquare,
   Download,
+  FileSpreadsheet,
   VolumeX,
   Check,
   X,
@@ -64,6 +65,7 @@ interface Props {
   onKick: (socketId: string) => void;
   onStartPrivateChat: (p: LiveParticipant) => void;
   onExportAttendance: () => void;
+  onOpenAttendanceReport?: () => void;
   spotlightSocketId?: string | null;
   onSpotlight?: (socketId: string | null) => void;
 }
@@ -101,6 +103,7 @@ export function ParticipantsPanel({
   onKick,
   onStartPrivateChat,
   onExportAttendance,
+  onOpenAttendanceReport,
   spotlightSocketId,
   onSpotlight,
 }: Props) {
@@ -204,10 +207,20 @@ export function ParticipantsPanel({
             >
               <VolumeX className="w-3.5 h-3.5" /> میوت همگانی
             </button>
+            {onOpenAttendanceReport && (
+              <button
+                type="button"
+                onClick={onOpenAttendanceReport}
+                className="py-1.5 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 font-bold flex items-center gap-1 cursor-pointer"
+                title="گزارش دقیق حضور و غیاب ساعتی + امتیاز مشارکت + خروجی Excel (.xlsx)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+              </button>
+            )}
             <button
               onClick={onExportAttendance}
-              className="py-1.5 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 flex items-center gap-1 cursor-pointer"
-              title="دانلود لیست حضور و غیاب (CSV)"
+              className="py-1.5 px-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 flex items-center gap-1 cursor-pointer"
+              title="دانلود سریع لیست حضور و غیاب (CSV)"
             >
               <Download className="w-3.5 h-3.5" /> CSV
             </button>

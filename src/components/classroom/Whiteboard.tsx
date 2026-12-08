@@ -18,6 +18,7 @@ import {
   Redo2,
   Trash2,
   Download,
+  FileDown,
   Plus,
   ChevronRight,
   ChevronLeft,
@@ -38,6 +39,12 @@ import {
 } from 'lucide-react';
 import type { WhiteboardBg, WhiteboardStroke, WhiteboardTool } from '../../types';
 import { toFaDigits } from '../../utils/format';
+import {
+  buildMultiPagePdfFromJpegs,
+  dataUrlToBytes,
+  triggerBlobDownload,
+  type PdfJpegPage,
+} from '../../utils/eduExport';
 
 type ActiveTool = WhiteboardTool | 'laser';
 type EraserMode = 'object' | 'pixel';
@@ -1203,6 +1210,89 @@ export function Whiteboard({
     a.click();
   };
 
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const exportAllPagesPdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const pageCount = Math.max(1, totalPages);
+      const outW = 1600;
+      const outH = Math.round((CANVAS_H / CANVAS_W) * outW);
+      const flat = document.createElement('canvas');
+      flat.width = outW;
+      flat.height = outH;
+      const fctx = flat.getContext('2d');
+      const ink = document.createElement('canvas');
+      ink.width = outW;
+      ink.height = outH;
+      const ictx = ink.getContext('2d');
+      if (!fctx || !ictx) return;
+
+      const scaleX = outW / CANVAS_W;
+      const scaleY = outH / CANVAS_H;
+      const pdfPages: PdfJpegPage[] = [];
+
+      for (let pg = 1; pg <= pageCount; pg++) {
+        // 1. Background
+        fctx.setTransform(1, 0, 0, 1, 0, 0);
+        fctx.clearRect(0, 0, outW, outH);
+        if (layer === 'simple') {
+          drawBackground(fctx, bg, outW, outH);
+        } else {
+          fctx.fillStyle = '#ffffff';
+          fctx.fillRect(0, 0, outW, outH);
+        }
+
+        // 2. Isolated ink layer (so eraser destination-out preserves background!)
+        ictx.setTransform(1, 0, 0, 1, 0, 0);
+        ictx.clearRect(0, 0, outW, outH);
+        ictx.save();
+        ictx.scale(scaleX, scaleY);
+        const stList = strokes.filter((s) => s.layer === layer && s.page === pg);
+        for (const st of stList) {
+          drawSingleStroke(ictx, st, CANVAS_W, CANVAS_H, false);
+        }
+        ictx.restore();
+        fctx.drawImage(ink, 0, 0);
+
+        // 3. Subtle page footer pill
+        const isDark = bg === 'dark' || bg === 'chalk';
+        fctx.save();
+        fctx.font = 'bold 18px Vazirmatn, Tahoma, sans-serif';
+        fctx.textAlign = 'right';
+        fctx.textBaseline = 'bottom';
+        fctx.fillStyle = isDark ? 'rgba(226,232,240,0.65)' : 'rgba(51,65,85,0.65)';
+        fctx.fillText(
+          `صفحه ${toFaDigits(pg)} از ${toFaDigits(pageCount)}  •  NavidClass`,
+          outW - 22,
+          outH - 14
+        );
+        fctx.restore();
+
+        const dataUrl = flat.toDataURL('image/jpeg', 0.88);
+        pdfPages.push({ jpegBytes: dataUrlToBytes(dataUrl), width: outW, height: outH });
+
+        // Yield briefly on large multi-page notebooks so UI never freezes
+        if (pg % 4 === 0) await new Promise((r) => window.setTimeout(r, 0));
+      }
+
+      const bytes = buildMultiPagePdfFromJpegs(
+        pdfPages,
+        `جزوه تخته کلاس (${pageCount} صفحه) - NavidClass`
+      );
+      const copy = new Uint8Array(bytes.length);
+      copy.set(bytes);
+      const dateTag = new Date().toISOString().slice(0, 10);
+      triggerBlobDownload(
+        new Blob([copy.buffer], { type: 'application/pdf' }),
+        `navidclass-notebook-${pageCount}p-${dateTag}.pdf`
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const zoom = ZOOM_STEPS[zoomIdx] || 1;
   const activeShapeMeta = SHAPE_TOOLS.find((s) => s.id === (SHAPE_TOOLS.some((x) => x.id === tool) ? tool : lastShape)) || SHAPE_TOOLS[2];
   const ActiveShapeIcon = activeShapeMeta.icon;
@@ -1246,13 +1336,24 @@ export function Whiteboard({
               </button>
             )}
             {!canDraw && (
-              <button
-                type="button"
-                onClick={exportPng}
-                className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3 h-3" /> ذخیره PNG
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={exportPng}
+                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" /> ذخیره PNG
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void exportAllPagesPdf()}
+                  title="ذخیره کل صفحات تخته در یک فایل PDF (جزوه کامل کلاس)"
+                  className="px-2 py-0.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 text-emerald-200 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <FileDown className="w-3 h-3" /> {exportingPdf ? 'در حال ساخت...' : `جزوه PDF (${toFaDigits(totalPages)})`}
+                </button>
+              </>
             )}
             {isFullscreen && (
               <button
@@ -1703,12 +1804,25 @@ export function Whiteboard({
 
               <button
                 type="button"
-                title="ذخیره تصویر باکیفیت PNG"
+                title="ذخیره همین صفحه به‌صورت عکس PNG"
                 onClick={exportPng}
                 className="p-1.5 rounded-xl hover:bg-white/10 text-cyan-300 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
               </button>
+
+              {layer === 'simple' && (
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  title={`دانلود یک‌جای کل صفحات تخته (${toFaDigits(totalPages)} صفحه) به‌صورت فایل PDF`}
+                  onClick={() => void exportAllPagesPdf()}
+                  className="px-2 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{exportingPdf ? '...' : 'PDF'}</span>
+                </button>
+              )}
 
               {layer === 'simple' && (
                 <button
