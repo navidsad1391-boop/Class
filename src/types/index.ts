@@ -193,7 +193,7 @@ export type WhiteboardTool =
 export interface WhiteboardStroke {
   id: string;
   page: number;
-  layer: 'simple' | 'magic';
+  layer: 'simple' | 'magic' | 'screen';
   tool: WhiteboardTool;
   color: string;
   width: number;
@@ -206,6 +206,28 @@ export interface WhiteboardStroke {
   imageData?: string;
   author: string;
   authorSocketId?: string;
+}
+
+export interface ClassTimerState {
+  id: string;
+  label: string;
+  totalSec: number;
+  remainingSec: number;
+  running: boolean;
+  endsAt: number | null;
+  by: string;
+  updatedAt: number;
+}
+
+/**
+ * Privacy-preserving random student pick event broadcast to the room.
+ * NEVER includes `pickedName` on the public broadcast wire so other students cannot see names!
+ */
+export interface RandomPickState {
+  id: string;
+  pickedSocketId: string;
+  by: string;
+  ts: number;
 }
 
 export interface ChatMessage {

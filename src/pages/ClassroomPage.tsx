@@ -69,6 +69,9 @@ import {
   SlidersHorizontal,
   VolumeX,
   Globe,
+  Timer,
+  Dices,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
@@ -110,6 +113,20 @@ import {
   StudentActivityOverlay,
   TeacherActivityStudioModal,
 } from '../components/classroom/InteractiveActivityModal';
+import { ScreenAnnotationOverlay } from '../components/classroom/ScreenAnnotationOverlay';
+import {
+  AttendanceReportModal,
+  ClassCountdownWidget,
+  RandomPickerBanner,
+  RandomPickerModal,
+  TimerSetupModal,
+} from '../components/classroom/TeacherEduTools';
+import {
+  buildAttendanceCsv,
+  buildAttendanceRows,
+  triggerBlobDownload,
+  type AttendanceSessionRecord,
+} from '../utils/eduExport';
 import {
   LivePhoneCastPresenter,
   PhoneScreenCastModal,
@@ -136,6 +153,7 @@ import type {
   ActivityField,
   ActivityType,
   ChatMessage,
+  ClassTimerState,
   LiveActivity,
   LiveParticipant,
   PermissionGrantFlags,
@@ -143,6 +161,7 @@ import type {
   PermissionRequestItem,
   PollItem,
   QAItem,
+  RandomPickState,
   Room,
   RoomRole,
   SlideState,
@@ -681,6 +700,21 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     mediaPlaying: false,
     mediaTime: 0,
   });
+
+  // Educational teacher tools (Countdown timer, Privacy-safe Random Picker, Session Attendance Ledger)
+  const [eduTimer, setEduTimer] = useState<ClassTimerState | null>(null);
+  const [eduPick, setEduPick] = useState<RandomPickState | null>(null);
+  const [eduPickModName, setEduPickModName] = useState<string | null>(null);
+  const [dismissedPickId, setDismissedPickId] = useState<string | null>(null);
+  const [pickedHistory, setPickedHistory] = useState<string[]>([]);
+  const [timerModalOpen, setTimerModalOpen] = useState(false);
+  const [pickerModalOpen, setPickerModalOpen] = useState(false);
+  const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
+  const attendanceLedgerRef = useRef<Map<string, AttendanceSessionRecord>>(new Map());
+  const attendanceActiveSidsRef = useRef<Map<string, string>>(new Map());
+  const attendancePrevHandsRef = useRef<Set<string>>(new Set());
+  const attendanceCountedMsgsRef = useRef<Set<string>>(new Set());
+  const attendanceCountedSubsRef = useRef<Set<string>>(new Set());
 
   // WebRTC & local media state
   const [localCamStream, setLocalCamStream] = useState<MediaStream | null>(null);
@@ -1509,6 +1543,9 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             }
             setIsRecording(Boolean(r.isRecording));
             setRecordingBy(String(r.recordingBy || ''));
+            setEduTimer((r.eduTimer as ClassTimerState | null) || null);
+            setEduPick((r.eduPick as RandomPickState | null) || null);
+            setEduPickModName(typeof r.eduPickName === 'string' ? r.eduPickName : null);
             setJoined(true);
             loadFiles(Number(r.id));
             // Immediately request live media from any user already streaming when we enter (e.g. after waiting room!)
@@ -2080,6 +2117,28 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       });
       socket.on('wb:laser', (pos: { socketId: string; x: number; y: number; active: boolean }) => {
         setRemoteLasers((prev) => ({ ...prev, [pos.socketId]: { x: pos.x, y: pos.y, active: pos.active } }));
+      });
+
+      socket.on('tool:timer', (t: ClassTimerState | null) => {
+        setEduTimer(t || null);
+      });
+
+      socket.on('tool:picker', (pk: RandomPickState | null) => {
+        setEduPick(pk || null);
+        if (!pk) {
+          setEduPickModName(null);
+          setDismissedPickId(null);
+        } else {
+          setDismissedPickId((cur) => (cur === pk.id ? cur : null));
+        }
+      });
+
+      socket.on('tool:picker-name', (info: { id: string; pickedSocketId: string; pickedName: string }) => {
+        // Server unicasts real name ONLY to room moderators; double-check client role defensively
+        const curRole = selfRef.current?.role;
+        if (curRole === 'host' || curRole === 'operator') {
+          setEduPickModName(String(info?.pickedName || ''));
+        }
       });
 
       socket.on('slide:update', (sl: SlideState) => {
@@ -4209,16 +4268,167 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
     }
   };
 
+  // Live Session Attendance & Participation Ledger (MODERATOR ONLY — respects attendee-name privacy!)
+  useEffect(() => {
+    const mod = self?.role === 'host' || self?.role === 'operator';
+    if (!joined || !mod) return;
+    const now = Date.now();
+    const ledger = attendanceLedgerRef.current;
+    const activeSidToKey = attendanceActiveSidsRef.current;
+    const prevHands = attendancePrevHandsRef.current;
+    const presentKeys = new Set<string>();
+    const nextHands = new Set<string>();
+
+    for (const p of participants) {
+      const key = p.userId
+        ? `u:${p.userId}`
+        : `g:${(p.name || p.socketId).trim().toLowerCase()}:${p.role}`;
+      presentKeys.add(key);
+      activeSidToKey.set(p.socketId, key);
+      const joinedTs = p.joinedAt ? new Date(p.joinedAt).getTime() : now;
+      const safeJoined = Number.isFinite(joinedTs) ? Math.min(joinedTs, now) : now;
+      const existing = ledger.get(key);
+      if (!existing) {
+        ledger.set(key, {
+          key,
+          name: p.name,
+          role: p.role,
+          roleLabel: roleLabel(p.role),
+          online: true,
+          firstJoinedAt: safeJoined,
+          lastSeenAt: now,
+          lastLeftAt: null,
+          accumulatedMs: 0,
+          activeSince: safeJoined,
+          joinCount: 1,
+          chatCount: 0,
+          handCount: p.handRaised ? 1 : 0,
+          activityCount: 0,
+          grantedMic: Boolean(p.canMic || p.micOn),
+          grantedCam: Boolean(p.canCam || p.camOn),
+          grantedScreen: Boolean(p.canScreen || p.screenOn),
+          grantedBoard: Boolean(p.canBoard),
+        });
+      } else {
+        existing.name = p.name;
+        existing.role = p.role;
+        existing.roleLabel = roleLabel(p.role);
+        existing.lastSeenAt = now;
+        if (!existing.online) {
+          existing.online = true;
+          existing.activeSince = now;
+          existing.joinCount += 1;
+        }
+        if (p.handRaised && !prevHands.has(p.socketId)) {
+          existing.handCount += 1;
+        }
+        if (p.canMic || p.micOn) existing.grantedMic = true;
+        if (p.canCam || p.camOn) existing.grantedCam = true;
+        if (p.canScreen || p.screenOn) existing.grantedScreen = true;
+        if (p.canBoard) existing.grantedBoard = true;
+      }
+      if (p.handRaised) nextHands.add(p.socketId);
+    }
+
+    // Close active intervals for attendees who left
+    for (const rec of ledger.values()) {
+      if (rec.online && !presentKeys.has(rec.key)) {
+        if (rec.activeSince) {
+          rec.accumulatedMs += Math.max(0, now - rec.activeSince);
+        }
+        rec.online = false;
+        rec.activeSince = null;
+        rec.lastLeftAt = now;
+      }
+    }
+    attendancePrevHandsRef.current = nextHands;
+  }, [joined, self?.role, participants]);
+
+  // Increment chat participation counters (moderator ledger only)
+  useEffect(() => {
+    const mod = self?.role === 'host' || self?.role === 'operator';
+    if (!joined || !mod) return;
+    const ledger = attendanceLedgerRef.current;
+    const sidToKey = attendanceActiveSidsRef.current;
+    const seen = attendanceCountedMsgsRef.current;
+    for (const m of messages) {
+      if (!m.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      const key =
+        sidToKey.get(m.senderSocketId) ||
+        `g:${(m.senderName || m.senderSocketId).trim().toLowerCase()}:${m.senderRole}`;
+      const rec = ledger.get(key);
+      if (rec) rec.chatCount += 1;
+    }
+  }, [joined, self?.role, messages]);
+
+  // Increment interactive activity/quiz/checkin submission counters (moderator ledger only)
+  useEffect(() => {
+    const mod = self?.role === 'host' || self?.role === 'operator';
+    if (!joined || !mod) return;
+    const ledger = attendanceLedgerRef.current;
+    const sidToKey = attendanceActiveSidsRef.current;
+    const seen = attendanceCountedSubsRef.current;
+    for (const act of activities) {
+      const subs = act.submissions || {};
+      for (const [sid, sub] of Object.entries(subs)) {
+        const uniq = `${act.id}:${sid}`;
+        if (seen.has(uniq)) continue;
+        seen.add(uniq);
+        let rec = sidToKey.get(sid) ? ledger.get(sidToKey.get(sid)!) : undefined;
+        if (!rec && sub?.userName) {
+          const targetName = sub.userName.trim().toLowerCase();
+          for (const candidate of ledger.values()) {
+            if (candidate.name.trim().toLowerCase() === targetName) {
+              rec = candidate;
+              break;
+            }
+          }
+        }
+        if (rec) rec.activityCount += 1;
+      }
+    }
+  }, [joined, self?.role, activities]);
+
+  const getAttendanceRecordsSnapshot = (): AttendanceSessionRecord[] => {
+    const arr = Array.from(attendanceLedgerRef.current.values());
+    if (arr.length > 0) return arr;
+    const now = Date.now();
+    return participants.map((p) => {
+      const jt = p.joinedAt ? new Date(p.joinedAt).getTime() : now;
+      return {
+        key: p.socketId,
+        name: p.name,
+        role: p.role,
+        roleLabel: roleLabel(p.role),
+        online: true,
+        firstJoinedAt: Number.isFinite(jt) ? jt : now,
+        lastSeenAt: now,
+        lastLeftAt: null,
+        accumulatedMs: 0,
+        activeSince: Number.isFinite(jt) ? jt : now,
+        joinCount: 1,
+        chatCount: 0,
+        handCount: p.handRaised ? 1 : 0,
+        activityCount: 0,
+        grantedMic: Boolean(p.canMic || p.micOn),
+        grantedCam: Boolean(p.canCam || p.camOn),
+        grantedScreen: Boolean(p.canScreen || p.screenOn),
+        grantedBoard: Boolean(p.canBoard),
+      };
+    });
+  };
+
+  const handleScreenLaserMove = useCallback((pos: { x: number; y: number; active: boolean }) => {
+    socketRef.current?.emit('wb:laser', pos);
+  }, []);
+
   const exportAttendanceCsv = () => {
-    const header = 'نام,نقش,میکروفون,دوربین,زمان ورود\n';
-    const rows = participants
-      .map((p) => `"${p.name}","${roleLabel(p.role)}","${p.micOn ? 'فعال' : 'خاموش'}","${p.camOn ? 'فعال' : 'خاموش'}","${new Date(p.joinedAt).toLocaleTimeString('fa-IR')}"`)
-      .join('\n');
-    const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `attendance-${slug}.csv`;
-    a.click();
+    const rows = buildAttendanceRows(getAttendanceRecordsSnapshot());
+    const csv = buildAttendanceCsv(rows);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `attendance-${slug}-${dateTag}.csv`);
+    toast('فایل گزارش حضور و غیاب (CSV) دانلود شد.', 'success');
   };
 
   const copyInvite = () => {
@@ -6127,12 +6337,31 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               {/* Active Stage Surface */}
               <div className="flex-1 min-h-0 relative">
                 {phoneCastSlides && phoneCastSlides.length > 0 && !hideSharedScreen ? (
-                  <LivePhoneCastPresenter
-                    slides={phoneCastSlides}
-                    onAddSlides={(more) => setPhoneCastSlides((prev) => (prev ? [...prev, ...more] : more))}
-                    onStreamReady={attachPhoneCastStream}
-                    onStop={stopActiveScreenShare}
-                  />
+                  <div className="w-full h-full relative">
+                    <LivePhoneCastPresenter
+                      slides={phoneCastSlides}
+                      onAddSlides={(more) => setPhoneCastSlides((prev) => (prev ? [...prev, ...more] : more))}
+                      onStreamReady={attachPhoneCastStream}
+                      onStop={stopActiveScreenShare}
+                    />
+                    <ScreenAnnotationOverlay
+                      strokes={strokes}
+                      remoteDrafts={remoteDrafts}
+                      remoteLasers={remoteLasers}
+                      canAnnotate={canDraw && (self?.role === 'host' || !self?.stageBlocked)}
+                      canClear={canPresent || isModerator}
+                      authorName={self?.name || 'کاربر'}
+                      selfSocketId={self?.socketId}
+                      onStrokeDraft={(st) => socketRef.current?.emit('wb:draft', { stroke: st })}
+                      onStrokeComplete={(st) => {
+                        setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
+                        socketRef.current?.emit('wb:stroke', st);
+                      }}
+                      onUndo={() => socketRef.current?.emit('wb:undo', { page: 1, layer: 'screen' })}
+                      onClear={() => socketRef.current?.emit('wb:clear', { page: 1, layer: 'screen' })}
+                      onLaserMove={handleScreenLaserMove}
+                    />
+                  </div>
                 ) : activeScreenEntry && !hideSharedScreen ? (
                   <div className="w-full h-full relative">
                     <VideoStreamTile
@@ -6156,6 +6385,24 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                           ? undefined
                           : () => requestRemotePeerMedia(activeScreenEntry.socketId, 'screen', true)
                       }
+                    />
+                    {/* Live Pen / Highlighter / Arrow / Shape / Laser Pointer directly over live screen share */}
+                    <ScreenAnnotationOverlay
+                      strokes={strokes}
+                      remoteDrafts={remoteDrafts}
+                      remoteLasers={remoteLasers}
+                      canAnnotate={canDraw && (self?.role === 'host' || !self?.stageBlocked)}
+                      canClear={canPresent || isModerator}
+                      authorName={self?.name || 'کاربر'}
+                      selfSocketId={self?.socketId}
+                      onStrokeDraft={(st) => socketRef.current?.emit('wb:draft', { stroke: st })}
+                      onStrokeComplete={(st) => {
+                        setStrokes((prev) => (prev.some((x) => x.id === st.id) ? prev : [...prev, st]));
+                        socketRef.current?.emit('wb:stroke', st);
+                      }}
+                      onUndo={() => socketRef.current?.emit('wb:undo', { page: 1, layer: 'screen' })}
+                      onClear={() => socketRef.current?.emit('wb:clear', { page: 1, layer: 'screen' })}
+                      onLaserMove={handleScreenLaserMove}
                     />
                     {/* Live Overhead / Document Camera Control Toolbar (when teacher casts phone camera to TV stage) */}
                     {activeScreenEntry.isLocal && stageCamFacing && (
@@ -6571,6 +6818,42 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
         </section>
 
         {/* Floating clickable live Chat preview when sidebar is closed */}
+        {/* Live Synced Class Countdown Timer (isolated tick clock — zero parent re-render!) */}
+        {eduTimer && (
+          <ClassCountdownWidget
+            timer={eduTimer}
+            isModerator={isModerator}
+            onUpdateTimer={(next) => {
+              setEduTimer(next);
+              socketRef.current?.emit('tool:timer', next);
+            }}
+          />
+        )}
+
+        {/* Privacy-Safe Random Student Picker Banner (NEVER exposes student names to other students!) */}
+        {eduPick && dismissedPickId !== eduPick.id && (
+          <RandomPickerBanner
+            pick={eduPick}
+            selfSocketId={self?.socketId}
+            isModerator={isModerator}
+            moderatorResolvedName={
+              isModerator
+                ? participants.find((p) => p.socketId === eduPick.pickedSocketId)?.name || eduPickModName
+                : null
+            }
+            onRaiseHand={() => {
+              socketRef.current?.emit('user:hand', true);
+              toast('اعلام آمادگی شما برای معلم ارسال شد!', 'success');
+            }}
+            onDismissForAll={() => {
+              setEduPick(null);
+              setEduPickModName(null);
+              socketRef.current?.emit('tool:picker', null);
+            }}
+            onDismissLocal={() => setDismissedPickId(eduPick.id)}
+          />
+        )}
+
         {chatPreview && (!sidebarOpen || sideTab !== 'chat') && (
           <button
             type="button"
@@ -6739,6 +7022,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     setSideTab('chat');
                   }}
                   onExportAttendance={exportAttendanceCsv}
+                  onOpenAttendanceReport={isModerator ? () => setAttendanceModalOpen(true) : undefined}
                 />
               )}
 
@@ -7166,6 +7450,57 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                       </button>
                     ))}
                   </div>
+
+                  {isModerator && (
+                    <div className="pt-1 pb-0.5 space-y-1">
+                      <div className="px-2 text-[9.5px] font-bold text-slate-400">ابزارهای آموزشی معلم</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreDockOpen(false);
+                            setTimerModalOpen(true);
+                          }}
+                          title="تایمر شمارش معکوس هم‌زمان برای همه دانش‌آموزان (با زنگ پایان)"
+                          className={`relative px-1.5 py-2 rounded-xl border text-[10px] font-extrabold flex flex-col items-center gap-1 cursor-pointer transition ${
+                            eduTimer?.running
+                              ? 'bg-cyan-500/25 border-cyan-400/50 text-cyan-100'
+                              : 'bg-white/[0.04] hover:bg-white/10 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          {eduTimer?.running && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 absolute top-1 left-1 animate-pulse" />
+                          )}
+                          <Timer className="w-3.5 h-3.5 text-cyan-300" />
+                          <span>تایمر</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreDockOpen(false);
+                            setPickerModalOpen(true);
+                          }}
+                          title="قرعه‌کشی تصادفی دانش‌آموز برای پرسش (با حفظ حریم خصوصی اسامی)"
+                          className="px-1.5 py-2 rounded-xl bg-white/[0.04] hover:bg-violet-500/20 border border-white/10 hover:border-violet-400/40 text-slate-200 text-[10px] font-extrabold flex flex-col items-center gap-1 cursor-pointer transition"
+                        >
+                          <Dices className="w-3.5 h-3.5 text-violet-300" />
+                          <span>قرعه‌کشی</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreDockOpen(false);
+                            setAttendanceModalOpen(true);
+                          }}
+                          title="گزارش دقیق حضور و غیاب ساعتی + امتیاز مشارکت + خروجی Excel (.xlsx)"
+                          className="px-1.5 py-2 rounded-xl bg-white/[0.04] hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-slate-200 text-[10px] font-extrabold flex flex-col items-center gap-1 cursor-pointer transition"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>حضور Excel</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {isModerator && (
                     <button
@@ -7756,6 +8091,75 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* TEACHER EDUCATIONAL TOOLS MODALS (Moderator only) */}
+      {isModerator && timerModalOpen && (
+        <TimerSetupModal
+          authorName={self?.name || 'مدرس'}
+          activeTimer={eduTimer}
+          onStart={(next) => {
+            setEduTimer(next);
+            socketRef.current?.emit('tool:timer', next);
+            toast('تایمر شمارش معکوس برای همه دانش‌آموزان فعال شد.', 'success');
+          }}
+          onClear={() => {
+            setEduTimer(null);
+            socketRef.current?.emit('tool:timer', null);
+          }}
+          onClose={() => setTimerModalOpen(false)}
+        />
+      )}
+
+      {isModerator && pickerModalOpen && (
+        <RandomPickerModal
+          participants={participants}
+          pickedHistory={pickedHistory}
+          activePick={eduPick}
+          resolvedModeratorName={
+            eduPick
+              ? participants.find((p) => p.socketId === eduPick.pickedSocketId)?.name || eduPickModName
+              : null
+          }
+          onPickStudent={(student) => {
+            const pk: RandomPickState = {
+              id: `pk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              pickedSocketId: student.socketId,
+              by: self?.name || 'مدرس',
+              ts: Date.now(),
+            };
+            setEduPick(pk);
+            setEduPickModName(student.name);
+            setPickedHistory((prev) => (prev.includes(student.socketId) ? prev : [...prev, student.socketId]));
+            // Broadcast ONLY pickedSocketId — NEVER send student.name on public wire!
+            socketRef.current?.emit('tool:picker', pk);
+            toast(`🎯 «${student.name}» در قرعه‌کشی انتخاب شد (نام برای سایر دانش‌آموزان مخفی است).`, 'success');
+          }}
+          onClearPick={() => {
+            setEduPick(null);
+            setEduPickModName(null);
+            socketRef.current?.emit('tool:picker', null);
+          }}
+          onResetHistory={() => setPickedHistory([])}
+          onGrantPermission={(sid, patch) => {
+            socketRef.current?.emit('mod:update-user', {
+              targetSocketId: sid,
+              ...patch,
+              notify: true,
+            });
+            toast('دسترسی برای دانش‌آموز انتخاب‌شده فعال شد!', 'success');
+          }}
+          onClose={() => setPickerModalOpen(false)}
+        />
+      )}
+
+      {isModerator && attendanceModalOpen && (
+        <AttendanceReportModal
+          records={getAttendanceRecordsSnapshot()}
+          roomTitle={roomTitle || slug}
+          slug={slug}
+          onClose={() => setAttendanceModalOpen(false)}
+        />
       )}
 
       {/* PHONE SCREEN CAST & UNIFIED CONTENT SHARE STUDIO */}

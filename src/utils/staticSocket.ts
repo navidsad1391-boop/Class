@@ -908,6 +908,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let prevStageMode: SlideState['mode'] | undefined;
   let isRecording = false;
   let recordingBy = '';
+  let eduTimer: import('../types').ClassTimerState | null = null;
+  let eduPick: import('../types').RandomPickState | null = null;
   let messages: ChatMessage[] = [];
   let qa: QAItem[] = [];
   let polls: PollItem[] = [];
@@ -1630,6 +1632,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
                   permRequests,
                   isRecording,
                   recordingBy,
+                  eduTimer,
+                  eduPick,
                   cfg: roomRow && !roomRow.title.startsWith('کلاس آنلاین (') ? buildRoomConfigObject(roomRow) : undefined,
                 });
               }, 1200);
@@ -1663,6 +1667,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
                 permRequests,
                 isRecording,
                 recordingBy,
+                eduTimer,
+                eduPick,
                 cfg: roomRow && !roomRow.title.startsWith('کلاس آنلاین (') ? buildRoomConfigObject(roomRow) : undefined,
               },
               p.socketId
@@ -1814,6 +1820,21 @@ export function createStaticRoomSocket(): RoomSocketLike {
         if (Array.isArray(s.qa)) {
           qa = s.qa;
           trigger('qa:updated', qa);
+        }
+        if (s.eduTimer !== undefined) {
+          eduTimer = s.eduTimer || null;
+          trigger('tool:timer', eduTimer);
+        }
+        if (s.eduPick !== undefined) {
+          eduPick = s.eduPick
+            ? {
+                id: String(s.eduPick.id || ''),
+                pickedSocketId: String(s.eduPick.pickedSocketId || ''),
+                by: String(s.eduPick.by || ''),
+                ts: Number(s.eduPick.ts || Date.now()),
+              }
+            : null;
+          trigger('tool:picker', eduPick);
         }
         if (Array.isArray(s.polls)) {
           polls = s.polls;
@@ -1982,6 +2003,30 @@ export function createStaticRoomSocket(): RoomSocketLike {
         const sender = peers.get(env.from)?.p;
         if (!sender || canPresent(sender) || sender.canBoard || boardAllowAll) {
           trigger('wb:laser', { ...env.d, socketId: env.from });
+        }
+        break;
+      }
+      case 'tool:timer': {
+        const sender = peers.get(env.from)?.p;
+        if (!sender || isMod(sender)) {
+          eduTimer = env.d ? (env.d as import('../types').ClassTimerState) : null;
+          trigger('tool:timer', eduTimer);
+        }
+        break;
+      }
+      case 'tool:picker': {
+        const sender = peers.get(env.from)?.p;
+        if (!sender || isMod(sender)) {
+          // Never forward or store any pickedName on public broadcast!
+          eduPick = env.d?.pickedSocketId
+            ? {
+                id: String(env.d.id || `pk_${Date.now()}`),
+                pickedSocketId: String(env.d.pickedSocketId),
+                by: String(env.d.by || sender?.name || 'مدرس'),
+                ts: Number(env.d.ts || Date.now()),
+              }
+            : null;
+          trigger('tool:picker', eduPick);
         }
         break;
       }
@@ -2773,6 +2818,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
               permRequests,
               isRecording,
               recordingBy,
+              eduTimer,
+              eduPick,
             },
           });
         };
@@ -3323,6 +3370,35 @@ export function createStaticRoomSocket(): RoomSocketLike {
         case 'wb:laser': {
           if (!canPresent(self) && !self.canBoard && !boardAllowAll) return;
           sendWire('wb:laser', payload);
+          break;
+        }
+
+        case 'tool:timer': {
+          if (!isMod(self)) return;
+          eduTimer = payload ? (payload as import('../types').ClassTimerState) : null;
+          trigger('tool:timer', eduTimer);
+          sendWire('tool:timer', eduTimer);
+          break;
+        }
+
+        case 'tool:picker': {
+          if (!isMod(self)) return;
+          const p = payload as { id?: string; pickedSocketId?: string; ts?: number } | null;
+          if (!p || !p.pickedSocketId) {
+            eduPick = null;
+            trigger('tool:picker', null);
+            sendWire('tool:picker', null);
+            break;
+          }
+          // Strictly strip any name before sending on wire!
+          eduPick = {
+            id: String(p.id || `pk_${Date.now()}`),
+            pickedSocketId: String(p.pickedSocketId),
+            by: self.name,
+            ts: Number(p.ts || Date.now()),
+          };
+          trigger('tool:picker', eduPick);
+          sendWire('tool:picker', eduPick);
           break;
         }
 
