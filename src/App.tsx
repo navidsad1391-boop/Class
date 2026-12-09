@@ -43,7 +43,7 @@ class AppErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[NavidClass UI Error]', error, info.componentStack);
+    console.error('[NOVARA UI Error]', error, info.componentStack);
   }
 
   render() {
@@ -110,7 +110,7 @@ export function App() {
         <AuthProvider>
           <ToastProvider>
             {teacherLocked ? (
-              /* Locked Teacher Android APK (`ir.navidclass.teacher`): classroom-only, zero free room creation or dashboard! */
+              /* Locked Teacher Android APK (`ir.novara.teacher`): classroom-only, zero free room creation or dashboard! */
               <Routes>
                 <Route path="/teacher-gate" element={<TeacherGatePage />} />
                 <Route path="/c/:slug" element={<ClassroomPage />} />
@@ -119,7 +119,7 @@ export function App() {
                 <Route path="*" element={<Navigate to="/teacher-gate" replace />} />
               </Routes>
             ) : studentLocked ? (
-              /* Locked Student Android APK (`ir.navidclass.student`): classroom-only guest join, share ONLY when teacher grants permission! */
+              /* Locked Student Android APK (`ir.novara.student`): classroom-only guest join, share ONLY when teacher grants permission! */
               <Routes>
                 <Route path="/student-gate" element={<StudentGatePage />} />
                 <Route path="/c/:slug" element={<ClassroomPage />} />
@@ -128,7 +128,7 @@ export function App() {
                 <Route path="*" element={<Navigate to="/student-gate" replace />} />
               </Routes>
             ) : managerLocked ? (
-              /* Locked School Manager Android APK (`ir.navidclass.manager`): own school dashboard only, zero school creation! */
+              /* Locked School Manager Android APK (`ir.novara.manager`): own school dashboard only, zero school creation! */
               <Routes>
                 <Route path="/manager-gate" element={<ManagerGatePage />} />
                 <Route path="/c/:slug" element={<ClassroomPage />} />

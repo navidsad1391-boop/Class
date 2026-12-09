@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "ir.navidclass.app"
+    namespace = "ir.novara.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "ir.navidclass.app"
+        applicationId = "ir.novara.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 5
@@ -23,35 +23,35 @@ android {
     productFlavors {
         create("creator") {
             dimension = "edition"
-            applicationId = "ir.navidclass.creator"
+            applicationId = "ir.novara.creator"
             versionNameSuffix = "-creator"
             buildConfigField("String", "APP_EDITION", "\"creator\"")
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/dashboard/schools\"")
-            manifestPlaceholders["appScheme"] = "navidclass-creator"
+            manifestPlaceholders["appScheme"] = "novara-creator"
         }
         create("manager") {
             dimension = "edition"
-            applicationId = "ir.navidclass.manager"
+            applicationId = "ir.novara.manager"
             versionNameSuffix = "-manager"
             buildConfigField("String", "APP_EDITION", "\"manager\"")
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/manager-gate\"")
-            manifestPlaceholders["appScheme"] = "navidclass-manager"
+            manifestPlaceholders["appScheme"] = "novara-manager"
         }
         create("teacher") {
             dimension = "edition"
-            applicationId = "ir.navidclass.teacher"
+            applicationId = "ir.novara.teacher"
             versionNameSuffix = "-teacher"
             buildConfigField("String", "APP_EDITION", "\"teacher\"")
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/teacher-gate\"")
-            manifestPlaceholders["appScheme"] = "navidclass-teacher"
+            manifestPlaceholders["appScheme"] = "novara-teacher"
         }
         create("student") {
             dimension = "edition"
-            applicationId = "ir.navidclass.student"
+            applicationId = "ir.novara.student"
             versionNameSuffix = "-student"
             buildConfigField("String", "APP_EDITION", "\"student\"")
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/student-gate\"")
-            manifestPlaceholders["appScheme"] = "navidclass-student"
+            manifestPlaceholders["appScheme"] = "novara-student"
         }
     }
 

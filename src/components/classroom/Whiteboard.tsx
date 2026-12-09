@@ -1206,7 +1206,7 @@ export function Whiteboard({
     if (!canvas) return;
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
-    a.download = `navidclass-board-${layer}-p${page}.png`;
+    a.download = `novara-board-${layer}-p${page}.png`;
     a.click();
   };
 
@@ -1264,7 +1264,7 @@ export function Whiteboard({
         fctx.textBaseline = 'bottom';
         fctx.fillStyle = isDark ? 'rgba(226,232,240,0.65)' : 'rgba(51,65,85,0.65)';
         fctx.fillText(
-          `صفحه ${toFaDigits(pg)} از ${toFaDigits(pageCount)}  •  NavidClass`,
+          `صفحه ${toFaDigits(pg)} از ${toFaDigits(pageCount)}  •  NOVARA`,
           outW - 22,
           outH - 14
         );
@@ -1279,14 +1279,14 @@ export function Whiteboard({
 
       const bytes = buildMultiPagePdfFromJpegs(
         pdfPages,
-        `جزوه تخته کلاس (${pageCount} صفحه) - NavidClass`
+        `جزوه تخته کلاس (${pageCount} صفحه) - NOVARA`
       );
       const copy = new Uint8Array(bytes.length);
       copy.set(bytes);
       const dateTag = new Date().toISOString().slice(0, 10);
       triggerBlobDownload(
         new Blob([copy.buffer], { type: 'application/pdf' }),
-        `navidclass-notebook-${pageCount}p-${dateTag}.pdf`
+        `novara-notebook-${pageCount}p-${dateTag}.pdf`
       );
     } finally {
       setExportingPdf(false);

@@ -78,8 +78,8 @@ export function CheckoutModal({
           durationMonths: selection.durationMonths || 1,
           addonIds: selectedAddons,
           couponCode: appliedCoupon?.code || '',
-          buyerName: buyerName || 'مشتری نویدکلاس',
-          buyerEmail: buyerEmail || 'client@navidclass.ir',
+          buyerName: buyerName || 'مشتری NOVARA',
+          buyerEmail: buyerEmail || 'client@novara.ir',
           buyerOrg,
         }),
       });

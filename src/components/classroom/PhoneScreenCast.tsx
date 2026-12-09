@@ -45,7 +45,7 @@ import {
   getAndroidAppVersion,
   hasAndroidMediaProjectionBridge,
   isCreatorAndroidApp,
-  isInsideNavidClassAndroidApp,
+  isInsideNOVARAAndroidApp,
   isStudentOnlyAndroidApp,
   openAndroidWirelessDisplayIntent,
   openCurrentRoomInAndroidApp,
@@ -489,7 +489,7 @@ export function PhoneScreenCastModal({
             </div>
 
             {/* Dual-Mode Teacher Selector: Website (Laptop) vs Android Teacher App (Samsung/Xiaomi APK like AnyDesk) */}
-            {!isInsideNavidClassAndroidApp() && (
+            {!isInsideNOVARAAndroidApp() && (
               <div className="p-3.5 rounded-2xl bg-gradient-to-l from-violet-500/12 via-slate-900/90 to-cyan-500/12 border border-violet-400/35 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[11px] font-black text-white flex items-center gap-1.5">

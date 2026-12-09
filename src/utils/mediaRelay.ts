@@ -218,7 +218,7 @@ export async function buildIceConfiguration(opts?: {
 
   // 3. Global Open Relay HMAC TURN across ports 80 & 443 (UDP / TCP / TLS — penetrates international firewalls!)
   const expiry = Math.floor(now / 1000) + 12 * 3600;
-  const openRelayUser = `${expiry}:navidclass`;
+  const openRelayUser = `${expiry}:novara`;
   const openRelayCred = await computeCoturnHmacCredential(openRelayUser, 'openrelayprojectsecret');
   if (openRelayCred) {
     servers.push({

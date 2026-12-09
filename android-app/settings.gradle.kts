@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "NavidClass"
+rootProject.name = "NOVARA"
 include(":app")

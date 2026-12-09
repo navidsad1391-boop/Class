@@ -118,7 +118,7 @@ app.get('/api/health', (_req, res) => {
     .get() as { max_concurrent_users: number; max_rooms: number; plan_id: string } | undefined;
   res.json({
     ok: true,
-    service: 'navidclass',
+    service: 'novara',
     region: process.env.SERVER_REGION || 'global',
     uptimeSec: Math.round(process.uptime()),
     eventLoopLagMs,
@@ -185,7 +185,7 @@ if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
 
 const PORT = Number(process.env.PORT) || 4000;
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 NavidClass server listening on http://0.0.0.0:${PORT}`);
+  console.log(`🚀 NOVARA server listening on http://0.0.0.0:${PORT}`);
 });
 
 function handleGracefulShutdown() {

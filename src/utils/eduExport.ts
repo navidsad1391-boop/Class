@@ -181,7 +181,7 @@ function concatUint8(chunks: Uint8Array[]): Uint8Array {
 
 export function buildMultiPagePdfFromJpegs(
   pages: PdfJpegPage[],
-  title = 'NavidClass Whiteboard Notebook'
+  title = 'NOVARA Whiteboard Notebook'
 ): Uint8Array {
   if (pages.length === 0) {
     throw new Error('هیچ صفحه‌ای برای ساخت PDF وجود ندارد.');
@@ -223,7 +223,7 @@ export function buildMultiPagePdfFromJpegs(
   // Obj 3: Info
   offsets[3] = cursor;
   pushStr(
-    `3 0 obj\n<< /Title ${asciiPdfString(title)} /Producer (NavidClass PDF Exporter) >>\nendobj\n`
+    `3 0 obj\n<< /Title ${asciiPdfString(title)} /Producer (NOVARA PDF Exporter) >>\nendobj\n`
   );
 
   // A4 Landscape (841.89 x 595.28 pt) — clean 16:9 fit with soft margin

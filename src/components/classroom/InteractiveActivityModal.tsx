@@ -615,7 +615,7 @@ export function TeacherActivityStudioModal({
     const csv = '\uFEFF' + [header, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    a.download = `navidclass-${act.type}-${act.id}.csv`;
+    a.download = `novara-${act.type}-${act.id}.csv`;
     a.click();
   };
 

@@ -203,7 +203,7 @@ function isExpiredDate(raw?: string | null): boolean {
 }
 
 function rejectIfTeacherEdition(req: { headers: Record<string, unknown> }, res: { status: (c: number) => { json: (b: unknown) => void } }): boolean {
-  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const ed = String(req.headers['x-novara-edition'] || '').toLowerCase();
   if (ed === 'teacher' || ed === 'student') {
     res.status(403).json({
       error:
@@ -219,7 +219,7 @@ function rejectIfTeacherEdition(req: { headers: Record<string, unknown> }, res: 
 // Teacher login scoped to a dedicated room link (`/room/:slug`):
 // Supports BOTH this room's dedicated teacher username/password AND global platform accounts (creator/website only)!
 router.post('/:slug/teacher-login', (req, res) => {
-  const editionHdr = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const editionHdr = String(req.headers['x-novara-edition'] || '').toLowerCase();
   if (editionHdr === 'student') {
     res.status(403).json({ error: 'ورود به‌عنوان مدرس در نسخه دانش‌آموز غیرفعال است.' });
     return;
@@ -341,7 +341,7 @@ router.post('/:slug/teacher-login', (req, res) => {
 const LOCKED_DEMO_SLUGS = new Set(['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live']);
 
 router.get('/:slug', optionalAuth, (req: AuthedRequest, res) => {
-  const editionHdr = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const editionHdr = String(req.headers['x-novara-edition'] || '').toLowerCase();
   const reqSlug = String(req.params.slug || '').trim().toLowerCase();
   if (editionHdr === 'student' && LOCKED_DEMO_SLUGS.has(reqSlug)) {
     res.status(403).json({
