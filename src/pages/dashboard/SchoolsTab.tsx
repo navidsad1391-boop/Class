@@ -38,11 +38,11 @@ export function SchoolsTab() {
   // Creator mode toggle: 'school' | 'single-class'
   const [creatorMode, setCreatorMode] = useState<'school' | 'single-class'>('school');
 
-  const newManager = { name: '', email: '', password: '' };
-  const newTeacher = { name: '', email: '', password: '' };
+  const [newManager, setNewManager] = useState({ name: '', email: '', password: '' });
+  const [newTeacher, setNewTeacher] = useState({ name: '', email: '', password: '' });
 
-  const newSchool = { name: '', slug: '', max_classes: '', max_students: '', manager_name: '', manager_login: '', manager_password: '' };
-  const newClass = { title: '', slug: '', teacher_id: '', student_count: '', max_students: '' };
+  const [newSchool, setNewSchool] = useState({ name: '', slug: '', max_classes: '', max_students: '', manager_name: '', manager_login: '', manager_password: '' });
+  const [newClass, setNewClass] = useState({ title: '', slug: '', teacher_id: '', student_count: '', max_students: '' });
 
   const load = async () => {
     const [s, p] = await Promise.all([
@@ -91,8 +91,7 @@ export function SchoolsTab() {
         }),
       });
       setCreatingSchool(false);
-      newSchool.name = ''; newSchool.slug = ''; newSchool.max_classes = ''; newSchool.max_students = '';
-      newSchool.manager_name = ''; newSchool.manager_login = ''; newSchool.manager_password = '';
+      setNewSchool({ name: '', slug: '', max_classes: '', max_students: '', manager_name: '', manager_login: '', manager_password: '' });
       toast('مدرسه با موفقیت ایجاد شد! لینک ورود به مدیر escola ارسال شود.', 'success');
       load();
       setActiveSchool(res.school);
@@ -119,7 +118,7 @@ export function SchoolsTab() {
         }),
       });
       setCreatingClass(false);
-      newClass.title = ''; newClass.slug = ''; newClass.teacher_id = ''; newClass.student_count = ''; newClass.max_students = '';
+      setNewClass({ title: '', slug: '', teacher_id: '', student_count: '', max_students: '' });
       toast('کلاس تکی با موفقیت ایجاد شد! لینک: ' + res.sharePath, 'success');
       load();
     } catch (err) {
@@ -153,7 +152,7 @@ export function SchoolsTab() {
         }),
       });
       setCreatingManager(false);
-      newManager.name = ''; newManager.email = ''; newManager.password = '';
+      setNewManager({ name: '', email: '', password: '' });
       toast('حساب مدیر مدرسه با موفقیت ایجاد شد!', 'success');
       try {
         const u = await apiFetch<{ users: any[] }>('/api/users');
@@ -176,7 +175,7 @@ export function SchoolsTab() {
           role: 'operator',
         }),
       });
-      newTeacher.name = ''; newTeacher.email = ''; newTeacher.password = '';
+      setNewTeacher({ name: '', email: '', password: '' });
       toast('حساب معلم با موفقیت ایجاد شد!', 'success');
       try {
         const u = await apiFetch<{ users: any[] }>('/api/users');
@@ -228,7 +227,7 @@ export function SchoolsTab() {
         }),
       });
       setCreatingClass(false);
-      newClass.title = ''; newClass.slug = ''; newClass.teacher_id = ''; newClass.student_count = ''; newClass.max_students = '';
+      setNewClass({ title: '', slug: '', teacher_id: '', student_count: '', max_students: '' });
       toast('کلاس جدید ایجاد شد!', 'success');
       loadClasses(activeSchool.id);
     } catch (err) {
@@ -288,13 +287,13 @@ export function SchoolsTab() {
             </button>
           ) : (
             <form onSubmit={createSchool} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input required placeholder="نام مدرسه" value={newSchool.name} onChange={(e) => { newSchool.name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="شناسه کوتاه (slug)" value={newSchool.slug} onChange={(e) => { newSchool.slug = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-              <input type="number" min={1} required placeholder="تعداد کلاس مجاز" value={newSchool.max_classes} onChange={(e) => { newSchool.max_classes = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input type="number" min={1} required placeholder="تعداد کل دانش‌آموز مدرسه" value={newSchool.max_students} onChange={(e) => { newSchool.max_students = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required placeholder="نام مدیر مدرسه" value={newSchool.manager_name} onChange={(e) => { newSchool.manager_name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="نام کاربری / ایمیل مدیر" value={newSchool.manager_login} onChange={(e) => { newSchool.manager_login = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required type="password" placeholder="رمز عبور مدیر" value={newSchool.manager_password} onChange={(e) => { newSchool.manager_password = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required placeholder="نام مدرسه" value={newSchool.name} onChange={(e) => setNewSchool({ ...newSchool, name: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" placeholder="شناسه کوتاه (slug)" value={newSchool.slug} onChange={(e) => setNewSchool({ ...newSchool, slug: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
+              <input type="number" min={1} required placeholder="تعداد کلاس مجاز" value={newSchool.max_classes} onChange={(e) => setNewSchool({ ...newSchool, max_classes: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input type="number" min={1} required placeholder="تعداد کل دانش‌آموز مدرسه" value={newSchool.max_students} onChange={(e) => setNewSchool({ ...newSchool, max_students: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required placeholder="نام مدیر مدرسه" value={newSchool.manager_name} onChange={(e) => setNewSchool({ ...newSchool, manager_name: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" placeholder="نام کاربری / ایمیل مدیر" value={newSchool.manager_login} onChange={(e) => setNewSchool({ ...newSchool, manager_login: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required type="password" placeholder="رمز عبور مدیر" value={newSchool.manager_password} onChange={(e) => setNewSchool({ ...newSchool, manager_password: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
               <div className="col-span-2 flex items-end gap-2">
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت مدرسه</button>
                 <button type="button" onClick={() => setCreatingSchool(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
@@ -317,13 +316,13 @@ export function SchoolsTab() {
             </button>
           ) : (
             <form onSubmit={createSingleClass} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input required placeholder="عنوان کلاس" value={newClass.title} onChange={(e) => { newClass.title = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="شناسه کوتاه" value={newClass.slug} onChange={(e) => { newClass.slug = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-              <select required value={newClass.teacher_id} onChange={(e) => { newClass.teacher_id = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
+              <input required placeholder="عنوان کلاس" value={newClass.title} onChange={(e) => setNewClass({ ...newClass, title: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" placeholder="شناسه کوتاه" value={newClass.slug} onChange={(e) => setNewClass({ ...newClass, slug: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
+              <select required value={newClass.teacher_id} onChange={(e) => setNewClass({ ...newClass, teacher_id: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
                 <option value="">انتخاب معلم</option>
                 {managers.filter((m) => m.role === 'operator').map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
-              <input type="number" min={1} placeholder="تعداد دانش‌آموز" value={newClass.student_count} onChange={(e) => { newClass.student_count = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input type="number" min={1} placeholder="تعداد دانش‌آموز" value={newClass.student_count} onChange={(e) => setNewClass({ ...newClass, student_count: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
               <div className="col-span-4 flex items-end gap-2">
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت کلاس تکی</button>
                 <button type="button" onClick={() => setCreatingClass(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
@@ -431,13 +430,13 @@ export function SchoolsTab() {
             </div>
           ) : (
             <form onSubmit={createClass} className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-              <input required placeholder="عنوان کلاس" value={newClass.title} onChange={(e) => { newClass.title = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="شناسه کوتاه" value={newClass.slug} onChange={(e) => { newClass.slug = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-              <select required value={newClass.teacher_id} onChange={(e) => { newClass.teacher_id = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
+              <input required placeholder="عنوان کلاس" value={newClass.title} onChange={(e) => setNewClass({ ...newClass, title: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" placeholder="شناسه کوتاه" value={newClass.slug} onChange={(e) => setNewClass({ ...newClass, slug: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
+              <select required value={newClass.teacher_id} onChange={(e) => setNewClass({ ...newClass, teacher_id: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
                 <option value="">انتخاب معلم</option>
                 {managers.filter((m) => m.role === 'operator').map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
-              <input type="number" min={0} placeholder="تعداد دانش‌آموز" value={newClass.student_count} onChange={(e) => { newClass.student_count = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input type="number" min={0} placeholder="تعداد دانش‌آموز" value={newClass.student_count} onChange={(e) => setNewClass({ ...newClass, student_count: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
               <div className="col-span-4 flex items-end gap-2">
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت کلاس</button>
                 <button type="button" onClick={() => setCreatingClass(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
@@ -457,9 +456,9 @@ export function SchoolsTab() {
             </button>
           ) : (
             <form onSubmit={createManager} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input required placeholder="نام و نام خانوادگی" value={newManager.name} onChange={(e) => { newManager.name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" type="email" placeholder="ایمیل / نام کاربری (مثلاً manager@school.ir)" value={newManager.email} onChange={(e) => { newManager.email = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required type="password" placeholder="رمز عبور" value={newManager.password} onChange={(e) => { newManager.password = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required placeholder="نام و نام خانوادگی" value={newManager.name} onChange={(e) => setNewManager({ ...newManager, name: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" type="email" placeholder="ایمیل / نام کاربری (مثلاً manager@school.ir)" value={newManager.email} onChange={(e) => setNewManager({ ...newManager, email: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required type="password" placeholder="رمز عبور" value={newManager.password} onChange={(e) => setNewManager({ ...newManager, password: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
               <div className="col-span-3 flex items-end gap-2">
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت حساب مدیر</button>
                 <button type="button" onClick={() => setCreatingManager(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
@@ -492,9 +491,9 @@ export function SchoolsTab() {
           <h2 className="font-extrabold text-sm flex items-center gap-2"><UserPlus className="w-4 h-4 text-cyan-500" /> ساخت حساب معلم</h2>
           <p className="text-[11px] text-slate-500">معلم برای کلاس تکی یا کلاس مدرسه ثبت شود.</p>
           <form onSubmit={createTeacher} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <input required placeholder="نام معلم" value={newTeacher.name} onChange={(e) => { newTeacher.name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-            <input required dir="ltr" type="email" placeholder="ایمیل / نام کاربری معلم" value={newTeacher.email} onChange={(e) => { newTeacher.email = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-            <input required type="password" placeholder="رمز عبور معلم" value={newTeacher.password} onChange={(e) => { newTeacher.password = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required placeholder="نام معلم" value={newTeacher.name} onChange={(e) => setNewTeacher({ ...newTeacher, name: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required dir="ltr" type="email" placeholder="ایمیل / نام کاربری معلم" value={newTeacher.email} onChange={(e) => setNewTeacher({ ...newTeacher, email: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required type="password" placeholder="رمز عبور معلم" value={newTeacher.password} onChange={(e) => setNewTeacher({ ...newTeacher, password: e.target.value })} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
             <div className="col-span-3 flex items-end gap-2">
               <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت حساب معلم</button>
             </div>
