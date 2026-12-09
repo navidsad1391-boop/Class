@@ -2122,22 +2122,57 @@ export async function handleStaticApi<T = unknown>(
   if (p === '/api/schools' && method === 'POST') {
     if (!authUser || authUser.role !== 'creator') fail('فقط کاربرِ «سازنده» می‌تواند مدرسه بسازد.');
     const b = parseJsonBody(options);
+    const name = String(b.name || '').trim();
+    const slug = String(b.slug || '').trim();
+    const maxClasses = Number(b.max_classes || 0);
+    const maxStudents = Number(b.max_students || 0);
+    const managerName = String(b.manager_name || '').trim();
+    const managerLogin = String(b.manager_login || '').trim().toLowerCase();
+    const managerPassword = String(b.manager_password || '');
+    if (!name) fail('نام مدرسه الزامی است.');
+    if (!slug) fail('شناسه کوتاه (slug) مدرسه الزامی است.');
+    if (db.schools.some((s) => s.slug.toLowerCase() === slug.toLowerCase())) fail('این slug مدرسه قبلاً استفاده شده است.');
+    if (!managerName) fail('نام مدیر مدرسه الزامی است.');
+    if (!managerLogin) fail('نام کاربری / ایمیل مدیر مدرسه الزامی است.');
+    if (!managerLogin.includes('@')) {
+      // Save as email-like login for auth compatibility
+    }
+    if (db.users.some((u) => u.email.toLowerCase() === managerLogin)) fail('این نام کاربری مدیر قبلاً استفاده شده است.');
+    if (managerPassword.length < 4) fail('رمز عبور مدیر مدرسه باید حداقل ۴ کاراکتر باشد.');
+    if (maxClasses < 1) fail('تعداد کلاس باید حداقل ۱ باشد.');
+    if (maxStudents < 1) fail('تعداد دانش‌آموز باید حداقل ۱ باشد.');
     const id = ++db.nextId;
     const creatorId = authUser!.id;
     const school: StoredSchool = {
       id,
-      name: String(b.name || 'مدرسه جدید'),
-      slug: String(b.slug || `school-${id}`),
+      name,
+      slug,
       owner_id: creatorId,
-      package_id: b.package_id !== undefined ? Number(b.package_id) : null,
-      package_expires_at: String(b.package_expires_at || null),
-      max_classes_override: b.max_classes_override !== undefined ? Number(b.max_classes_override) : null,
-      max_students_override: b.max_students_override !== undefined ? Number(b.max_students_override) : null,
+      package_id: null,
+      package_expires_at: null,
+      max_classes_override: maxClasses,
+      max_students_override: maxStudents,
       created_at: nowIso(),
     };
     db.schools.push(school);
+    // Create school_manager user account with given credentials
+    const salt = randomId(12);
+    const managerEmail = managerLogin.includes('@') ? managerLogin : `${managerLogin}@school.ir`;
+    const managerUser: StoredUser = {
+      id: ++db.nextId,
+      name: managerName,
+      email: managerEmail,
+      phone: '',
+      role: 'school_manager',
+      avatar_color: '#ec4899',
+      bio: '',
+      created_at: nowIso(),
+      salt,
+      pass_hash: hashPasswordSalted(salt, managerPassword),
+    };
+    db.users.push(managerUser);
     saveDB(db);
-    return { school } as T;
+    return { school, manager: { id: managerUser.id, name: managerUser.name, email: managerUser.email, role: managerUser.role } } as T;
   }
   const schoolById = p.match(/^\/api\/schools\/(\d+)$/);
   if (schoolById) {
@@ -2198,6 +2233,10 @@ export async function handleStaticApi<T = unknown>(
     const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
     const existingClasses = db.schoolClasses.filter((x) => x.school_id === schoolId && x.status === 'active');
     if (existingClasses.length >= maxClasses) fail(`تعداد کلاس‌های فعال مدرسه به سقف مجاز (${maxClasses}) رسید.`);
+    const newStudentCount = Number(b.student_count || 0);
+    const currentTotalStudents = existingClasses.reduce((sum, c) => sum + Number(c.student_count || 0), 0);
+    if (currentTotalStudents + newStudentCount > maxStudents) fail(`سقف کل دانش‌آموز مدرسه (${maxStudents}) پر شده است. فعلاً: ${currentTotalStudents}, درخواستی: ${newStudentCount}.`);
+    if (newStudentCount < 0) fail('تعداد دانش‌آموز نمی‌تواند منفی باشد.');
     const id = ++db.nextId;
     const cls: StoredSchoolClass = {
       id,
@@ -2205,7 +2244,7 @@ export async function handleStaticApi<T = unknown>(
       title: String(b.title || 'کلاس جدید'),
       slug: String(b.slug || `class-${id}`),
       teacher_id: b.teacher_id !== undefined ? Number(b.teacher_id) : null,
-      student_count: Number(b.student_count || 0),
+      student_count: newStudentCount,
       max_students: Number(b.max_students || maxStudents),
       status: 'active',
       created_at: nowIso(),
@@ -2319,8 +2358,15 @@ export async function handleStaticApi<T = unknown>(
 
   /* --- Users (مدیریت کاربران توسط سازنده/مدیر) --- */
   if (p === '/api/users' && method === 'GET') {
-    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند لیست کاربران را ببیند.');
-    const users = db.users.map((u) => ({
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+    const au = authUser!;
+    if (au.role !== 'admin' && au.role !== 'creator' && au.role !== 'school_manager') fail('فقط مدیر، سازنده یا مدیر مدرسه می‌تواند لیست کاربران را ببیند.');
+    let users = db.users as StoredUser[];
+    // school_manager sees only teachers (operators)
+    if (au.role === 'school_manager') {
+      users = users.filter((u) => u.role === 'operator');
+    }
+    const result = users.map((u) => ({
       id: u.id,
       name: u.name,
       email: u.email,
@@ -2328,23 +2374,36 @@ export async function handleStaticApi<T = unknown>(
       avatar_color: u.avatar_color,
       created_at: u.created_at,
     }));
-    return { users } as T;
+    return { users: result } as T;
   }
   if (p === '/api/users' && method === 'POST') {
-    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند کاربر جدید بسازد.');
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+    const au = authUser!;
+    if (au.role !== 'admin' && au.role !== 'creator' && au.role !== 'school_manager') fail('فقط مدیر، سازنده یا مدیر مدرسه می‌تواند کاربر جدید بسازد.');
     const b = parseJsonBody(options);
     const id = ++db.nextId;
+    const name = String(b.name || 'کاربر جدید').trim();
+    const email = String(b.email || '').trim().toLowerCase();
+    const password = String(b.password || '');
+    const role = (b.role as UserRole) || 'student';
+    if (!name) fail('نام کاربر الزامی است.');
+    if (!email) fail('ایمیل / نام کاربری الزامی است.');
+    if (password.length < 4) fail('رمز عبور باید حداقل ۴ کاراکتر باشد.');
+    if (db.users.some((u) => u.email.toLowerCase() === email)) fail('این ایمیل قبلاً ثبت شده است.');
+    // school_manager can only create operator (teacher) accounts
+    if (au.role === 'school_manager' && role !== 'operator') fail('مدیر مدرسه فقط می‌تواند حساب معلم بسازد.');
+    const salt = randomId(12);
     const newUser: StoredUser = {
       id,
-      name: String(b.name || 'کاربر جدید'),
-      email: String(b.email || `user${id}@navidclass.ir`),
+      name,
+      email,
       phone: String(b.phone || ''),
-      role: (b.role as UserRole) || 'student',
+      role,
       avatar_color: String(b.avatar_color || '#06b6d4'),
       bio: '',
       created_at: nowIso(),
-      salt: `seed_u${id}`,
-      pass_hash: hashPasswordSalted(`seed_u${id}`, '123456'),
+      salt,
+      pass_hash: hashPasswordSalted(salt, password),
     };
     db.users.push(newUser);
     saveDB(db);
