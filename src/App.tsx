@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { IS_STATIC_MODE } from './utils/api';
-import { isStudentOnlyAndroidApp, isTeacherOnlyAndroidApp } from './utils/screenCapture';
+import { isManagerOnlyAndroidApp, isStudentOnlyAndroidApp, isTeacherOnlyAndroidApp } from './utils/screenCapture';
 import { AuthProvider } from './context/AuthContext';
 import { BrandingProvider } from './context/BrandingContext';
 import { ToastProvider } from './context/ToastContext';
@@ -14,6 +14,7 @@ import { ClassroomPage } from './pages/ClassroomPage';
 import { ShareRecordingPage } from './pages/ShareRecordingPage';
 import { TeacherGatePage } from './pages/TeacherGatePage';
 import { StudentGatePage } from './pages/StudentGatePage';
+import { ManagerGatePage } from './pages/ManagerGatePage';
 
 import { DashboardLayout } from './pages/dashboard/DashboardLayout';
 import { OverviewTab } from './pages/dashboard/OverviewTab';
@@ -76,13 +77,17 @@ class AppErrorBoundary extends Component<
                     ? '/teacher-gate'
                     : isStudentOnlyAndroidApp()
                       ? '/student-gate'
-                      : '/';
+                      : isManagerOnlyAndroidApp()
+                        ? '/manager-gate'
+                        : '/';
                   window.location.hash = IS_STATIC_MODE ? `#${home}` : '';
                   if (!IS_STATIC_MODE) window.location.href = home;
                 }}
                 className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold cursor-pointer"
               >
-                {isTeacherOnlyAndroidApp() || isStudentOnlyAndroidApp() ? 'درگاه ورود کلاس' : 'صفحه اصلی'}
+                {isTeacherOnlyAndroidApp() || isStudentOnlyAndroidApp() || isManagerOnlyAndroidApp()
+                  ? 'درگاه ورود کلاس'
+                  : 'صفحه اصلی'}
               </button>
             </div>
           </div>
@@ -97,6 +102,7 @@ export function App() {
   const Router = IS_STATIC_MODE ? HashRouter : BrowserRouter;
   const teacherLocked = isTeacherOnlyAndroidApp();
   const studentLocked = isStudentOnlyAndroidApp();
+  const managerLocked = isManagerOnlyAndroidApp();
   return (
     <AppErrorBoundary>
       <Router>
@@ -121,6 +127,15 @@ export function App() {
                 <Route path="/embed/:slug" element={<ClassroomPage embed />} />
                 <Route path="*" element={<Navigate to="/student-gate" replace />} />
               </Routes>
+            ) : managerLocked ? (
+              /* Locked School Manager Android APK (`ir.navidclass.manager`): own school dashboard only, zero school creation! */
+              <Routes>
+                <Route path="/manager-gate" element={<ManagerGatePage />} />
+                <Route path="/c/:slug" element={<ClassroomPage />} />
+                <Route path="/room/:slug" element={<ClassroomPage />} />
+                <Route path="/embed/:slug" element={<ClassroomPage embed />} />
+                <Route path="*" element={<Navigate to="/manager-gate" replace />} />
+              </Routes>
             ) : (
               <Routes>
                 <Route path="/" element={<LandingPage />} />
@@ -129,6 +144,7 @@ export function App() {
                 <Route path="/auth" element={<AuthPage />} />
                 <Route path="/teacher-gate" element={<TeacherGatePage />} />
                 <Route path="/student-gate" element={<StudentGatePage />} />
+                <Route path="/manager-gate" element={<ManagerGatePage />} />
                 <Route path="/c/:slug" element={<ClassroomPage />} />
                 <Route path="/room/:slug" element={<ClassroomPage />} />
                 <Route path="/embed/:slug" element={<ClassroomPage embed />} />
