@@ -43,11 +43,12 @@ interface NativeAndroidBridge {
   openCastSettings?: () => void;
 }
 
-export type AndroidAppEdition = 'creator' | 'teacher' | 'student' | null;
+export type AndroidAppEdition = 'creator' | 'teacher' | 'student' | 'manager' | null;
 
 export const ANDROID_CREATOR_PACKAGE = 'ir.navidclass.creator';
 export const ANDROID_TEACHER_PACKAGE = 'ir.navidclass.teacher';
 export const ANDROID_STUDENT_PACKAGE = 'ir.navidclass.student';
+export const ANDROID_MANAGER_PACKAGE = 'ir.navidclass.manager';
 /** Default package targeted from teacher classroom pages (always the locked Teacher edition). */
 export const ANDROID_APP_PACKAGE = ANDROID_TEACHER_PACKAGE;
 
@@ -100,6 +101,11 @@ export function isStudentOnlyAndroidApp(): boolean {
 /** True ONLY inside the Creator/Admin Android APK (`ir.navidclass.creator` — full dashboard + room creation). */
 export function isCreatorAndroidApp(): boolean {
   return getAndroidAppEdition() === 'creator';
+}
+
+/** True ONLY inside the locked School Manager Android APK (`ir.navidclass.manager` — own school dashboard only). */
+export function isManagerOnlyAndroidApp(): boolean {
+  return getAndroidAppEdition() === 'manager';
 }
 
 /** Returns installed Android APK version string when running inside the app, else null. */
