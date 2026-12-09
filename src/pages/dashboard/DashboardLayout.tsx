@@ -12,6 +12,7 @@ import {
   CreditCard,
   Building2,
   LifeBuoy,
+  ShieldCheck,
   LogOut,
   Menu,
   X,
@@ -23,6 +24,8 @@ import { Logo } from '../../components/Logo';
 import { useAuth } from '../../context/AuthContext';
 import { useBranding } from '../../context/BrandingContext';
 import { roleLabel, toFaDigits } from '../../utils/format';
+import { SchoolsTab } from './SchoolsTab';
+import { AdminTab } from './AdminTab';
 
 const MENU = [
   { to: '/dashboard', label: 'نمای کلی', icon: LayoutDashboard, end: true },
@@ -36,6 +39,8 @@ const MENU = [
   { to: '/dashboard/billing', label: 'امور مالی، فاکتور و تخفیف', icon: CreditCard },
   { to: '/dashboard/enterprise', label: 'تنظیمات سازمانی و برند', icon: Building2 },
   { to: '/dashboard/support', label: 'پشتیبانی و تیکت‌ها', icon: LifeBuoy },
+  { to: '/dashboard/schools', label: 'مدارس و کلاس‌ها (سازنده)', icon: Building2, roles: ['creator', 'admin'] },
+  { to: '/dashboard/admin', label: 'پنل مدیر', icon: ShieldCheck, roles: ['admin'] },
 ];
 
 export function DashboardLayout() {
@@ -76,7 +81,7 @@ export function DashboardLayout() {
       </div>
 
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-        {MENU.map((m) => {
+        {MENU.filter((m) => !m.roles || m.roles.includes(user.role)).map((m) => {
           const Icon = m.icon;
           return (
             <NavLink
