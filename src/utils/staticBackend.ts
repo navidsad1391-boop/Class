@@ -2141,21 +2141,7 @@ export async function handleStaticApi<T = unknown>(
     if (managerPassword.length < 4) fail('رمز عبور مدیر مدرسه باید حداقل ۴ کاراکتر باشد.');
     if (maxClasses < 1) fail('تعداد کلاس باید حداقل ۱ باشد.');
     if (maxStudents < 1) fail('تعداد دانش‌آموز باید حداقل ۱ باشد.');
-    const id = ++db.nextId;
-    const creatorId = authUser!.id;
-    const school: StoredSchool = {
-      id,
-      name,
-      slug,
-      owner_id: creatorId,
-      package_id: null,
-      package_expires_at: null,
-      max_classes_override: maxClasses,
-      max_students_override: maxStudents,
-      created_at: nowIso(),
-    };
-    db.schools.push(school);
-    // Create school_manager user account with given credentials
+    // Create school_manager user account first (so they own the school)
     const salt = randomId(12);
     const managerEmail = managerLogin.includes('@') ? managerLogin : `${managerLogin}@school.ir`;
     const managerUser: StoredUser = {
@@ -2171,6 +2157,20 @@ export async function handleStaticApi<T = unknown>(
       pass_hash: hashPasswordSalted(salt, managerPassword),
     };
     db.users.push(managerUser);
+    // Create school owned by the manager (not the creator)
+    const id = ++db.nextId;
+    const school: StoredSchool = {
+      id,
+      name,
+      slug,
+      owner_id: managerUser.id,
+      package_id: null,
+      package_expires_at: null,
+      max_classes_override: maxClasses,
+      max_students_override: maxStudents,
+      created_at: nowIso(),
+    };
+    db.schools.push(school);
     saveDB(db);
     return { school, manager: { id: managerUser.id, name: managerUser.name, email: managerUser.email, role: managerUser.role } } as T;
   }
