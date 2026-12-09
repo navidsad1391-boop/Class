@@ -2292,11 +2292,18 @@ export async function handleStaticApi<T = unknown>(
   }
   const adminSchoolById = p.match(/^\/api\/admin\/schools\/(\d+)\/(package|limit)$/);
   if (adminSchoolById && method === 'PUT') {
-    if (!authUser || authUser.role !== 'admin') fail('فقط مدیر می‌تواند پکیج را تخصیص دهد.');
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
     const schoolId = Number(adminSchoolById[1]);
     const school = db.schools.find((x) => x.id === schoolId);
     if (!school) fail('مدرسه یافت نشد.');
     const admSch = school!;
+    const au = authUser!;
+
+    // school_manager can only modify their own school
+    if (au.role === 'school_manager' && admSch.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود بسته را تخصیص دهید.');
+    // creator and admin can modify any school
+    if (au.role !== 'admin' && au.role !== 'creator' && au.role !== 'school_manager') fail('فقط مدیر، سازنده یا مدیر مدرسه می‌تواند بسته را تخصیص دهد.');
+
     const b = parseJsonBody(options);
     if (adminSchoolById[2] === 'package') {
       admSch.package_id = b.package_id !== undefined ? Number(b.package_id) : null;
