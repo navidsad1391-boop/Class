@@ -11,9 +11,12 @@ android {
         applicationId = "ir.novara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
+        versionCode = 6
         versionName = "2.1.2"
     }
+
+    // Base name for output APK files (e.g. NOVARA-Creator.apk, NOVARA-Manager.apk)
+    archivesBaseName = "NOVARA"
 
     buildFeatures {
         buildConfig = true
