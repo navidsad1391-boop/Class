@@ -53,6 +53,42 @@ interface StoredCoupon {
   expires_at: string;
 }
 
+interface StoredPackage {
+  id: number;
+  name: string;
+  slug: string;
+  price_toman: number;
+  max_classes: number;
+  max_students_per_class: number;
+  duration_months: number;
+  features: string[];
+  active: number;
+}
+
+interface StoredSchool {
+  id: number;
+  name: string;
+  slug: string;
+  owner_id: number;
+  package_id: number | null;
+  package_expires_at: string | null;
+  max_classes_override: number | null;
+  max_students_override: number | null;
+  created_at: string;
+}
+
+interface StoredSchoolClass {
+  id: number;
+  school_id: number;
+  title: string;
+  slug: string;
+  teacher_id: number | null;
+  student_count: number;
+  max_students: number;
+  status: 'active' | 'expired' | 'draft';
+  created_at: string;
+}
+
 interface StaticDB {
   nextId: number;
   org: OrgSettings;
@@ -64,6 +100,9 @@ interface StaticDB {
   recordings: Recording[];
   coupons: StoredCoupon[];
   invoices: Invoice[];
+  packages: StoredPackage[];
+  schools: StoredSchool[];
+  schoolClasses: StoredSchoolClass[];
   exams: Array<Record<string, unknown>>;
   examAttempts: Array<Record<string, unknown>>;
   courses: Array<Record<string, unknown>>;
@@ -184,6 +223,7 @@ function buildSeedDB(): StaticDB {
       mkUser(1, 'نوید صادقی', 'admin@navidclass.ir', 'admin', '#06b6d4'),
       mkUser(2, 'استاد سارا احمدی', 'teacher@navidclass.ir', 'operator', '#8b5cf6'),
       mkUser(3, 'علی رضایی', 'student@navidclass.ir', 'student', '#10b981'),
+      mkUser(4, 'سازنده محترم', 'creator@navidclass.ir', 'creator', '#f59e0b'),
     ],
     rooms: [
       makeSeedRoom(1, 'cyber-security', 'کارگاه جامع امنیت سایبری', 'آموزش عملی امنیت وب و شبکه به همراه تخته هوشمند', 'class', 4),
@@ -202,6 +242,67 @@ function buildSeedDB(): StaticDB {
       { id: 1, code: 'NAVID20', discount_type: 'percent', discount_value: 20, applies_to: 'all', usage_limit: 500, used_count: 12, active: 1, expires_at: futureIso(180) },
       { id: 2, code: 'WELCOME10', discount_type: 'percent', discount_value: 10, applies_to: 'all', usage_limit: 1000, used_count: 45, active: 1, expires_at: futureIso(180) },
       { id: 3, code: 'CLASS50', discount_type: 'fixed', discount_value: 50000, applies_to: 'courses', usage_limit: 200, used_count: 8, active: 1, expires_at: futureIso(120) },
+    ],
+    packages: [
+      {
+        id: 1,
+        name: 'پکیج پایه (۱ کلاس، ۳۰ دانش‌آموز)',
+        slug: 'starter-1-30',
+        price_toman: 450000,
+        max_classes: 1,
+        max_students_per_class: 30,
+        duration_months: 3,
+        features: ['ساخت ۱ کلاس تکی', 'حداکثر ۳۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'پشتیبانی ۷/۲۴'],
+        active: 1,
+      },
+      {
+        id: 2,
+        name: 'پکیج mittler (۳ کلاس، ۵۰ دانش‌آموز)',
+        slug: 'middle-3-50',
+        price_toman: 1200000,
+        max_classes: 3,
+        max_students_per_class: 50,
+        duration_months: 6,
+        features: ['ساخت تا ۳ کلاس', 'حداکثر ۵۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'ضبط ابری ۲۰ ساعت', 'پشتیبانی ۷/۲۴'],
+        active: 1,
+      },
+      {
+        id: 3,
+        name: 'پکیج پیشرفته (۱۰ کلاس، ۱۰۰ دانش‌آموز)',
+        slug: 'pro-10-100',
+        price_toman: 2900000,
+        max_classes: 10,
+        max_students_per_class: 100,
+        duration_months: 12,
+        features: ['ساخت تا ۱۰ کلاس', 'حداکثر ۱۰۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'ضبط ابری ۶۰ ساعت', 'دامنه اختصاصی', 'API خصوصی', 'پشتیبانی 우선'],
+        active: 1,
+      },
+    ],
+    schools: [
+      {
+        id: 1,
+        name: 'مدرسه نمونه نویدکلاس',
+        slug: 'demo-school',
+        owner_id: 4,
+        package_id: 2,
+        package_expires_at: futureIso(180),
+        max_classes_override: null,
+        max_students_override: null,
+        created_at: nowIso(),
+      },
+    ],
+    schoolClasses: [
+      {
+        id: 1,
+        school_id: 1,
+        title: 'ریاضی دبستان پایه ۳',
+        slug: 'math-grade-3',
+        teacher_id: 2,
+        student_count: 24,
+        max_students: 50,
+        status: 'active',
+        created_at: nowIso(),
+      },
     ],
     invoices: [
       {
@@ -1958,6 +2059,212 @@ export async function handleStaticApi<T = unknown>(
       saveDB(db);
     }
     return { ticket: t ? normalizeTicket(t) : null } as T;
+  }
+
+  // ============================================================
+  //  پنل سازنده و مدیر —culate
+  // ============================================================
+
+  /* --- Packages (پکیج‌ها) --- */
+  if (p === '/api/packages' && method === 'GET') {
+    return { packages: db.packages } as T;
+  }
+  if (p === '/api/packages' && method === 'POST') {
+    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند پکیج بسازد.');
+    const b = parseJsonBody(options);
+    const id = ++db.nextId;
+    const pkg: StoredPackage = {
+      id,
+      name: String(b.name || 'پکیج جدید'),
+      slug: String(b.slug || `pkg-${id}`),
+      price_toman: Number(b.price_toman || 0),
+      max_classes: Number(b.max_classes || 1),
+      max_students_per_class: Number(b.max_students_per_class || 30),
+      duration_months: Number(b.duration_months || 1),
+      features: Array.isArray(b.features) ? b.features : [],
+      active: b.active !== undefined ? Number(b.active) : 1,
+    };
+    db.packages.push(pkg);
+    saveDB(db);
+    return { package: pkg } as T;
+  }
+  const pkgById = p.match(/^\/api\/packages\/(\d+)$/);
+  if (pkgById && method === 'GET') {
+    const pkg = db.packages.find((x) => x.id === Number(pkgById[1]));
+    return { package: pkg || null } as T;
+  }
+
+  /* --- Schools (مدارس) --- */
+  if (p === '/api/schools' && method === 'GET') {
+    const schools = db.schools.map((s) => {
+      const pkg = s.package_id ? db.packages.find((x) => x.id === s.package_id) : null;
+      return { ...s, package: pkg || null };
+    });
+    return { schools } as T;
+  }
+  if (p === '/api/schools' && method === 'POST') {
+    if (!authUser || authUser.role !== 'creator') fail('فقط کاربرِ «سازنده» می‌تواند مدرسه بسازد.');
+    const b = parseJsonBody(options);
+    const id = ++db.nextId;
+    const creatorId = authUser!.id;
+    const school: StoredSchool = {
+      id,
+      name: String(b.name || 'مدرسه جدید'),
+      slug: String(b.slug || `school-${id}`),
+      owner_id: creatorId,
+      package_id: b.package_id !== undefined ? Number(b.package_id) : null,
+      package_expires_at: String(b.package_expires_at || null),
+      max_classes_override: b.max_classes_override !== undefined ? Number(b.max_classes_override) : null,
+      max_students_override: b.max_students_override !== undefined ? Number(b.max_students_override) : null,
+      created_at: nowIso(),
+    };
+    db.schools.push(school);
+    saveDB(db);
+    return { school } as T;
+  }
+  const schoolById = p.match(/^\/api\/schools\/(\d+)$/);
+  if (schoolById) {
+    const school = db.schools.find((x) => x.id === Number(schoolById[1]));
+    if (!school) fail('مدرسه یافت نشد.');
+    const sch = school!;
+    if (method === 'GET') {
+      const pkg = sch.package_id ? db.packages.find((x) => x.id === sch.package_id) : null;
+      return { school: { ...sch, package: pkg || null } } as T;
+    }
+    if (method === 'PUT') {
+      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند مدرسه را ویرایش کند.');
+      const b = parseJsonBody(options);
+      if (b.name !== undefined) sch.name = String(b.name);
+      if (b.slug !== undefined) sch.slug = String(b.slug);
+      if (b.package_id !== undefined) sch.package_id = Number(b.package_id);
+      if (b.package_expires_at !== undefined) sch.package_expires_at = String(b.package_expires_at);
+      if (b.max_classes_override !== undefined) sch.max_classes_override = Number(b.max_classes_override);
+      if (b.max_students_override !== undefined) sch.max_students_override = Number(b.max_students_override);
+      saveDB(db);
+      const pkg = sch.package_id ? db.packages.find((x) => x.id === sch.package_id) : null;
+      return { school: { ...sch, package: pkg || null } } as T;
+    }
+    if (method === 'DELETE') {
+      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند مدرسه را حذف کند.');
+      db.schools = db.schools.filter((x) => x.id !== sch.id);
+      db.schoolClasses = db.schoolClasses.filter((x) => x.school_id !== sch.id);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+  }
+
+  /* --- School Classes (کلاس‌های مدرسه) --- */
+  if (p === '/api/school-classes' && method === 'GET') {
+    const schoolId = parsed.searchParams.get('school_id');
+    let classes = db.schoolClasses as StoredSchoolClass[];
+    if (schoolId) classes = classes.filter((x) => x.school_id === Number(schoolId));
+    return { classes } as T;
+  }
+  if (p === '/api/school-classes' && method === 'POST') {
+    if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس بسازد.');
+    const b = parseJsonBody(options);
+    const schoolId = Number(b.school_id);
+    const school = db.schools.find((x) => x.id === schoolId);
+    if (!school) fail('مدرسه یافت نشد.');
+    const sch2 = school!;
+    const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
+    const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
+    const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
+    const existingClasses = db.schoolClasses.filter((x) => x.school_id === schoolId && x.status === 'active');
+    if (existingClasses.length >= maxClasses) fail(`تعداد کلاس‌های فعال مدرسه به سقف مجاز (${maxClasses}) رسید.`);
+    const id = ++db.nextId;
+    const cls: StoredSchoolClass = {
+      id,
+      school_id: schoolId,
+      title: String(b.title || 'کلاس جدید'),
+      slug: String(b.slug || `class-${id}`),
+      teacher_id: b.teacher_id !== undefined ? Number(b.teacher_id) : null,
+      student_count: Number(b.student_count || 0),
+      max_students: Number(b.max_students || maxStudents),
+      status: 'active',
+      created_at: nowIso(),
+    };
+    db.schoolClasses.push(cls);
+    saveDB(db);
+    return { class: cls } as T;
+  }
+  const classById = p.match(/^\/api\/school-classes\/(\d+)$/);
+  if (classById) {
+    const cls = db.schoolClasses.find((x) => x.id === Number(classById[1]));
+    if (!cls) fail('کلاس یافت نشد.');
+    const clz = cls!;
+    if (method === 'GET') {
+      return { class: clz } as T;
+    }
+    if (method === 'PUT') {
+      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس را ویرایش کند.');
+      const b = parseJsonBody(options);
+      if (b.title !== undefined) clz.title = String(b.title);
+      if (b.slug !== undefined) clz.slug = String(b.slug);
+      if (b.teacher_id !== undefined) clz.teacher_id = Number(b.teacher_id);
+      if (b.student_count !== undefined) clz.student_count = Number(b.student_count);
+      if (b.max_students !== undefined) clz.max_students = Number(b.max_students);
+      if (b.status !== undefined) clz.status = b.status as any;
+      saveDB(db);
+      return { class: clz } as T;
+    }
+    if (method === 'DELETE') {
+      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس را حذف کند.');
+      db.schoolClasses = db.schoolClasses.filter((x) => x.id !== clz.id);
+      saveDB(db);
+      return { ok: true } as T;
+    }
+  }
+
+  /* --- Limit check قبل از ساخت کلاس (برای پنل سازنده) --- */
+  if (p === '/api/creator/limit-check' && method === 'POST') {
+    if (!authUser || authUser.role !== 'creator') fail('فقط سازنده می‌تواند بررسی محدودیت کند.');
+    const b = parseJsonBody(options);
+    const schoolId = Number(b.school_id);
+    const school = db.schools.find((x) => x.id === schoolId);
+    if (!school) fail('مدرسه یافت نشد.');
+    const sch2 = school!;
+    const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
+    const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
+    const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
+    const activeClasses = db.schoolClasses.filter((x) => x.school_id === schoolId && x.status === 'active');
+    return {
+      ok: activeClasses.length < maxClasses,
+      maxClasses,
+      currentClasses: activeClasses.length,
+      maxStudents,
+      reason: activeClasses.length >= maxClasses ? 'سقف کلاس‌های مدرسه به اتمام رسید.' : undefined,
+    } as T;
+  }
+
+  /* --- Admin: نمایش همه مدارس و تخصیص پکیج --- */
+  if (p === '/api/admin/schools' && method === 'GET') {
+    if (!authUser || authUser.role !== 'admin') fail('فقط مدیر می‌تواند به پنل مدیریت دسترسی داشته باشد.');
+    const schools = db.schools.map((s) => {
+      const pkg = s.package_id ? db.packages.find((x) => x.id === s.package_id) : null;
+      const clsCount = db.schoolClasses.filter((x) => x.school_id === s.id && x.status === 'active').length;
+      return { ...s, package: pkg || null, activeClasses: clsCount };
+    });
+    return { schools } as T;
+  }
+  const adminSchoolById = p.match(/^\/api\/admin\/schools\/(\d+)\/(package|limit)$/);
+  if (adminSchoolById && method === 'PUT') {
+    if (!authUser || authUser.role !== 'admin') fail('فقط مدیر می‌تواند پکیج را تخصیص دهد.');
+    const schoolId = Number(adminSchoolById[1]);
+    const school = db.schools.find((x) => x.id === schoolId);
+    if (!school) fail('مدرسه یافت نشد.');
+    const admSch = school!;
+    const b = parseJsonBody(options);
+    if (adminSchoolById[2] === 'package') {
+      admSch.package_id = b.package_id !== undefined ? Number(b.package_id) : null;
+      admSch.package_expires_at = String(b.package_expires_at || null);
+    } else {
+      admSch.max_classes_override = b.max_classes_override !== undefined ? Number(b.max_classes_override) : null;
+      admSch.max_students_override = b.max_students_override !== undefined ? Number(b.max_students_override) : null;
+    }
+    saveDB(db);
+    const pkg = admSch.package_id ? db.packages.find((x) => x.id === admSch.package_id) : null;
+    return { school: { ...admSch, package: pkg || null } } as T;
   }
 
   return { ok: true } as T;

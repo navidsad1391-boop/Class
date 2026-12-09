@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'operator' | 'student';
+export type UserRole = 'admin' | 'operator' | 'creator' | 'student';
 export type RoomRole = 'host' | 'operator' | 'presenter' | 'participant' | 'guest';
 
 export interface User {
@@ -323,4 +323,55 @@ export interface SlideState {
   updatedBy?: string;
   syncSeq?: number;
   webUrl?: string;
+}
+
+/** ============================================================
+ *  پنل سازنده و مدیر —culate
+ * ============================================================ */
+
+/* پکیج/اشتراکی که مدیر می‌خرید و برای مدرسه تخصیص می‌دهد */
+export interface PackagePlan {
+  id: number;
+  name: string;                 // نام پکیج (مثلاً «پکیج starter» یا «پکیج پیشرفته»)
+  slug: string;
+  price_toman: number;
+  max_classes: number;          // حداکثر کلاس‌هایی که مدرسه می‌تواند بسازد
+  max_students_per_class: number; // حداکثر دانش‌آموز در هر کلاس
+  duration_months: number;
+  features: string[];
+  active: number;
+}
+
+/* مدرسه‌ی که سازنده می‌سازد و به یک پکیج متصل است */
+export interface School {
+  id: number;
+  name: string;
+  slug: string;
+  owner_id: number;             // کاربرِ سازنده که escola را ساخته
+  package_id: number | null;    // پکیج فعالِ escola
+  package_expires_at: string | null;
+  max_classes_override: number | null;   // تجاوز دستی مدیر (null = از پکیج)
+  max_students_override: number | null;  // تجاوز دستی مدیر (null = از پکیج)
+  created_at: string;
+}
+
+/* کلاس تکی یا کلاس مدرسه — همان «اتاق» با محدودیت‌های مدرسه */
+export interface SchoolClass {
+  id: number;
+  school_id: number;
+  title: string;
+  slug: string;
+  teacher_id: number | null;
+  student_count: number;
+  max_students: number;
+  status: 'active' | 'expired' | 'draft';
+  created_at: string;
+}
+
+/* ವ Forest limit check result */
+export interface LimitCheck {
+  ok: boolean;
+  reason?: string;
+  current?: number;
+  limit?: number;
 }
