@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.NavidClass" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="Theme.NOVARA" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/nc_bg</item>
         <item name="android:statusBarColor">@color/nc_bg</item>
         <item name="android:navigationBarColor">@color/nc_bg</item>

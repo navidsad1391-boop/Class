@@ -4,8 +4,8 @@ import { apiFetch } from '../utils/api';
 
 const DEFAULT_SETTINGS: OrgSettings = {
   id: 1,
-  brand_name: 'نویدکلاس',
-  brand_en: 'NavidClass',
+  brand_name: 'NOVARA',
+  brand_en: 'NOVARA',
   tagline: 'پلتفرم بومی و ایرانی برگزاری کلاس آنلاین، وبینار و جلسات سازمانی',
   logo_url: '',
   accent_color: '#06b6d4',
@@ -13,8 +13,8 @@ const DEFAULT_SETTINGS: OrgSettings = {
   support_phone_1: '۰۹۰۰ ۳۲۲ ۸۳۲۲',
   support_phone_2: '۰۲۱-۹۱۳۰۱۲۹۷',
   support_hours: 'شنبه تا چهارشنبه، ۸ تا ۱۷',
-  support_email: 'support@navidclass.ir',
-  company_name: 'فناوری ارتباطات نویدکلاس',
+  support_email: 'support@novara.ir',
+  company_name: 'فناوری ارتباطات NOVARA',
   company_national_id: '۱۴۰۰۹۸۷۶۵۴۳',
   company_address: 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۶',
   plan_id: 'edu-monthly-100',

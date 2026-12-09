@@ -6,7 +6,7 @@ import { optionalAuth, requireAuth, requireStaff, type AuthedRequest } from '../
 const router = Router();
 
 router.use((req, res, next) => {
-  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const ed = String(req.headers['x-novara-edition'] || '').toLowerCase();
   if ((ed === 'teacher' || ed === 'student') && req.method.toUpperCase() !== 'GET') {
     res.status(403).json({ error: 'تغییر یا خرید اشتراک فقط از طریق نسخه سازنده مجاز است.' });
     return;
@@ -176,7 +176,7 @@ router.post('/checkout', optionalAuth, (req: AuthedRequest, res) => {
       .run(
         invNum,
         req.user?.id || null,
-        String(buyerName || req.user?.name || 'مشتری نویدکلاس').trim(),
+        String(buyerName || req.user?.name || 'مشتری NOVARA').trim(),
         String(buyerEmail || req.user?.email || 'client@example.ir').trim(),
         String(buyerOrg || '').trim(),
         JSON.stringify(items),

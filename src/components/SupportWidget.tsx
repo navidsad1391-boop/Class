@@ -47,7 +47,7 @@ export function SupportWidget() {
             subject: `چت آنلاین: ${msgText.slice(0, 40)}`,
             message: msgText,
             sender_name: user?.name || name || 'بازدیدکننده',
-            sender_email: user?.email || email || 'guest@navidclass.ir',
+            sender_email: user?.email || email || 'guest@novara.ir',
           }),
         }
       );

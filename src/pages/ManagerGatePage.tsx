@@ -23,7 +23,7 @@ export function parseManagerRoomInput(
 
   let candidate = trimmed;
 
-  if (/^navidclass(?:-(?:manager|teacher|creator|student))?:\/\//i.test(candidate)) {
+  if (/^novara(?:-(?:manager|teacher|creator|student))?:\/\//i.test(candidate)) {
     try {
       const u = new URL(candidate);
       const inner = u.searchParams.get('url');
@@ -107,7 +107,7 @@ function saveRecentRooms(list: RecentRoom[]): void {
 }
 
 /**
- * Locked entry screen for the School Manager Android APK (`NavidClass-Manager.apk` / `ir.navidclass.manager`).
+ * Locked entry screen for the School Manager Android APK (`NOVARA-Manager.apk` / `ir.novara.manager`).
  * Manager can ONLY enter their own assigned school classroom (created & licensed by platform Creator).
  * No school creation, no signup, zero free usage.
  */
@@ -159,7 +159,7 @@ export function ManagerGatePage() {
               <Smartphone className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-black text-white leading-tight">NavidClass مدیریت Escuela</h1>
+              <h1 className="text-base font-black text-white leading-tight">NOVARA مدیریت Escuela</h1>
               <p className="text-[11px] text-cyan-300 font-semibold">
                 نسخه اختصاصی مدیریت Escuela{appVer ? ` • v${appVer}` : ''}
               </p>

@@ -35,7 +35,7 @@ function saveRecent(list: RecentRoom[]): void {
 }
 
 /**
- * Locked entry screen for the Student Android APK (`NavidClass-Student.apk` / `ir.navidclass.student`).
+ * Locked entry screen for the Student Android APK (`NOVARA-Student.apk` / `ir.novara.student`).
  * Zero room creation, zero signup, zero dashboard, zero teacher login: students enter ONLY their
  * teacher's classroom link/code. Mic, camera, whiteboard, and full Android `MediaProjection` screen
  * sharing activate ONLY when the teacher grants permission inside the live room (and stop immediately if revoked).
@@ -92,7 +92,7 @@ export function StudentGatePage() {
               <GraduationCap className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-black text-white leading-tight">NavidClass دانش‌آموز</h1>
+              <h1 className="text-base font-black text-white leading-tight">NOVARA دانش‌آموز</h1>
               <p className="text-[11px] text-emerald-300 font-semibold">
                 نسخه شرکت در کلاس{appVer ? ` • v${appVer}` : ''}
               </p>

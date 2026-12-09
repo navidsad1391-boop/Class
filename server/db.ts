@@ -15,7 +15,7 @@ for (const dir of [DATA_DIR, UPLOADS_DIR, RECORDINGS_DIR, FILES_DIR, ASSIGNMENTS
   fs.mkdirSync(dir, { recursive: true });
 }
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'navidclass.sqlite'));
+export const db = new DatabaseSync(path.join(DATA_DIR, 'novara.sqlite'));
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -41,8 +41,8 @@ export function initDatabase() {
 
     CREATE TABLE IF NOT EXISTS org_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      brand_name TEXT NOT NULL DEFAULT 'نویدکلاس',
-      brand_en TEXT NOT NULL DEFAULT 'NavidClass',
+      brand_name TEXT NOT NULL DEFAULT 'NOVARA',
+      brand_en TEXT NOT NULL DEFAULT 'NOVARA',
       tagline TEXT NOT NULL DEFAULT 'پلتفرم بومی و ایرانی برگزاری کلاس آنلاین، وبینار و جلسات سازمانی',
       logo_url TEXT DEFAULT '',
       accent_color TEXT NOT NULL DEFAULT '#06b6d4',
@@ -50,8 +50,8 @@ export function initDatabase() {
       support_phone_1 TEXT DEFAULT '۰۹۰۰ ۳۲۲ ۸۳۲۲',
       support_phone_2 TEXT DEFAULT '۰۲۱-۹۱۳۰۱۲۹۷',
       support_hours TEXT DEFAULT 'شنبه تا چهارشنبه، ۸ تا ۱۷',
-      support_email TEXT DEFAULT 'support@navidclass.ir',
-      company_name TEXT DEFAULT 'فناوری ارتباطات نویدکلاس',
+      support_email TEXT DEFAULT 'support@novara.ir',
+      company_name TEXT DEFAULT 'فناوری ارتباطات NOVARA',
       company_national_id TEXT DEFAULT '۱۴۰۰۹۸۷۶۵۴۳',
       company_address TEXT DEFAULT 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۶',
       -- active subscription state
@@ -510,7 +510,7 @@ function writeSampleSlideAssets() {
          <text x="1120" y="${366 + idx * 72}" text-anchor="end" font-family="Vazirmatn, Tahoma, sans-serif" font-size="24" fill="#e2e8f0">${b}</text>`
     )
     .join('\n')}
-  <text x="130" y="618" text-anchor="start" font-family="Vazirmatn, Tahoma, sans-serif" font-size="18" fill="#94a3b8">NavidClass Presentation</text>
+  <text x="130" y="618" text-anchor="start" font-family="Vazirmatn, Tahoma, sans-serif" font-size="18" fill="#94a3b8">NOVARA Presentation</text>
 </svg>`;
       fs.writeFileSync(p, svg, 'utf8');
     }
@@ -531,9 +531,9 @@ function seedIfEmpty() {
   const insertUser = db.prepare(
     `INSERT INTO users (name, email, phone, password_hash, role, avatar_color, bio) VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
-  const adminId = Number(insertUser.run('نوید صادقی', 'admin@navidclass.ir', '09120001122', hash, 'admin', '#06b6d4', 'مدیر و برگزارکننده ارشد پلتفرم نویدکلاس').lastInsertRowid);
-  const teacherId = Number(insertUser.run('استاد سارا احمدی', 'teacher@navidclass.ir', '09120003344', hash, 'operator', '#8b5cf6', 'مدرس برنامه‌نویسی، شبکه و اپراتور ضبط ابری').lastInsertRowid);
-  const studentId = Number(insertUser.run('علی رضایی', 'student@navidclass.ir', '09120005566', hash, 'student', '#10b981', 'دانش‌آموز و شرکت‌کننده فعال دوره‌های آنلاین').lastInsertRowid);
+  const adminId = Number(insertUser.run('نوید صادقی', 'admin@novara.ir', '09120001122', hash, 'admin', '#06b6d4', 'مدیر و برگزارکننده ارشد پلتفرم NOVARA').lastInsertRowid);
+  const teacherId = Number(insertUser.run('استاد سارا احمدی', 'teacher@novara.ir', '09120003344', hash, 'operator', '#8b5cf6', 'مدرس برنامه‌نویسی، شبکه و اپراتور ضبط ابری').lastInsertRowid);
+  const studentId = Number(insertUser.run('علی رضایی', 'student@novara.ir', '09120005566', hash, 'student', '#10b981', 'دانش‌آموز و شرکت‌کننده فعال دوره‌های آنلاین').lastInsertRowid);
 
   // Rooms
   const insertRoom = db.prepare(
@@ -548,13 +548,13 @@ function seedIfEmpty() {
   const insertMember = db.prepare(
     `INSERT INTO room_members (room_id, user_id, email, display_name, room_role) VALUES (?, ?, ?, ?, ?)`
   );
-  insertMember.run(r1, adminId, 'admin@navidclass.ir', 'نوید صادقی', 'host');
-  insertMember.run(r1, teacherId, 'teacher@navidclass.ir', 'استاد سارا احمدی', 'operator');
-  insertMember.run(r1, studentId, 'student@navidclass.ir', 'علی رضایی', 'participant');
-  insertMember.run(r2, teacherId, 'teacher@navidclass.ir', 'استاد سارا احمدی', 'host');
-  insertMember.run(r2, adminId, 'admin@navidclass.ir', 'نوید صادقی', 'operator');
-  insertMember.run(r3, adminId, 'admin@navidclass.ir', 'نوید صادقی', 'host');
-  insertMember.run(r4, teacherId, 'teacher@navidclass.ir', 'استاد سارا احمدی', 'host');
+  insertMember.run(r1, adminId, 'admin@novara.ir', 'نوید صادقی', 'host');
+  insertMember.run(r1, teacherId, 'teacher@novara.ir', 'استاد سارا احمدی', 'operator');
+  insertMember.run(r1, studentId, 'student@novara.ir', 'علی رضایی', 'participant');
+  insertMember.run(r2, teacherId, 'teacher@novara.ir', 'استاد سارا احمدی', 'host');
+  insertMember.run(r2, adminId, 'admin@novara.ir', 'نوید صادقی', 'operator');
+  insertMember.run(r3, adminId, 'admin@novara.ir', 'نوید صادقی', 'host');
+  insertMember.run(r4, teacherId, 'teacher@novara.ir', 'استاد سارا احمدی', 'host');
 
   // Sample attendance
   const insertAtt = db.prepare(
@@ -630,7 +630,7 @@ function seedIfEmpty() {
   );
   const g1 = Number(insertGroup.run('گروه دوره امنیت سایبری', 'تبادل نظر، پرسش و پاسخ و اشتراک منابع آموزشی کلاس امنیت سایبری', '🛡️', adminId, 42).lastInsertRowid);
   const g2 = Number(insertGroup.run('انجمن خوشنویسی و چلیپانویسی', 'ارسال سرمشق‌ها، نقد و بررسی خطوط و هماهنگی آزمون انجمن', '✒️', teacherId, 28).lastInsertRowid);
-  const g3 = Number(insertGroup.run('تیم فنی و زیرساخت نویدکلاس', 'اطلاعیه‌های داخلی سازمان، برنامه‌ریزی وبینارها و پیگیری تسک‌ها', '⚡', adminId, 15).lastInsertRowid);
+  const g3 = Number(insertGroup.run('تیم فنی و زیرساخت NOVARA', 'اطلاعیه‌های داخلی سازمان، برنامه‌ریزی وبینارها و پیگیری تسک‌ها', '⚡', adminId, 15).lastInsertRowid);
 
   // Posts
   const insertPost = db.prepare(
@@ -772,7 +772,7 @@ function seedIfEmpty() {
     'INV-1405-1001',
     adminId,
     'نوید صادقی',
-    'admin@navidclass.ir',
+    'admin@novara.ir',
     'آکادمی فناوری نوید',
     JSON.stringify([{ title: 'ماهانه ۱۰۰ کاربره (سه ماهه - ۵٪ تخفیف)', qty: 1, price: 7980000 }, { title: 'بسته ضبط ابری ۶۰ ساعته', qty: 1, price: 920000 }]),
     8900000,
@@ -787,7 +787,7 @@ function seedIfEmpty() {
     'INV-1405-1002',
     adminId,
     'نوید صادقی',
-    'admin@navidclass.ir',
+    'admin@novara.ir',
     'آکادمی فناوری نوید',
     JSON.stringify([{ title: 'پکیج کامل برندینگ سازمانی (دامنه + iFrame + White-Label)', qty: 1, price: 1590000 }]),
     1590000,
@@ -804,7 +804,7 @@ function seedIfEmpty() {
     'class.navidorg.ir',
     'active',
     'issued',
-    'navidclass-verify=9f31c8b2a04d'
+    'novara-verify=9f31c8b2a04d'
   );
   db.prepare(`INSERT INTO api_keys (name, key_value, scopes) VALUES (?, ?, ?)`).run(
     'اتصال سامانه LMS داخلی',
@@ -821,7 +821,7 @@ function seedIfEmpty() {
   // Tickets
   const t1 = Number(db.prepare(
     `INSERT INTO support_tickets (ticket_number, user_id, sender_name, sender_email, category, subject, priority, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run('TK-4021', adminId, 'نوید صادقی', 'admin@navidclass.ir', 'large_event', 'اطلاع‌رسانی برگزاری وبینار ۱۵۰۰ کاربره هفته آینده', 'high', 'answered').lastInsertRowid);
+  ).run('TK-4021', adminId, 'نوید صادقی', 'admin@novara.ir', 'large_event', 'اطلاع‌رسانی برگزاری وبینار ۱۵۰۰ کاربره هفته آینده', 'high', 'answered').lastInsertRowid);
   db.prepare(`INSERT INTO ticket_messages (ticket_id, sender_name, is_staff, message) VALUES (?, ?, ?, ?)`).run(
     t1,
     'نوید صادقی',
@@ -830,7 +830,7 @@ function seedIfEmpty() {
   );
   db.prepare(`INSERT INTO ticket_messages (ticket_id, sender_name, is_staff, message) VALUES (?, ?, ?, ?)`).run(
     t1,
-    'تیم مهندسی پشتیبانی نویدکلاس',
+    'تیم مهندسی پشتیبانی NOVARA',
     1,
     'سلام و وقت بخیر. درخواست شما ثبت شد و نودهای کمکی برای تاریخ اعلام‌شده رزرو گردید. ضبط ابری 720p نیز روی اتاق فعال است.'
   );

@@ -62,12 +62,12 @@ export function generateShortClassCode(len = 6): string {
 }
 
 export function roomMetaTag(slug: string): string {
-  return `ncm_${sha256Hex(`navidclass_meta_v2:${slug.toLowerCase()}`).slice(0, 18)}`;
+  return `ncm_${sha256Hex(`novara_meta_v2:${slug.toLowerCase()}`).slice(0, 18)}`;
 }
 
 export function roomLiveTag(slug: string, legacyRelayKey?: string): string {
   const key = legacyRelayKey && legacyRelayKey.startsWith('legacy:') ? legacyRelayKey : slug.toLowerCase();
-  return `ncr_${sha256Hex(`navidclass_live_v2:${key}`).slice(0, 18)}`;
+  return `ncr_${sha256Hex(`novara_live_v2:${key}`).slice(0, 18)}`;
 }
 
 // ---- Byte / hex helpers ----
@@ -324,7 +324,7 @@ export async function publishRoomMetaToCloud(
       .catch(() => {});
 
     // 3. MQTT retained message (retain=1) across public WSS brokers in parallel
-    const mqttTopic = `navidclass/v2/m/${tag}`;
+    const mqttTopic = `novara/v2/m/${tag}`;
     for (const broker of MQTT_BROKERS.slice(0, 3)) {
       try {
         const ws = new WebSocket(broker.url, 'mqtt');
@@ -461,7 +461,7 @@ export async function fetchRoomMetaFromCloud(
       }
 
       // 3. MQTT retained message query across EMQX, HiveMQ, Mosquitto
-      const mqttTopic = `navidclass/v2/m/${tag}`;
+      const mqttTopic = `novara/v2/m/${tag}`;
       for (const broker of MQTT_BROKERS.slice(0, 3)) {
         try {
           const ws = new WebSocket(broker.url, 'mqtt');

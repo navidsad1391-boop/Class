@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db.ts';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'navidclass-dev-secret-key-2026-change-in-prod';
+const JWT_SECRET = process.env.JWT_SECRET || 'novara-dev-secret-key-2026-change-in-prod';
 
 export interface AuthUser {
   id: number;

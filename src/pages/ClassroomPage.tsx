@@ -140,7 +140,7 @@ import {
   hasDisplayCaptureApi,
   hasWirelessTvCastApi,
   isCreatorAndroidApp,
-  isInsideNavidClassAndroidApp,
+  isInsideNOVARAAndroidApp,
   isRoomLicenseExpired,
   isStudentOnlyAndroidApp,
   isTeacherOnlyAndroidApp,
@@ -4812,7 +4812,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                   <p className="text-[11px] text-slate-400 text-center leading-5">
                     بدون نیاز به ثبت‌نام یا رمز کاربری وارد کلاس می‌شوید. مدرس هستید؟ تب <button type="button" onClick={() => setEntryMode('teacher')} className="text-violet-400 font-bold hover:underline cursor-pointer">ورود مدرس</button> را بزنید.
                   </p>
-                  {!isInsideNavidClassAndroidApp() && (
+                  {!isInsideNOVARAAndroidApp() && (
                     <div className="pt-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10.5px] text-slate-400 border-t border-white/10">
                       <span>برنامه اختیاری دانش‌آموز (اندروید):</span>
                       <button
@@ -4936,7 +4936,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               </form>
 
               {/* Dual-Mode Teacher Entry Hint: Site (Laptop / Audio-Cam-Board) vs Android APK (AnyDesk-style Screen Share) */}
-              {isInsideNavidClassAndroidApp() ? (
+              {isInsideNOVARAAndroidApp() ? (
                 <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-[11px] text-emerald-200 font-bold flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
                   <span>
@@ -5098,7 +5098,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
               <span className="hidden md:inline-block text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">
                 {roomTypeLabel(roomType)}
               </span>
-              {isInsideNavidClassAndroidApp() && (
+              {isInsideNOVARAAndroidApp() && (
                 <span
                   title={
                     creatorApp

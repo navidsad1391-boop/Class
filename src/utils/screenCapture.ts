@@ -45,26 +45,26 @@ interface NativeAndroidBridge {
 
 export type AndroidAppEdition = 'creator' | 'teacher' | 'student' | 'manager' | null;
 
-export const ANDROID_CREATOR_PACKAGE = 'ir.navidclass.creator';
-export const ANDROID_TEACHER_PACKAGE = 'ir.navidclass.teacher';
-export const ANDROID_STUDENT_PACKAGE = 'ir.navidclass.student';
-export const ANDROID_MANAGER_PACKAGE = 'ir.navidclass.manager';
+export const ANDROID_CREATOR_PACKAGE = 'ir.novara.creator';
+export const ANDROID_TEACHER_PACKAGE = 'ir.novara.teacher';
+export const ANDROID_STUDENT_PACKAGE = 'ir.novara.student';
+export const ANDROID_MANAGER_PACKAGE = 'ir.novara.manager';
 /** Default package targeted from teacher classroom pages (always the locked Teacher edition). */
 export const ANDROID_APP_PACKAGE = ANDROID_TEACHER_PACKAGE;
 
 export const ANDROID_CREATOR_APK_DOWNLOAD_URL =
-  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Creator.apk';
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NOVARA-Creator.apk';
 export const ANDROID_TEACHER_APK_DOWNLOAD_URL =
-  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Teacher.apk';
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NOVARA-Teacher.apk';
 export const ANDROID_STUDENT_APK_DOWNLOAD_URL =
-  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NavidClass-Student.apk';
+  'https://github.com/navidsad1391-boop/Class/releases/latest/download/NOVARA-Student.apk';
 /** Default APK link shown inside teacher classroom pages (locked Teacher edition, never Creator). */
 export const ANDROID_APK_DOWNLOAD_URL = ANDROID_TEACHER_APK_DOWNLOAD_URL;
 export const ANDROID_RELEASES_URL = 'https://github.com/navidsad1391-boop/Class/releases';
 export const ANDROID_APP_SOURCE_URL = 'https://github.com/navidsad1391-boop/Class/tree/main/android-app';
 
-/** True when currently opened inside any NavidClass Android APK (creator, teacher, or student). */
-export function isInsideNavidClassAndroidApp(): boolean {
+/** True when currently opened inside any NOVARA Android APK (creator, teacher, or student). */
+export function isInsideNOVARAAndroidApp(): boolean {
   return hasAndroidMediaProjectionBridge();
 }
 
@@ -73,7 +73,7 @@ export function getAndroidAppEdition(): AndroidAppEdition {
   if (typeof window !== 'undefined') {
     const w = window as BridgeWindow;
     try {
-      const raw = (w.NavidClassAndroid?.getAppEdition?.() || w.AndroidBridge?.getAppEdition?.() || '')
+      const raw = (w.NOVARAAndroid?.getAppEdition?.() || w.AndroidBridge?.getAppEdition?.() || '')
         .toString()
         .trim()
         .toLowerCase();
@@ -83,27 +83,27 @@ export function getAndroidAppEdition(): AndroidAppEdition {
     }
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const m = ua.match(/NavidClassEdition\/(creator|teacher|student)\b/i);
+  const m = ua.match(/NOVARAEdition\/(creator|teacher|student)\b/i);
   if (m) return m[1].toLowerCase() as 'creator' | 'teacher' | 'student';
   return null;
 }
 
-/** True ONLY inside the locked Teacher Android APK (`ir.navidclass.teacher` — classroom-only, no free use). */
+/** True ONLY inside the locked Teacher Android APK (`ir.novara.teacher` — classroom-only, no free use). */
 export function isTeacherOnlyAndroidApp(): boolean {
   return getAndroidAppEdition() === 'teacher';
 }
 
-/** True ONLY inside the locked Student Android APK (`ir.navidclass.student` — guest join, share only when teacher allows). */
+/** True ONLY inside the locked Student Android APK (`ir.novara.student` — guest join, share only when teacher allows). */
 export function isStudentOnlyAndroidApp(): boolean {
   return getAndroidAppEdition() === 'student';
 }
 
-/** True ONLY inside the Creator/Admin Android APK (`ir.navidclass.creator` — full dashboard + room creation). */
+/** True ONLY inside the Creator/Admin Android APK (`ir.novara.creator` — full dashboard + room creation). */
 export function isCreatorAndroidApp(): boolean {
   return getAndroidAppEdition() === 'creator';
 }
 
-/** True ONLY inside the locked School Manager Android APK (`ir.navidclass.manager` — own school dashboard only). */
+/** True ONLY inside the locked School Manager Android APK (`ir.novara.manager` — own school dashboard only). */
 export function isManagerOnlyAndroidApp(): boolean {
   return getAndroidAppEdition() === 'manager';
 }
@@ -113,12 +113,12 @@ export function getAndroidAppVersion(): string | null {
   if (typeof window === 'undefined') return null;
   const w = window as BridgeWindow;
   try {
-    const v = w.NavidClassAndroid?.getAppVersion?.() || w.AndroidBridge?.getAppVersion?.();
+    const v = w.NOVARAAndroid?.getAppVersion?.() || w.AndroidBridge?.getAppVersion?.();
     if (v && typeof v === 'string') return v;
   } catch {
     // ignore
   }
-  const m = (typeof navigator !== 'undefined' ? navigator.userAgent : '').match(/NavidClassAndroid\/([0-9.]+)/);
+  const m = (typeof navigator !== 'undefined' ? navigator.userAgent : '').match(/NOVARAAndroid\/([0-9.]+)/);
   return m ? m[1] : null;
 }
 
@@ -142,7 +142,7 @@ function sanitizeRoomUrlForDeepLink(rawUrl: string): string {
 
 /**
  * Build an Android deep link opening the exact classroom URL straight inside the installed
- * NavidClass APK (`ir.navidclass.teacher` by default, or `ir.navidclass.creator` for owner).
+ * NOVARA APK (`ir.novara.teacher` by default, or `ir.novara.creator` for owner).
  */
 export function buildAndroidAppDeepLink(
   roomUrl: string,
@@ -164,10 +164,10 @@ export function buildAndroidAppDeepLink(
         : ANDROID_TEACHER_PACKAGE;
   const scheme =
     edition === 'creator'
-      ? 'navidclass-creator'
+      ? 'novara-creator'
       : edition === 'student'
-        ? 'navidclass-student'
-        : 'navidclass-teacher';
+        ? 'novara-student'
+        : 'novara-teacher';
   const defaultFallback =
     edition === 'creator'
       ? ANDROID_CREATOR_APK_DOWNLOAD_URL
@@ -183,7 +183,7 @@ export function buildAndroidAppDeepLink(
   };
 }
 
-/** Launch the current classroom inside the installed NavidClass Android APK (teacher, student, or creator). */
+/** Launch the current classroom inside the installed NOVARA Android APK (teacher, student, or creator). */
 export function openCurrentRoomInAndroidApp(
   roomUrl?: string,
   edition: 'teacher' | 'creator' | 'student' = 'teacher'
@@ -239,7 +239,7 @@ export function isRoomLicenseExpired(expiresAt?: string | null, nowMs = Date.now
 }
 
 type BridgeWindow = Window & {
-  NavidClassAndroid?: NativeAndroidBridge;
+  NOVARAAndroid?: NativeAndroidBridge;
   AndroidBridge?: NativeAndroidBridge;
   Capacitor?: {
     Plugins?: {
@@ -381,7 +381,7 @@ export function hasAndroidMediaProjectionBridge(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as BridgeWindow;
   return Boolean(
-    typeof w.NavidClassAndroid?.requestScreenCapture === 'function' ||
+    typeof w.NOVARAAndroid?.requestScreenCapture === 'function' ||
       typeof w.AndroidBridge?.requestScreenCapture === 'function' ||
       typeof w.Capacitor?.Plugins?.ScreenCapture?.requestScreenCapture === 'function'
   );
@@ -545,7 +545,7 @@ function classifyCaptureError(err: unknown, triedAudio: boolean): ScreenCaptureR
 }
 
 /**
- * Trigger the native Android MediaProjection dialog when loaded inside the NavidClass Android APK/WebView wrapper,
+ * Trigger the native Android MediaProjection dialog when loaded inside the NOVARA Android APK/WebView wrapper,
  * then automatically call getDisplayMedia() once Android grants MediaProjection if the bridge doesn't return a stream directly.
  */
 async function tryAndroidMediaProjectionBridge(
@@ -554,7 +554,7 @@ async function tryAndroidMediaProjectionBridge(
 ): Promise<ScreenCaptureResult | null> {
   if (typeof window === 'undefined') return null;
   const w = window as BridgeWindow;
-  const bridge = w.NavidClassAndroid || w.AndroidBridge;
+  const bridge = w.NOVARAAndroid || w.AndroidBridge;
   const capPlugin = w.Capacitor?.Plugins?.ScreenCapture;
 
   if (typeof bridge?.requestScreenCapture === 'function') {
@@ -763,7 +763,7 @@ export function notifyAndroidBridgeStop(): void {
   if (typeof window === 'undefined') return;
   const w = window as BridgeWindow;
   try {
-    w.NavidClassAndroid?.stopScreenCapture?.();
+    w.NOVARAAndroid?.stopScreenCapture?.();
     w.AndroidBridge?.stopScreenCapture?.();
   } catch {
     // ignore
@@ -776,8 +776,8 @@ export function openAndroidWirelessDisplayIntent(): { ok: boolean; message: stri
     return { ok: false, message: 'محیط مرورگر در دسترس نیست.' };
   }
   const w = window as BridgeWindow;
-  if (typeof w.NavidClassAndroid?.openCastSettings === 'function') {
-    w.NavidClassAndroid.openCastSettings();
+  if (typeof w.NOVARAAndroid?.openCastSettings === 'function') {
+    w.NOVARAAndroid.openCastSettings();
     return { ok: true, message: 'تنظیمات ارسال بی‌سیم صفحه (Cast / Smart View) باز شد.' };
   }
   const plat = detectDevicePlatform();

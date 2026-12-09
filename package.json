@@ -1,9 +1,9 @@
 {
-  "name": "navidclass-platform",
+  "name": "novara-platform",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "نویدکلاس — پلتفرم بومی برگزاری کلاس آنلاین، وبینار، ویدیوکنفرانس، ضبط ابری، آزمون، دوره‌ها و فضای کار سازمانی",
+  "description": "NOVARA — پلتفرم بومی برگزاری کلاس آنلاین، وبینار، ویدیوکنفرانس، ضبط ابری، آزمون، دوره‌ها و فضای کار سازمانی",
   "scripts": {
     "dev": "concurrently -n API,WEB -c cyan,green \"tsx watch --no-warnings server/index.ts\" \"vite --host 0.0.0.0\"",
     "dev:server": "tsx watch --no-warnings server/index.ts",

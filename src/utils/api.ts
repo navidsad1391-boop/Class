@@ -142,7 +142,7 @@ export async function apiFetch<T = unknown>(
   const headers = new Headers(options.headers || {});
   const appEdition = getAndroidAppEdition();
   if (appEdition === 'teacher' || appEdition === 'student') {
-    headers.set('X-NavidClass-Edition', appEdition);
+    headers.set('X-NOVARA-Edition', appEdition);
   }
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);

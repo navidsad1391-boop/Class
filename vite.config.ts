@@ -11,7 +11,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     {
-      name: 'navidclass-client-html-dev',
+      name: 'novara-client-html-dev',
       configureServer(server) {
         server.middlewares.use((req, _res, next) => {
           if (req.url === '/' || req.url === '/index.html') {

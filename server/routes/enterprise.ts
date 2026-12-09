@@ -62,8 +62,8 @@ router.put('/branding', requireStaff, (req, res) => {
       updated_at = datetime('now')
      WHERE id = 1`
   ).run(
-    brand_name !== undefined ? String(brand_name).trim() || 'نویدکلاس' : String(s.brand_name ?? 'نویدکلاس'),
-    brand_en !== undefined ? String(brand_en).trim() || 'NavidClass' : String(s.brand_en ?? 'NavidClass'),
+    brand_name !== undefined ? String(brand_name).trim() || 'NOVARA' : String(s.brand_name ?? 'NOVARA'),
+    brand_en !== undefined ? String(brand_en).trim() || 'NOVARA' : String(s.brand_en ?? 'NOVARA'),
     tagline !== undefined ? String(tagline).trim() : String(s.tagline ?? ''),
     logo_url !== undefined ? String(logo_url).trim() : String(s.logo_url ?? ''),
     accent_color !== undefined ? String(accent_color).trim() : String(s.accent_color ?? '#06b6d4'),
@@ -109,7 +109,7 @@ router.post('/domains', requireStaff, (req, res) => {
     res.status(409).json({ error: 'این دامنه قبلاً ثبت شده است.' });
     return;
   }
-  const txt = `navidclass-verify=${crypto.randomBytes(6).toString('hex')}`;
+  const txt = `novara-verify=${crypto.randomBytes(6).toString('hex')}`;
   const id = Number(
     db.prepare('INSERT INTO custom_domains (domain, txt_record) VALUES (?, ?)').run(domain, txt).lastInsertRowid
   );

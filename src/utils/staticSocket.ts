@@ -919,7 +919,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
   let slide: SlideState = {
     mode: 'builtin',
     fileUrl: '',
-    fileName: 'اسلایدهای خوش‌آمدگویی نویدکلاس',
+    fileName: 'اسلایدهای خوش‌آمدگویی NOVARA',
     fileMime: '',
     page: 1,
     totalPages: 4,
@@ -2448,7 +2448,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
     const liveTag = roomLiveTag(r.slug, r.relay_key);
     if (transportsStartedForTag === liveTag) return;
     transportsStartedForTag = liveTag;
-    const mqttTopic = `navidclass/v2/r/${liveTag}`;
+    const mqttTopic = `novara/v2/r/${liveTag}`;
 
     // 1. Instant same-browser BroadcastChannel (0ms)
     if (typeof BroadcastChannel !== 'undefined') {
@@ -2475,7 +2475,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
           try {
             const tRoom = joinRoom(
               {
-                appId: 'navidclass_p2p_v2',
+                appId: 'novara_p2p_v2',
                 rtcConfig: rtcCfg || {
                   iceServers: [
                     { urls: 'stun:stun.l.google.com:19302' },

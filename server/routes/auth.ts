@@ -10,7 +10,7 @@ function rejectLockedEdition(
   req: { headers: Record<string, unknown> },
   res: { status: (c: number) => { json: (b: unknown) => void } }
 ): boolean {
-  const ed = String(req.headers['x-navidclass-edition'] || '').toLowerCase();
+  const ed = String(req.headers['x-novara-edition'] || '').toLowerCase();
   if (ed === 'teacher' || ed === 'student') {
     res.status(403).json({
       error:

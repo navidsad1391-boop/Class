@@ -14,7 +14,7 @@ interface RecentRoom {
 
 /**
  * Extract a safe internal classroom route (`/c/<slug>` or `/room/<slug>` + query params like `?p=...`)
- * from any room link, deep link (`navidclass-teacher://open?url=...`), or short room code typed by the teacher.
+ * from any room link, deep link (`novara-teacher://open?url=...`), or short room code typed by the teacher.
  */
 export function parseTeacherRoomInput(
   rawInput: string,
@@ -27,8 +27,8 @@ export function parseTeacherRoomInput(
 
   let candidate = trimmed;
 
-  // Unwrap deep-link query param (`navidclass-teacher://open?url=...` / `navidclass-student://open?url=...`)
-  if (/^navidclass(?:-(?:teacher|creator|student))?:\/\//i.test(candidate)) {
+  // Unwrap deep-link query param (`novara-teacher://open?url=...` / `novara-student://open?url=...`)
+  if (/^novara(?:-(?:teacher|creator|student))?:\/\//i.test(candidate)) {
     try {
       const u = new URL(candidate);
       const inner = u.searchParams.get('url');
@@ -115,7 +115,7 @@ function saveRecentRooms(list: RecentRoom[]): void {
 }
 
 /**
- * Locked entry screen for the Teacher Android APK (`NavidClass-Teacher.apk` / `ir.navidclass.teacher`).
+ * Locked entry screen for the Teacher Android APK (`NOVARA-Teacher.apk` / `ir.novara.teacher`).
  * Zero room creation, zero signup, zero dashboard, zero demo/free usage: teachers can ONLY enter
  * a specific classroom assigned & licensed by the platform Creator (using room link/code + dedicated credentials).
  */
@@ -167,7 +167,7 @@ export function TeacherGatePage() {
               <Smartphone className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-black text-white leading-tight">NavidClass مدرس</h1>
+              <h1 className="text-base font-black text-white leading-tight">NOVARA مدرس</h1>
               <p className="text-[11px] text-violet-300 font-semibold">
                 نسخه اختصاصی برگزاری کلاس{appVer ? ` • v${appVer}` : ''}
               </p>

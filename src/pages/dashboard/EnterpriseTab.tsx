@@ -297,7 +297,7 @@ export function EnterpriseTab() {
                   </div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-black/30 font-mono text-[11px] space-y-1" dir="ltr">
-                  <div>CNAME → edge.navidclass.ir</div>
+                  <div>CNAME → edge.novara.ir</div>
                   <div>TXT   → {d.txt_record}</div>
                 </div>
               </div>

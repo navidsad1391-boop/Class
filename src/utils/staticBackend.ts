@@ -5,7 +5,7 @@ import { decodeRoomConfig, encodeRoomConfig, type EncodedRoomConfig } from './ro
 import { fetchRoomMetaFromCloud, generateShortClassCode, publishRoomMetaToCloud } from './cloudRoomStore';
 import { isRoomLicenseExpired, isStudentOnlyAndroidApp, isTeacherOnlyAndroidApp } from './screenCapture';
 
-const STORAGE_KEY = 'navidclass_static_db_v1';
+const STORAGE_KEY = 'novara_static_db_v1';
 const SEEDED_DEMO_SLUGS = new Set(['cyber-security', 'web-webinar', 'tech-meeting', 'calligraphy-live']);
 
 interface StoredUser extends User {
@@ -165,7 +165,7 @@ function buildSeedDB(): StaticDB {
       room_type,
       owner_id: 1,
       owner_name: 'نوید صادقی',
-      school_name: 'آکادمی نویدکلاس',
+      school_name: 'آکادمی NOVARA',
       teacher_name: 'استاد سارا احمدی',
       teacher_username: '',
       allow_guest: 1,
@@ -191,8 +191,8 @@ function buildSeedDB(): StaticDB {
     nextId: 100,
     org: {
       id: 1,
-      brand_name: 'نویدکلاس',
-      brand_en: 'NavidClass',
+      brand_name: 'NOVARA',
+      brand_en: 'NOVARA',
       tagline: 'پلتفرم بومی کلاس آنلاین، وبینار و ویدیو کنفرانس',
       logo_url: '',
       accent_color: '#06b6d4',
@@ -200,8 +200,8 @@ function buildSeedDB(): StaticDB {
       support_phone_1: '021-91001234',
       support_phone_2: '021-91005678',
       support_hours: 'شنبه تا چهارشنبه ۸ الی ۱۷',
-      support_email: 'support@navidclass.ir',
-      company_name: 'فناوری آموزش هوشمند نویدکلاس',
+      support_email: 'support@novara.ir',
+      company_name: 'فناوری آموزش هوشمند NOVARA',
       company_national_id: '14009876543',
       company_address: 'تهران، ناحیه نوآوری، برج فناوری، طبقه ۴',
       plan_id: 'edu-monthly-5000',
@@ -220,11 +220,11 @@ function buildSeedDB(): StaticDB {
       addon_exam: 1,
     },
     users: [
-      mkUser(1, 'نوید صادقی', 'admin@navidclass.ir', 'admin', '#06b6d4'),
-      mkUser(2, 'استاد سارا احمدی', 'teacher@navidclass.ir', 'operator', '#8b5cf6'),
-      mkUser(3, 'علی رضایی', 'student@navidclass.ir', 'student', '#10b981'),
-      mkUser(4, 'سازنده محترم', 'creator@navidclass.ir', 'creator', '#f59e0b'),
-      mkUser(5, 'مدیر مدرسه نمونة', 'manager@navidclass.ir', 'school_manager', '#ec4899'),
+      mkUser(1, 'نوید صادقی', 'admin@novara.ir', 'admin', '#06b6d4'),
+      mkUser(2, 'استاد سارا احمدی', 'teacher@novara.ir', 'operator', '#8b5cf6'),
+      mkUser(3, 'علی رضایی', 'student@novara.ir', 'student', '#10b981'),
+      mkUser(4, 'سازنده محترم', 'creator@novara.ir', 'creator', '#f59e0b'),
+      mkUser(5, 'مدیر مدرسه نمونة', 'manager@novara.ir', 'school_manager', '#ec4899'),
     ],
     rooms: [
       makeSeedRoom(1, 'cyber-security', 'کارگاه جامع امنیت سایبری', 'آموزش عملی امنیت وب و شبکه به همراه تخته هوشمند', 'class', 4),
@@ -233,8 +233,8 @@ function buildSeedDB(): StaticDB {
       makeSeedRoom(4, 'calligraphy-live', 'کلاس زنده خوشنویسی و هنر', 'تمرین عملی روی تخته سفید هوشمند و اشتراک دوربین گوشی', 'class', 4),
     ],
     members: [
-      { id: 1, room_id: 1, user_id: 2, email: 'teacher@navidclass.ir', display_name: 'استاد سارا احمدی', room_role: 'operator' },
-      { id: 2, room_id: 1, user_id: 3, email: 'student@navidclass.ir', display_name: 'علی رضایی', room_role: 'participant' },
+      { id: 1, room_id: 1, user_id: 2, email: 'teacher@novara.ir', display_name: 'استاد سارا احمدی', room_role: 'operator' },
+      { id: 2, room_id: 1, user_id: 3, email: 'student@novara.ir', display_name: 'علی رضایی', room_role: 'participant' },
     ],
     attendance: [],
     files: [],
@@ -282,7 +282,7 @@ function buildSeedDB(): StaticDB {
     schools: [
       {
         id: 1,
-        name: 'مدرسه نمونه نویدکلاس',
+        name: 'مدرسه نمونه NOVARA',
         slug: 'demo-school',
         owner_id: 4,
         package_id: 2,
@@ -321,8 +321,8 @@ function buildSeedDB(): StaticDB {
         id: 1,
         invoice_number: 'NC-1405-1001',
         buyer_name: 'نوید صادقی',
-        buyer_email: 'admin@navidclass.ir',
-        buyer_org: 'آکادمی نویدکلاس',
+        buyer_email: 'admin@novara.ir',
+        buyer_org: 'آکادمی NOVARA',
         items: [{ title: 'پکیج ماهانه ۱۰۰ کاربره (۳ ماهه)', qty: 1, price: 7980000 }],
         subtotal: 8400000,
         discount_amount: 420000,
@@ -380,7 +380,7 @@ function buildSeedDB(): StaticDB {
       { id: 2, name: 'پرسش و پاسخ درسی', description: 'گفتگو بین مدرسین و دانش‌آموزان', members_count: 28, posts_count: 0 },
     ],
     posts: [
-      { id: 1, group_id: 1, author_id: 1, author_name: 'نوید صادقی', author_role: 'admin', author_color: '#06b6d4', content: 'به فضای ارتباطی نویدکلاس خوش آمدید! لینک اختصاصی هر کلاس از صفحه اول قابل ساخت و اشتراک‌گذاری است.', likes: 5, liked_by: [], pinned: 1, comments_count: 0, created_at: nowIso() },
+      { id: 1, group_id: 1, author_id: 1, author_name: 'نوید صادقی', author_role: 'admin', author_color: '#06b6d4', content: 'به فضای ارتباطی NOVARA خوش آمدید! لینک اختصاصی هر کلاس از صفحه اول قابل ساخت و اشتراک‌گذاری است.', likes: 5, liked_by: [], pinned: 1, comments_count: 0, created_at: nowIso() },
     ],
     comments: [],
     tasks: [
@@ -388,7 +388,7 @@ function buildSeedDB(): StaticDB {
       { id: 2, title: 'ارسال لینک اختصاصی کلاس به مدیر مدرسه', description: 'کپی لینک و کد QR از صفحه اول', status: 'in_progress', priority: 'medium', assignee_name: 'نوید صادقی', due_date: 'امروز', tags: ['هماهنگی'], checklist: [{ text: 'ارسال لینک ورود مدرس و دانش‌آموز', done: false }], created_at: nowIso() },
       { id: 3, title: 'بررسی کیفیت صدا و تخته سفید هوشمند', description: 'تست میکروفون و اشتراک صفحه گوشی', status: 'done', priority: 'low', assignee_name: 'نوید صادقی', due_date: 'انجام شد', tags: ['فنی'], checklist: [{ text: 'تست صدا و تصویر', done: true }], created_at: nowIso() },
     ],
-    domains: [{ id: 1, domain: 'class.myschool.ir', cname_target: 'edge.navidclass.ir', dns_verified: 1, ssl_status: 'active', created_at: nowIso() }],
+    domains: [{ id: 1, domain: 'class.myschool.ir', cname_target: 'edge.novara.ir', dns_verified: 1, ssl_status: 'active', created_at: nowIso() }],
     apiKeys: [{ id: 1, name: 'کلید اتصال سامانه مدرسه', key_prefix: 'nc_live_demo', key_value: 'nc_live_demo_849201abcdef', permissions: 'rooms:read,rooms:write', active: 1, created_at: nowIso() }],
     ipRequests: [],
     tickets: [
@@ -405,7 +405,7 @@ function buildSeedDB(): StaticDB {
         created_at: nowIso(),
         messages: [
           { id: 101, sender_name: 'نوید صادقی', is_staff: 0, message: 'چطور لینک اختصاصی برای هر کلاس مدرسه بسازیم؟', created_at: nowIso() },
-          { id: 102, sender_name: 'پشتیبانی نویدکلاس', is_staff: 1, message: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', created_at: nowIso() },
+          { id: 102, sender_name: 'پشتیبانی NOVARA', is_staff: 1, message: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', created_at: nowIso() },
         ],
       },
     ],
@@ -813,7 +813,7 @@ export async function handleStaticApi<T = unknown>(
   storedToken: string | null = null
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
-  const parsed = new URL(rawUrl, 'https://static.navidclass.local');
+  const parsed = new URL(rawUrl, 'https://static.novara.local');
   const p = parsed.pathname;
   const bearer = getBearer(options, storedToken);
   const authUser = verifyLocalUserToken(bearer);
@@ -857,7 +857,7 @@ export async function handleStaticApi<T = unknown>(
 
   // ---- Health & Overview ----
   if (p === '/api/health') {
-    return { ok: true, service: 'navidclass-static', live: { totalOnline: 0, activeRoomsCount: 0, perRoom: {} } } as T;
+    return { ok: true, service: 'novara-static', live: { totalOnline: 0, activeRoomsCount: 0, perRoom: {} } } as T;
   }
 
   if (p === '/api/overview') {
@@ -1050,7 +1050,7 @@ export async function handleStaticApi<T = unknown>(
 
     const teacherAppLocked = isTeacherOnlyAndroidApp();
 
-    // In locked Teacher Android APK (`ir.navidclass.teacher`), forbid free demo rooms without explicit Creator credentials
+    // In locked Teacher Android APK (`ir.novara.teacher`), forbid free demo rooms without explicit Creator credentials
     if (teacherAppLocked && SEEDED_DEMO_SLUGS.has(room!.slug.toLowerCase()) && !(room!.teacher_username && room!.teacher_pass_hash)) {
       fail('استفاده رایگان از کلاس‌های نمونه در نسخه مدرس مجاز نیست. لطفاً لینک و رمز اختصاصی کلاس خود را از سازنده دریافت کنید.');
     }
@@ -1514,10 +1514,10 @@ export async function handleStaticApi<T = unknown>(
     const inv: Invoice = {
       id: ++db.nextId,
       invoice_number: `NC-1405-${1000 + db.nextId}`,
-      buyer_name: String(b.buyerName || authUser?.name || 'کاربر نویدکلاس'),
-      buyer_email: String(b.buyerEmail || authUser?.email || 'user@navidclass.ir'),
+      buyer_name: String(b.buyerName || authUser?.name || 'کاربر NOVARA'),
+      buyer_email: String(b.buyerEmail || authUser?.email || 'user@novara.ir'),
       buyer_org: String(b.buyerOrg || ''),
-      items: [{ title: found?.title || String(b.title || 'سرویس نویدکلاس'), qty: 1, price: subtotal }],
+      items: [{ title: found?.title || String(b.title || 'سرویس NOVARA'), qty: 1, price: subtotal }],
       subtotal,
       discount_amount: discount,
       coupon_code: c?.code || '',
@@ -1925,7 +1925,7 @@ export async function handleStaticApi<T = unknown>(
   if (p === '/api/enterprise/domains' && method === 'GET') return { domains: db.domains } as T;
   if (p === '/api/enterprise/domains' && method === 'POST') {
     const b = parseJsonBody(options);
-    const d = { id: ++db.nextId, domain: String(b.domain || ''), cname_target: 'edge.navidclass.ir', dns_verified: 0, ssl_status: 'pending', created_at: nowIso() };
+    const d = { id: ++db.nextId, domain: String(b.domain || ''), cname_target: 'edge.novara.ir', dns_verified: 0, ssl_status: 'pending', created_at: nowIso() };
     db.domains.unshift(d);
     saveDB(db);
     return { domain: d } as T;

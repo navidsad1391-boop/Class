@@ -8,15 +8,15 @@ import { useBranding } from '../context/BrandingContext';
 import { useToast } from '../context/ToastContext';
 
 const DEMO_ACCOUNTS = [
-  { label: 'مدیر / برگزارکننده', name: 'نوید صادقی', email: 'admin@navidclass.ir', icon: ShieldCheck, color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
-  { label: 'مدرس / اپراتور', name: 'استاد سارا احمدی', email: 'teacher@navidclass.ir', icon: GraduationCap, color: 'text-violet-400 border-violet-500/30 bg-violet-500/10' },
-  { label: 'دانش‌آموز / کاربر', name: 'علی رضایی', email: 'student@navidclass.ir', icon: UserIcon, color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
+  { label: 'مدیر / برگزارکننده', name: 'نوید صادقی', email: 'admin@novara.ir', icon: ShieldCheck, color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
+  { label: 'مدرس / اپراتور', name: 'استاد سارا احمدی', email: 'teacher@novara.ir', icon: GraduationCap, color: 'text-violet-400 border-violet-500/30 bg-violet-500/10' },
+  { label: 'دانش‌آموز / کاربر', name: 'علی رضایی', email: 'student@novara.ir', icon: UserIcon, color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
 ];
 
 export function AuthPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('admin@navidclass.ir');
+  const [email, setEmail] = useState('admin@novara.ir');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('123456');
   const [role, setRole] = useState<'student' | 'operator'>('student');
@@ -156,7 +156,7 @@ export function AuthPage() {
                 required
                 type={mode === 'login' ? 'text' : 'email'}
                 dir="ltr"
-                placeholder={mode === 'login' ? 'admin یا teacher@navidclass.ir' : 'name@example.com'}
+                placeholder={mode === 'login' ? 'admin یا teacher@novara.ir' : 'name@example.com'}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 outline-none focus:border-cyan-500"

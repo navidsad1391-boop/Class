@@ -22,7 +22,7 @@ router.post('/tickets', optionalAuth, (req: AuthedRequest, res) => {
   }
   const num = `TK-${Math.floor(4100 + Math.random() * 5800)}`;
   const name = String(sender_name || req.user?.name || 'کاربر سایت').trim();
-  const email = String(sender_email || req.user?.email || 'guest@navidclass.ir').trim();
+  const email = String(sender_email || req.user?.email || 'guest@novara.ir').trim();
   const cat = ['technical', 'billing', 'large_event', 'enterprise', 'live_chat'].includes(category) ? category : 'technical';
   const pr = ['low', 'normal', 'high', 'urgent'].includes(priority) ? priority : 'normal';
   const subj = String(subject || (cat === 'live_chat' ? 'گفتگوی آنلاین پشتیبانی' : 'درخواست پشتیبانی')).trim();
