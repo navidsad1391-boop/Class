@@ -97,7 +97,7 @@ jobs:
             NavidClass-Teacher.apk
             NavidClass-Student.apk
 
-      - name: Publish latest GitHub Release (Creator + Teacher + Student APKs)
+      - name: Publish latest GitHub Release (Creator + Manager + Teacher + Student APKs)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -105,21 +105,23 @@ jobs:
           TAG="android-latest"
           TITLE="NavidClass Android Apps v2.1.0 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
           NOTES=$(cat <<'EON'
-          سه نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NavidClass** (نسخه `2.1.0` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
+          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NavidClass** (نسخه `2.1.0` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
 
-          1. **`NavidClass-Creator.apk` (نسخه سازنده / مدیر — `ir.navidclass.creator`):**
+          1. **`NavidClass-Creator.apk` (نسخه سازنده — `ir.navidclass.creator`):**
              مخصوص شما (صاحب سامانه). ساخت و مدیریت کلاس‌ها، صدور نام کاربری و رمز مدرس، تعیین تاریخ انقضای اشتراک، مسدودسازی فوری و اشتراک صفحه.
-          2. **`NavidClass-Teacher.apk` (نسخه مدرس — `ir.navidclass.teacher`):**
+          2. **`NavidClass-Manager.apk` (نسخه مدیر مدرسه — `ir.navidclass.manager`):**
+             پنل مدیریت مدرسه، ساخت و مدیریت کلاس‌ها، نظارت بر دانش‌آموزان و اشتراک.
+          3. **`NavidClass-Teacher.apk` (نسخه مدرس — `ir.navidclass.teacher`):**
              فقط ورود به کلاس اختصاصی با نام کاربری و رمز صادرشده توسط سازنده (بدون ساخت کلاس، بدون ثبت‌نام و بدون استفاده رایگان).
-          3. **`NavidClass-Student.apk` (نسخه دانش‌آموز — `ir.navidclass.student`):**
+          4. **`NavidClass-Student.apk` (نسخه دانش‌آموز — `ir.navidclass.student`):**
              فقط شرکت در کلاس با لینک/کد معلم (بدون ساخت کلاس و بدون ورود مدرس). میکروفون، دوربین، تخته و **اشتراک زنده صفحه گوشی (`MediaProjection`)** فقط در صورت اجازهٔ معلم فعال می‌شوند و با لغو دسترسی، فوراً قطع می‌شوند.
 
           *(فایل `NavidClass-Android.apk` برای سازگاری با لینک قبلی، همان نسخه قفل‌شده مدرس است.)*
           EON
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" NavidClass-Creator.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk --clobber
+            gh release upload "$TAG" NavidClass-Creator.apk NavidClass-Manager.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" NavidClass-Creator.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" NavidClass-Creator.apk NavidClass-Manager.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk --title "$TITLE" --notes "$NOTES" --latest
           fi
