@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "ir.novara.app"
+    namespace = "ir.navidclass.app"
     compileSdk = 35
 
     defaultConfig {
