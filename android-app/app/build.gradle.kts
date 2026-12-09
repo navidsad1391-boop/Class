@@ -15,9 +15,6 @@ android {
         versionName = "2.1.2"
     }
 
-    // Base name for output APK files (e.g. NOVARA-Creator.apk, NOVARA-Manager.apk)
-    archivesBaseName = "NOVARA"
-
     buildFeatures {
         buildConfig = true
     }
