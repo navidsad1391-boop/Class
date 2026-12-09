@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight } from 'lucide-react';
+import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight, UserPlus } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -31,6 +31,10 @@ export function SchoolsTab() {
   const [schoolClasses, setSchoolClasses] = useState<SchoolClass[]>([]);
   const [creatingSchool, setCreatingSchool] = useState(false);
   const [creatingClass, setCreatingClass] = useState(false);
+  const [managers, setManagers] = useState<any[]>([]);
+  const [creatingManager, setCreatingManager] = useState(false);
+
+  const newManager = { name: '', email: '', school_id: '' };
 
   const newSchool = { name: '', slug: '', package_id: '' as string | number };
   const newClass = { title: '', slug: '', teacher_id: '', student_count: '', max_students: '' };
@@ -42,6 +46,12 @@ export function SchoolsTab() {
     ]);
     setSchools(s.schools);
     setPackages(p.packages);
+    if (isCreator || isAdmin) {
+      try {
+        const u = await apiFetch<{ users: any[] }>('/api/users');
+        setManagers(u.users.filter((x) => x.role === 'school_manager'));
+      } catch {}
+    }
     // For school_manager, auto-select their school
     if (isSchoolManager && s.schools[0]) {
       setActiveSchool(s.schools[0]);
@@ -120,6 +130,32 @@ export function SchoolsTab() {
     }
   };
 
+  const createManager = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch<{ user: any }>('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newManager.name,
+          email: newManager.email,
+          role: 'school_manager',
+        }),
+      });
+      setCreatingManager(false);
+      newManager.name = '';
+      newManager.email = '';
+      newManager.school_id = '';
+      toast('حساب مدیر مدرسه با موفقیت ایجاد شد!', 'success');
+      // Refresh managers list
+      try {
+        const u = await apiFetch<{ users: any[] }>('/api/users');
+        setManagers(u.users.filter((x) => x.role === 'school_manager'));
+      } catch {}
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  };
+
   const deleteSchool = async (id: number) => {
     if (!confirm('آیا از حذف این مدرسه و تمام کلاس‌های آن اطمینان دارید؟')) return;
     try {
@@ -184,6 +220,48 @@ export function SchoolsTab() {
               </div>
             </form>
           )}
+        </div>
+      )}
+
+      {/* Create school manager account */}
+      {isCreator && (
+        <div className="p-5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1222]/90 space-y-4">
+          <h2 className="font-extrabold text-sm flex items-center gap-2"><UserPlus className="w-4 h-4 text-violet-500" /> ساخت حساب مدیر مدرسه</h2>
+          {!creatingManager ? (
+            <button onClick={() => setCreatingManager(true)} className="px-4 py-2 rounded-xl bg-violet-600 text-white font-bold flex items-center gap-2 cursor-pointer">
+              <Plus className="w-3.5 h-3.5" /> افزودن مدیر مدرسه
+            </button>
+          ) : (
+            <form onSubmit={createManager} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input required placeholder="نام و نام خانوادگی" value={newManager.name} onChange={(e) => { newManager.name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required dir="ltr" type="email" placeholder="ایمیل (مثلاً manager@school.ir)" value={newManager.email} onChange={(e) => { newManager.email = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <select required value={newManager.school_id} onChange={(e) => { newManager.school_id = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
+                <option value="">انتخاب مدرسه (اختیاری)</option>
+                {schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <div className="col-span-3">
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت حساب مدیر</button>
+                <button type="button" onClick={() => setCreatingManager(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
+              </div>
+            </form>
+          )}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white/30">
+            <h3 className="font-bold text-sm mb-2">مدیران مدرسه موجود</h3>
+            <div className="space-y-2">
+              {managers.map((m) => (
+                <div key={m.id} className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-white/5">
+                  <div>
+                    <div className="font-bold text-sm">{m.name}</div>
+                    <div className="text-xs text-slate-500" dir="ltr">{m.email}</div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-400">مدیر مدرسه</span>
+                </div>
+              ))}
+              {managers.length === 0 && (
+                <div className="text-xs text-slate-400 text-center py-2">هنوز مدیری ثبت نشده است.</div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
