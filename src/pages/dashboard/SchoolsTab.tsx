@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight, UserPlus, Wallet, Clock, Package, AlertTriangle, Monitor, Layout } from 'lucide-react';
+import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight, UserPlus, Wallet, Clock, Package, AlertTriangle, Monitor, Layout, X } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -29,7 +29,7 @@ export function SchoolsTab() {
   const [packages, setPackages] = useState<PackageRow[]>([]);
   const [activeSchool, setActiveSchool] = useState<SchoolType | null>(null);
   const [schoolClasses, setSchoolClasses] = useState<SchoolClass[]>([]);
-  const [creatingSchool, setCreatingSchool] = useState(false);
+  const [schoolModalOpen, setSchoolModalOpen] = useState(false);
   const [creatingClass, setCreatingClass] = useState(false);
   const [managers, setManagers] = useState<any[]>([]);
   const [creatingManager, setCreatingManager] = useState(false);
@@ -90,8 +90,8 @@ export function SchoolsTab() {
           manager_password: newSchool.manager_password,
         }),
       });
-      setCreatingSchool(false);
-      setNewSchool({ name: '', slug: '', max_classes: '', max_students: '', manager_name: '', manager_login: '', manager_password: '' });
+      setSchoolModalOpen(false);
+      setNewSchool({ name: '', slug: '', max_classes: '0', max_students: '0', manager_name: '', manager_login: '', manager_password: '' });
       toast('مدرسه با موفقیت ایجاد شد! لینک ورود به مدیر escola ارسال شود.', 'success');
       load();
       setActiveSchool(res.school);
@@ -281,25 +281,9 @@ export function SchoolsTab() {
           <p className="text-[11px] text-slate-500">
             سازنده Escola می‌سازد و credenzای ورود مدیر escola (نام کاربری و رمز) را تعیین می‌کند. مدیر escola بعداً کلاس بسازد.
           </p>
-          {!creatingSchool ? (
-            <button onClick={() => setCreatingSchool(true)} className="px-4 py-2 rounded-xl bg-cyan-500 text-white font-bold flex items-center gap-2 cursor-pointer">
-              <Plus className="w-3.5 h-3.5" /> افزودن مدرسه
-            </button>
-          ) : (
-            <form onSubmit={createSchool} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input required placeholder="نام مدرسه" value={newSchool.name} onChange={(e) => setNewSchool((prev) => ({ ...prev, name: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="شناسه کوتاه (slug)" value={newSchool.slug} onChange={(e) => setNewSchool((prev) => ({ ...prev, slug: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-              <input type="number" min={1} required placeholder="تعداد کلاس مجاز" value={newSchool.max_classes} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_classes: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input type="number" min={1} required placeholder="تعداد کل دانش‌آموز مدرسه" value={newSchool.max_students} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_students: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required placeholder="نام مدیر مدرسه" value={newSchool.manager_name} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_name: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="نام کاربری / ایمیل مدیر" value={newSchool.manager_login} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_login: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required type="password" placeholder="رمز عبور مدیر" value={newSchool.manager_password} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_password: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <div className="col-span-2 flex items-end gap-2">
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت مدرسه</button>
-                <button type="button" onClick={() => setCreatingSchool(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
-              </div>
-            </form>
-          )}
+          <button onClick={() => setSchoolModalOpen(true)} className="px-4 py-2 rounded-xl bg-cyan-500 text-white font-bold flex items-center gap-2 cursor-pointer">
+            <Plus className="w-3.5 h-3.5" /> افزودن مدرسه
+          </button>
         </div>
       )}
 
@@ -506,6 +490,57 @@ export function SchoolsTab() {
           <Lock className="w-8 h-8 mx-auto mb-3 opacity-50" />
           <p className="font-bold">دسترسی به این بخش برای نقش شما مجاز نیست.</p>
           <p className="text-[11px] mt-1">فقط نقش‌های «سازنده»، «مدیر» و «مدیر مدرسه» می‌توانند به این بخش دسترسی داشته باشند.</p>
+        </div>
+      )}
+
+      {/* ========== SCHOOL CREATION MODAL (like RoomsTab) ========== */}
+      {schoolModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <form onSubmit={createSchool} className="w-full max-w-md rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-white/15 p-6 space-y-4 text-xs max-h-[88vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-3">
+              <h3 className="font-extrabold text-base">ساخت مدرسه جدید</h3>
+              <button type="button" onClick={() => setSchoolModalOpen(false)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-slate-500 mb-1">نام مدرسه *</label>
+                <input required value={newSchool.name} onChange={(e) => setNewSchool((prev) => ({ ...prev, name: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">شناسه کوتاه (slug) *</label>
+                <input required dir="ltr" value={newSchool.slug} onChange={(e) => setNewSchool((prev) => ({ ...prev, slug: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500 font-mono" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-500 mb-1">تعداد کلاس مجاز *</label>
+                  <input type="number" min={1} required value={newSchool.max_classes} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_classes: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">تعداد کل دانش‌آموز *</label>
+                  <input type="number" min={1} required value={newSchool.max_students} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_students: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">نام مدیر مدرسه *</label>
+                <input required value={newSchool.manager_name} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_name: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">نام کاربری / ایمیل مدیر *</label>
+                <input required dir="ltr" value={newSchool.manager_login} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_login: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">رمز عبور مدیر *</label>
+                <input required type="password" value={newSchool.manager_password} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_password: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 outline-none focus:border-cyan-500" />
+              </div>
+              <p className="text-[10px] text-amber-500 font-semibold">
+                ⚠️ احتیاط: نام کاربری و رمز مدیر را به درستی وارد کنید. مدیر مدرسه بعداً با همین credenzا وارد پنل خود می‌شود.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-white/10">
+              <button type="button" onClick={() => setSchoolModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-white/10 cursor-pointer">لغو</button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت مدرسه</button>
+            </div>
+          </form>
         </div>
       )}
     </div>
