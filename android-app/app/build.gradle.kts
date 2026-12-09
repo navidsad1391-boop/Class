@@ -34,7 +34,7 @@ android {
             applicationId = "ir.navidclass.manager"
             versionNameSuffix = "-manager"
             buildConfigField("String", "APP_EDITION", "\"manager\"")
-            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/dashboard/schools\"")
+            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/manager-gate\"")
             manifestPlaceholders["appScheme"] = "navidclass-manager"
         }
         create("teacher") {
