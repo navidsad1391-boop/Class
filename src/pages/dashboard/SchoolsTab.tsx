@@ -23,6 +23,7 @@ export function SchoolsTab() {
   const { toast } = useToast();
   const isCreator = user?.role === 'creator';
   const isAdmin = user?.role === 'admin';
+  const isSchoolManager = user?.role === 'school_manager';
 
   const [schools, setSchools] = useState<SchoolType[]>([]);
   const [packages, setPackages] = useState<PackageRow[]>([]);
@@ -41,7 +42,13 @@ export function SchoolsTab() {
     ]);
     setSchools(s.schools);
     setPackages(p.packages);
-    if (s.schools[0] && !activeSchool) setActiveSchool(s.schools[0]);
+    // For school_manager, auto-select their school
+    if (isSchoolManager && s.schools[0]) {
+      setActiveSchool(s.schools[0]);
+      loadClasses(s.schools[0].id);
+    } else if (!isSchoolManager && s.schools[0] && !activeSchool) {
+      setActiveSchool(s.schools[0]);
+    }
   };
 
   useEffect(() => {
@@ -129,7 +136,7 @@ export function SchoolsTab() {
   const pkgFor = (pid: number | null) => packages.find((p) => p.id === pid);
 
   const canCreateSchool = isCreator;
-  const canCreateClass = isCreator || isAdmin;
+  const canCreateClass = isCreator || isAdmin || isSchoolManager;
 
   return (
     <div className="space-y-6">
@@ -156,7 +163,7 @@ export function SchoolsTab() {
         </div>
       </div>
 
-      {canCreateSchool && (
+      {(canCreateSchool && !isSchoolManager) && (
         <div className="p-5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1222]/90 space-y-4">
           <h2 className="font-extrabold text-sm flex items-center gap-2"><SchoolIcon className="w-4 h-4 text-cyan-500" /> ساخت مدرسه جدید</h2>
           {!creatingSchool ? (
@@ -209,7 +216,7 @@ export function SchoolsTab() {
                       ) : (
                         <button onClick={() => { setActiveSchool(s); loadClasses(s.id); }} className="px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-500 font-bold cursor-pointer">بازکردن</button>
                       )}
-                      {canCreateSchool && (
+                      {(canCreateSchool && !isSchoolManager) && (
                         <button onClick={() => deleteSchool(s.id)} className="ml-2 p-1 text-rose-400 hover:bg-rose-500/15 rounded-lg cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
                       )}
                     </td>
@@ -288,7 +295,7 @@ export function SchoolsTab() {
         <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-white/10 bg-slate-50 dark:bg-[#081020]/50 text-center text-slate-500">
           <Lock className="w-8 h-8 mx-auto mb-3 opacity-50" />
           <p className="font-bold">دسترسی به این بخش برای نقش شما مجاز نیست.</p>
-          <p className="text-[11px] mt-1">فقط نقش‌های «سازنده» و «مدیر» می‌توانند مدرسه و کلاس بسازند.</p>
+          <p className="text-[11px] mt-1">فقط نقش‌های «سازنده»، «مدیر» و «مدیر مدرسه» می‌توانند مدرسه و کلاس بسازند.</p>
         </div>
       )}
     </div>

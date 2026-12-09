@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'operator' | 'creator' | 'student';
+export type UserRole = 'admin' | 'operator' | 'creator' | 'school_manager' | 'student';
 export type RoomRole = 'host' | 'operator' | 'presenter' | 'participant' | 'guest';
 
 export interface User {

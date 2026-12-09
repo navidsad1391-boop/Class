@@ -224,6 +224,7 @@ function buildSeedDB(): StaticDB {
       mkUser(2, 'استاد سارا احمدی', 'teacher@navidclass.ir', 'operator', '#8b5cf6'),
       mkUser(3, 'علی رضایی', 'student@navidclass.ir', 'student', '#10b981'),
       mkUser(4, 'سازنده محترم', 'creator@navidclass.ir', 'creator', '#f59e0b'),
+      mkUser(5, 'مدیر مدرسه نمونة', 'manager@navidclass.ir', 'school_manager', '#ec4899'),
     ],
     rooms: [
       makeSeedRoom(1, 'cyber-security', 'کارگاه جامع امنیت سایبری', 'آموزش عملی امنیت وب و شبکه به همراه تخته هوشمند', 'class', 4),
@@ -284,6 +285,17 @@ function buildSeedDB(): StaticDB {
         name: 'مدرسه نمونه نویدکلاس',
         slug: 'demo-school',
         owner_id: 4,
+        package_id: 2,
+        package_expires_at: futureIso(180),
+        max_classes_override: null,
+        max_students_override: null,
+        created_at: nowIso(),
+      },
+      {
+        id: 2,
+        name: 'مدرسه管理сиستم',
+        slug: 'manager-school',
+        owner_id: 5,
         package_id: 2,
         package_expires_at: futureIso(180),
         max_classes_override: null,
@@ -2096,11 +2108,16 @@ export async function handleStaticApi<T = unknown>(
 
   /* --- Schools (مدارس) --- */
   if (p === '/api/schools' && method === 'GET') {
-    const schools = db.schools.map((s) => {
+    let schools = db.schools as StoredSchool[];
+    // school_manager sees only their own school
+    if (authUser && authUser.role === 'school_manager') {
+      schools = schools.filter((s) => s.owner_id === authUser.id);
+    }
+    const result = schools.map((s) => {
       const pkg = s.package_id ? db.packages.find((x) => x.id === s.package_id) : null;
       return { ...s, package: pkg || null };
     });
-    return { schools } as T;
+    return { schools: result } as T;
   }
   if (p === '/api/schools' && method === 'POST') {
     if (!authUser || authUser.role !== 'creator') fail('فقط کاربرِ «سازنده» می‌تواند مدرسه بسازد.');
@@ -2158,15 +2175,24 @@ export async function handleStaticApi<T = unknown>(
     const schoolId = parsed.searchParams.get('school_id');
     let classes = db.schoolClasses as StoredSchoolClass[];
     if (schoolId) classes = classes.filter((x) => x.school_id === Number(schoolId));
+    // school_manager sees only classes for their own school
+    if (authUser && authUser.role === 'school_manager') {
+      const mySchoolIds = db.schools.filter((s) => s.owner_id === authUser.id).map((s) => s.id);
+      classes = classes.filter((c) => mySchoolIds.includes(c.school_id));
+    }
     return { classes } as T;
   }
   if (p === '/api/school-classes' && method === 'POST') {
-    if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس بسازد.');
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+    const au = authUser!;
+    if (au.role !== 'creator' && au.role !== 'admin' && au.role !== 'school_manager') fail('فقط سازنده، مدیر یا مدیر مدرسه می‌تواند کلاس بسازد.');
     const b = parseJsonBody(options);
     const schoolId = Number(b.school_id);
     const school = db.schools.find((x) => x.id === schoolId);
     if (!school) fail('مدرسه یافت نشد.');
     const sch2 = school!;
+    // school_manager can only create classes for their own school
+    if (au.role === 'school_manager' && sch2.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود کلاس بسازید.');
     const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
     const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
     const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
@@ -2197,7 +2223,14 @@ export async function handleStaticApi<T = unknown>(
       return { class: clz } as T;
     }
     if (method === 'PUT') {
-      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس را ویرایش کند.');
+      if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+      const au = authUser!;
+      if (au.role !== 'creator' && au.role !== 'admin') {
+        // school_manager can edit classes for their own school
+        if (au.role !== 'school_manager') fail('فقط سازنده یا مدیر می‌تواند کلاس را ویرایش کند.');
+        const school = db.schools.find((s) => s.id === clz.school_id && s.owner_id === au.id);
+        if (!school) fail('شما فقط می‌توانید کلاس‌های مدرسه‌ی خود را ویرایش کنید.');
+      }
       const b = parseJsonBody(options);
       if (b.title !== undefined) clz.title = String(b.title);
       if (b.slug !== undefined) clz.slug = String(b.slug);
@@ -2209,21 +2242,31 @@ export async function handleStaticApi<T = unknown>(
       return { class: clz } as T;
     }
     if (method === 'DELETE') {
-      if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند کلاس را حذف کند.');
+      if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+      const au = authUser!;
+      if (au.role !== 'creator' && au.role !== 'admin') {
+        if (au.role !== 'school_manager') fail('فقط سازنده یا مدیر می‌تواند کلاس را حذف کند.');
+        const school = db.schools.find((s) => s.id === clz.school_id && s.owner_id === au.id);
+        if (!school) fail('شما فقط می‌توانید کلاس‌های مدرسه‌ی خود را حذف کنید.');
+      }
       db.schoolClasses = db.schoolClasses.filter((x) => x.id !== clz.id);
       saveDB(db);
       return { ok: true } as T;
     }
   }
 
-  /* --- Limit check قبل از ساخت کلاس (برای پنل سازنده) --- */
+  /* --- Limit check قبل از ساخت کلاس --- */
   if (p === '/api/creator/limit-check' && method === 'POST') {
-    if (!authUser || authUser.role !== 'creator') fail('فقط سازنده می‌تواند بررسی محدودیت کند.');
+    if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
+    const au = authUser!;
+    if (au.role !== 'creator' && au.role !== 'school_manager') fail('فقط سازنده یا مدیر مدرسه می‌تواند بررسی محدودیت کند.');
     const b = parseJsonBody(options);
     const schoolId = Number(b.school_id);
     const school = db.schools.find((x) => x.id === schoolId);
     if (!school) fail('مدرسه یافت نشد.');
     const sch2 = school!;
+    // school_manager can only check limit for their own school
+    if (au.role === 'school_manager' && sch2.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود بررسی-limited کنید.');
     const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
     const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
     const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
