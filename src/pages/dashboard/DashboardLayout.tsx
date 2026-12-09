@@ -13,6 +13,7 @@ import {
   Building2,
   LifeBuoy,
   ShieldCheck,
+  Wallet,
   LogOut,
   Menu,
   X,
@@ -39,8 +40,9 @@ const MENU = [
   { to: '/dashboard/billing', label: 'امور مالی، فاکتور و تخفیف', icon: CreditCard },
   { to: '/dashboard/enterprise', label: 'تنظیمات سازمانی و برند', icon: Building2 },
   { to: '/dashboard/support', label: 'پشتیبانی و تیکت‌ها', icon: LifeBuoy },
-  { to: '/dashboard/schools', label: 'مدارس و کلاس‌ها', icon: Building2, roles: ['creator', 'admin', 'school_manager'] },
+  { to: '/dashboard/schools', label: 'مدارس و کلاس‌ها', icon: Building2, roles: ['creator', 'admin'] },
   { to: '/dashboard/admin', label: 'پنل مدیر', icon: ShieldCheck, roles: ['admin'] },
+  { to: '/dashboard/manager', label: 'پنل مدیریت مدرسة', icon: Wallet, roles: ['school_manager'] },
 ];
 
 export function DashboardLayout() {

@@ -29,6 +29,7 @@ import { EnterpriseTab } from './pages/dashboard/EnterpriseTab';
 import { SupportTab } from './pages/dashboard/SupportTab';
 import { SchoolsTab } from './pages/dashboard/SchoolsTab';
 import { AdminTab } from './pages/dashboard/AdminTab';
+import { ManagerPanelTab } from './pages/dashboard/ManagerPanelTab';
 
 class AppErrorBoundary extends Component<
   { children: ReactNode },
@@ -147,6 +148,7 @@ export function App() {
                   <Route path="support" element={<SupportTab />} />
                   <Route path="schools" element={<SchoolsTab />} />
                   <Route path="admin" element={<AdminTab />} />
+                  <Route path="manager" element={<ManagerPanelTab />} />
                 </Route>
 
                 <Route path="*" element={<Navigate to="/" replace />} />
