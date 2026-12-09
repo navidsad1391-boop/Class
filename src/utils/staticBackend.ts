@@ -2310,5 +2310,39 @@ export async function handleStaticApi<T = unknown>(
     return { school: { ...admSch, package: pkg || null } } as T;
   }
 
+  /* --- Users (مدیریت کاربران توسط سازنده/مدیر) --- */
+  if (p === '/api/users' && method === 'GET') {
+    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند لیست کاربران را ببیند.');
+    const users = db.users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      avatar_color: u.avatar_color,
+      created_at: u.created_at,
+    }));
+    return { users } as T;
+  }
+  if (p === '/api/users' && method === 'POST') {
+    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند کاربر جدید بسازد.');
+    const b = parseJsonBody(options);
+    const id = ++db.nextId;
+    const newUser: StoredUser = {
+      id,
+      name: String(b.name || 'کاربر جدید'),
+      email: String(b.email || `user${id}@navidclass.ir`),
+      phone: String(b.phone || ''),
+      role: (b.role as UserRole) || 'student',
+      avatar_color: String(b.avatar_color || '#06b6d4'),
+      bio: '',
+      created_at: nowIso(),
+      salt: `seed_u${id}`,
+      pass_hash: hashPasswordSalted(`seed_u${id}`, '123456'),
+    };
+    db.users.push(newUser);
+    saveDB(db);
+    return { user: { id: newUser.id, name: newUser.name, email: newUser.email, role: newUser.role, avatar_color: newUser.avatar_color } } as T;
+  }
+
   return { ok: true } as T;
 }

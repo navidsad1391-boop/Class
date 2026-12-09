@@ -1,4 +1,4 @@
-name: Build NavidClass Android APKs (Creator + Teacher + Student)
+name: Build NavidClass Android APKs (Creator + Manager + Teacher + Student)
 
 on:
   push:
@@ -74,17 +74,18 @@ jobs:
 
       - name: Build ALL 3 Android APKs (Creator + Teacher + Student)
         working-directory: android-app
-        run: gradle assembleCreatorDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace
+        run: gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace
 
       - name: Prepare downloadable APKs
         run: |
           set -euo pipefail
           cp android-app/app/build/outputs/apk/creator/debug/app-creator-debug.apk NavidClass-Creator.apk
+          cp android-app/app/build/outputs/apk/manager/debug/app-manager-debug.apk NavidClass-Manager.apk
           cp android-app/app/build/outputs/apk/teacher/debug/app-teacher-debug.apk NavidClass-Teacher.apk
           cp android-app/app/build/outputs/apk/student/debug/app-student-debug.apk NavidClass-Student.apk
           # Keep legacy filename synced to the locked Teacher edition (never exposes Creator dashboard!)
           cp NavidClass-Teacher.apk NavidClass-Android.apk
-          ls -lh NavidClass-Creator.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk
+          ls -lh NavidClass-Creator.apk NavidClass-Manager.apk NavidClass-Teacher.apk NavidClass-Student.apk NavidClass-Android.apk
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
@@ -92,6 +93,7 @@ jobs:
           name: NavidClass-Android-APKs
           path: |
             NavidClass-Creator.apk
+            NavidClass-Manager.apk
             NavidClass-Teacher.apk
             NavidClass-Student.apk
 
@@ -101,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="android-latest"
-          TITLE="NavidClass Android Apps v2.1.0 — سازنده + مدرس + دانش‌آموز"
+          TITLE="NavidClass Android Apps v2.1.0 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
           NOTES=$(cat <<'EON'
           سه نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NavidClass** (نسخه `2.1.0` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
 

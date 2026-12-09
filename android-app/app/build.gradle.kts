@@ -29,6 +29,14 @@ android {
             buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/dashboard/rooms\"")
             manifestPlaceholders["appScheme"] = "navidclass-creator"
         }
+        create("manager") {
+            dimension = "edition"
+            applicationId = "ir.navidclass.manager"
+            versionNameSuffix = "-manager"
+            buildConfigField("String", "APP_EDITION", "\"manager\"")
+            buildConfigField("String", "START_URL", "\"https://navidsad1391-boop.github.io/Class/#/dashboard/schools\"")
+            manifestPlaceholders["appScheme"] = "navidclass-manager"
+        }
         create("teacher") {
             dimension = "edition"
             applicationId = "ir.navidclass.teacher"
