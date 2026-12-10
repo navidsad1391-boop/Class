@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight, UserPlus, Wallet, Clock, Package, AlertTriangle, Monitor, Layout } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
@@ -41,7 +41,15 @@ export function SchoolsTab() {
   const [newManager, setNewManager] = useState({ name: '', email: '', password: '' });
   const [newTeacher, setNewTeacher] = useState({ name: '', email: '', password: '' });
 
-  const [newSchool, setNewSchool] = useState({ name: '', slug: '', max_classes: '0', max_students: '0', manager_name: '', manager_login: '', manager_password: '' });
+  // Uncontrolled refs for school creation — avoids React re-render on every keystroke
+  // which causes input focus/value loss on Android WebView with Persian keyboard.
+  const schoolNameRef = useRef<HTMLInputElement>(null);
+  const schoolSlugRef = useRef<HTMLInputElement>(null);
+  const schoolMaxClassesRef = useRef<HTMLInputElement>(null);
+  const schoolMaxStudentsRef = useRef<HTMLInputElement>(null);
+  const schoolManagerNameRef = useRef<HTMLInputElement>(null);
+  const schoolManagerLoginRef = useRef<HTMLInputElement>(null);
+  const schoolManagerPasswordRef = useRef<HTMLInputElement>(null);
   const [newClass, setNewClass] = useState({ title: '', slug: '', teacher_id: '', student_count: '0', max_students: '0' });
 
   const load = async () => {
@@ -78,20 +86,40 @@ export function SchoolsTab() {
   const createSchool = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const name = schoolNameRef.current?.value.trim() || '';
+      const slug = schoolSlugRef.current?.value.trim() || '';
+      const maxClasses = Number(schoolMaxClassesRef.current?.value || 0);
+      const maxStudents = Number(schoolMaxStudentsRef.current?.value || 0);
+      const managerName = schoolManagerNameRef.current?.value.trim() || '';
+      const managerLogin = schoolManagerLoginRef.current?.value.trim() || '';
+      const managerPassword = schoolManagerPasswordRef.current?.value || '';
+
+      if (!name || !slug || !managerName || !managerLogin || !managerPassword) {
+        toast('لطفاً تمام فیلدها را پر کنید.', 'error');
+        return;
+      }
+
       const res = await apiFetch<{ school: SchoolType; manager: any }>('/api/schools', {
         method: 'POST',
         body: JSON.stringify({
-          name: newSchool.name,
-          slug: newSchool.slug,
-          max_classes: Number(newSchool.max_classes || 0),
-          max_students: Number(newSchool.max_students || 0),
-          manager_name: newSchool.manager_name,
-          manager_login: newSchool.manager_login,
-          manager_password: newSchool.manager_password,
+          name,
+          slug,
+          max_classes: maxClasses,
+          max_students: maxStudents,
+          manager_name: managerName,
+          manager_login: managerLogin,
+          manager_password: managerPassword,
         }),
       });
       setCreatingSchool(false);
-      setNewSchool({ name: '', slug: '', max_classes: '0', max_students: '0', manager_name: '', manager_login: '', manager_password: '' });
+      // Clear refs
+      schoolNameRef.current!.value = '';
+      schoolSlugRef.current!.value = '';
+      schoolMaxClassesRef.current!.value = '';
+      schoolMaxStudentsRef.current!.value = '';
+      schoolManagerNameRef.current!.value = '';
+      schoolManagerLoginRef.current!.value = '';
+      schoolManagerPasswordRef.current!.value = '';
       toast('مدرسه با موفقیت ایجاد شد! لینک ورود به مدیر escola ارسال شود.', 'success');
       load();
       setActiveSchool(res.school);
@@ -287,13 +315,13 @@ export function SchoolsTab() {
             </button>
           ) : (
             <form onSubmit={createSchool} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input required placeholder="نام مدرسه" value={newSchool.name} onChange={(e) => setNewSchool((prev) => ({ ...prev, name: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="شناسه کوتاه (slug)" value={newSchool.slug} onChange={(e) => setNewSchool((prev) => ({ ...prev, slug: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-              <input type="number" min={1} required placeholder="تعداد کلاس مجاز" value={newSchool.max_classes} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_classes: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input type="number" min={1} required placeholder="تعداد کل دانش‌آموز مدرسه" value={newSchool.max_students} onChange={(e) => setNewSchool((prev) => ({ ...prev, max_students: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required placeholder="نام مدیر مدرسه" value={newSchool.manager_name} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_name: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required dir="ltr" placeholder="نام کاربری / ایمیل مدیر" value={newSchool.manager_login} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_login: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-              <input required type="password" placeholder="رمز عبور مدیر" value={newSchool.manager_password} onChange={(e) => setNewSchool((prev) => ({ ...prev, manager_password: e.target.value }))} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required ref={schoolNameRef} defaultValue="" placeholder="نام مدرسه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required ref={schoolSlugRef} defaultValue="" dir="ltr" placeholder="شناسه کوتاه (slug)" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
+              <input type="number" min={1} required ref={schoolMaxClassesRef} defaultValue="0" placeholder="تعداد کلاس مجاز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input type="number" min={1} required ref={schoolMaxStudentsRef} defaultValue="0" placeholder="تعداد کل دانش‌آموز مدرسه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required ref={schoolManagerNameRef} defaultValue="" placeholder="نام مدیر مدرسه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required ref={schoolManagerLoginRef} defaultValue="" dir="ltr" placeholder="نام کاربری / ایمیل مدیر" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+              <input required ref={schoolManagerPasswordRef} defaultValue="" type="password" placeholder="رمز عبور مدیر" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
               <div className="col-span-4 flex items-end gap-2">
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت مدرسه</button>
                 <button type="button" onClick={() => setCreatingSchool(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
