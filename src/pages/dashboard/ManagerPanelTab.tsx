@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, School as SchoolIcon, Users, Building2, Wallet, Lock, Package, RefreshCw, UserPlus, Clock } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
@@ -31,8 +31,18 @@ export function ManagerPanelTab() {
   const [selectedPackage, setSelectedPackage] = useState<PackageRow | null>(null);
   const [buyingPackage, setBuyingPackage] = useState(false);
 
-  const newClass = { title: '', slug: '', teacher_id: '', student_count: '', max_students: '' };
-  const newTeacher = { name: '', email: '', password: '' };
+  // Uncontrolled refs for class creation — avoids React re-render on every keystroke
+  // which causes input focus/value loss on Android WebView with any keyboard.
+  const newClassTitleRef = useRef<HTMLInputElement>(null);
+  const newClassSlugRef = useRef<HTMLInputElement>(null);
+  const newClassTeacherRef = useRef<HTMLSelectElement>(null);
+  const newClassStudentCountRef = useRef<HTMLInputElement>(null);
+  const newClassMaxStudentsRef = useRef<HTMLInputElement>(null);
+
+  // Uncontrolled refs for teacher creation
+  const newTeacherNameRef = useRef<HTMLInputElement>(null);
+  const newTeacherEmailRef = useRef<HTMLInputElement>(null);
+  const newTeacherPasswordRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
     const [s, p] = await Promise.all([
@@ -71,21 +81,42 @@ export function ManagerPanelTab() {
         toast(check.reason || 'سقف کلاس‌های مدرسه به اتمام رسید.', 'error');
         return;
       }
-      const newStudentCount = Number(newClass.student_count || 0);
-      if (newStudentCount < 0) { toast('تعداد دانش‌آموز نمی‌تواند منفی باشد.', 'error'); return; }
+      const title = newClassTitleRef.current?.value.trim() || '';
+      const slug = newClassSlugRef.current?.value.trim() || '';
+      const teacherId = newClassTeacherRef.current?.value || '';
+      const studentCount = Number(newClassStudentCountRef.current?.value || 0);
+      const maxStudents = Number(newClassMaxStudentsRef.current?.value || check.maxStudents);
+
+      if (!title || !slug) {
+        toast('لطفاً عنوان و شناسه کلاس را وارد کنید.', 'error');
+        return;
+      }
+
+      if (studentCount < 0) { toast('تعداد دانش‌آموز نمی‌تواند منفی باشد.', 'error'); return; }
+
+      if (!title || !slug) {
+        toast('لطفاً عنوان و شناسه کلاس را وارد کنید.', 'error');
+        return;
+      }
+
       await apiFetch<{ class: SchoolClass }>('/api/school-classes', {
         method: 'POST',
         body: JSON.stringify({
           school_id: school.id,
-          title: newClass.title,
-          slug: newClass.slug,
-          teacher_id: newClass.teacher_id ? Number(newClass.teacher_id) : null,
-          student_count: newStudentCount,
-          max_students: Number(newClass.max_students || check.maxStudents),
+          title,
+          slug,
+          teacher_id: teacherId ? Number(teacherId) : null,
+          student_count: studentCount,
+          max_students: maxStudents,
         }),
       });
       setCreatingClass(false);
-      newClass.title = ''; newClass.slug = ''; newClass.teacher_id = ''; newClass.student_count = ''; newClass.max_students = '';
+      // Clear refs
+      newClassTitleRef.current!.value = '';
+      newClassSlugRef.current!.value = '';
+      newClassTeacherRef.current!.value = '';
+      newClassStudentCountRef.current!.value = '';
+      newClassMaxStudentsRef.current!.value = '';
       toast('کلاس جدید ایجاد شد! لینک کلاس را به معلم و دانش‌آموزان بدهید.', 'success');
       loadClasses(school.id);
     } catch (err) {
@@ -96,17 +127,29 @@ export function ManagerPanelTab() {
   const createTeacher = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const name = newTeacherNameRef.current?.value.trim() || '';
+      const email = newTeacherEmailRef.current?.value.trim() || '';
+      const password = newTeacherPasswordRef.current?.value || '';
+
+      if (!name || !email || !password) {
+        toast('لطفاً تمام فیلدها را پر کنید.', 'error');
+        return;
+      }
+
       await apiFetch<{ user: any }>('/api/users', {
         method: 'POST',
         body: JSON.stringify({
-          name: newTeacher.name,
-          email: newTeacher.email,
-          password: newTeacher.password,
+          name,
+          email,
+          password,
           role: 'operator',
         }),
       });
       setCreatingTeacher(false);
-      newTeacher.name = ''; newTeacher.email = ''; newTeacher.password = '';
+      // Clear refs
+      newTeacherNameRef.current!.value = '';
+      newTeacherEmailRef.current!.value = '';
+      newTeacherPasswordRef.current!.value = '';
       toast('حساب معلم با موفقیت ایجاد شد!', 'success');
       try {
         const u = await apiFetch<{ users: any[] }>('/api/users');
@@ -300,13 +343,13 @@ export function ManagerPanelTab() {
           </div>
         ) : (
           <form onSubmit={createClass} className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-            <input required placeholder="عنوان کلاس" value={newClass.title} onChange={(e) => { newClass.title = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-            <input required dir="ltr" placeholder="شناسه کوتاه" value={newClass.slug} onChange={(e) => { newClass.slug = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-            <select required value={newClass.teacher_id} onChange={(e) => { newClass.teacher_id = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
+            <input required ref={newClassTitleRef} defaultValue="" placeholder="عنوان کلاس" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required ref={newClassSlugRef} defaultValue="" dir="ltr" placeholder="شناسه کوتاه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
+            <select required ref={newClassTeacherRef} defaultValue="" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10">
               <option value="">انتخاب معلم</option>
               {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
-            <input type="number" min={0} placeholder="تعداد دانش‌آموز" value={newClass.student_count} onChange={(e) => { newClass.student_count = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input type="number" min={0} ref={newClassStudentCountRef} defaultValue="" placeholder="تعداد دانش‌آموز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
             <div className="col-span-4 flex items-end gap-2">
               <button type="submit" className={remainingClasses === 0 ? 'px-5 py-2.5 rounded-xl bg-slate-500 text-slate-300 cursor-not-allowed' : 'px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer'} disabled={remainingClasses === 0}>
                 ساخت کلاس
@@ -355,9 +398,9 @@ export function ManagerPanelTab() {
           </div>
         ) : (
           <form onSubmit={createTeacher} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <input required placeholder="نام معلم" value={newTeacher.name} onChange={(e) => { newTeacher.name = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-            <input required dir="ltr" type="email" placeholder="ایمیل / نام کاربری معلم" value={newTeacher.email} onChange={(e) => { newTeacher.email = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
-            <input required type="password" placeholder="رمز عبور معلم" value={newTeacher.password} onChange={(e) => { newTeacher.password = e.target.value; }} className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required ref={newTeacherNameRef} defaultValue="" placeholder="نام معلم" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required ref={newTeacherEmailRef} defaultValue="" dir="ltr" type="email" placeholder="ایمیل / نام کاربری معلم" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+            <input required ref={newTeacherPasswordRef} defaultValue="" type="password" placeholder="رمز عبور معلم" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
             <div className="col-span-3 flex items-end gap-2">
               <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت حساب معلم</button>
               <button type="button" onClick={() => setCreatingTeacher(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
