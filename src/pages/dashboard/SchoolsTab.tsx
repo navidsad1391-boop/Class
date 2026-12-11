@@ -267,11 +267,14 @@ export function SchoolsTab() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-black">مدیریت مدارس و کلاس‌ها</h1>
-        <p className="text-xs text-slate-500 mt-1">
-          {isSchoolManager ? 'مدیریت مدرسه خودتان، ایجاد کلاس و تخصیص معلم' : 'ساخت و مدیریت مدارس، پکیج‌ها و کلاس‌ها'}
-        </p>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-black">مدیریت مدارس و کلاس‌ها</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            {isSchoolManager ? 'مدیریت مدرسه خودتان، ایجاد کلاس و تخصیص معلم' : 'ساخت و مدیریت مدارس، پکیج‌ها و کلاس‌ها'}
+          </p>
+        </div>
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-600 text-white">نسخه ۲</span>
       </div>
 
       {/* ========== CREATOR: SCHOOL + CLASS SIDE BY SIDE ========== */}
