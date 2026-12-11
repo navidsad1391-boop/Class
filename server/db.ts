@@ -489,9 +489,9 @@ function seedIfEmpty() {
     db.prepare("UPDATE users SET disabled = 1 WHERE role = 'creator' AND email <> 'navid.sad.1391'").run();
     // Remove exact legacy demo rooms owned by retired demo users, never arbitrary owner content.
     db.prepare("DELETE FROM rooms WHERE slug IN ('cyber-security','web-webinar','tech-meeting','calligraphy-live') AND owner_id IN (SELECT id FROM users WHERE disabled = 1 AND email LIKE 'retired-%@invalid.local')").run();
-    for (const table of ['rooms', 'courses', 'community_posts', 'tasks', 'support_tickets', 'ticket_messages']) {
+    for (const table of ['rooms', 'courses', 'social_posts', 'social_comments', 'room_members', 'room_attendance', 'tasks', 'support_tickets', 'ticket_messages']) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-      for (const column of columns) if (['teacher_name','instructor_name','author_name','assignee_name','sender_name'].includes(column.name)) db.prepare(`UPDATE ${table} SET ${column.name} = '' WHERE ${column.name} IN ('استاد سارا احمدی','علی رضایی')`).run();
+      for (const column of columns) if (['teacher_name','instructor_name','author_name','assignee_name','sender_name','display_name'].includes(column.name)) db.prepare(`UPDATE ${table} SET ${column.name} = '' WHERE ${column.name} IN ('استاد سارا احمدی','علی رضایی')`).run();
     }
     db.prepare("INSERT INTO app_meta (key,value) VALUES ('production-v2','1')").run();
     db.exec('COMMIT');

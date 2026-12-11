@@ -40,7 +40,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts
+          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts
           npm run build:android:web
 
       - name: Test real keyboard input against the bundled production UI

@@ -46,7 +46,7 @@ The existing Express server still does not implement the static school-create/im
 
 ```sh
 npm run typecheck
-node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts
+node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts
 npm run build:android:web
 npm run test:browser
 npm run build:pages
