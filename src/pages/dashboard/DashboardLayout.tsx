@@ -168,7 +168,10 @@ export function DashboardLayout() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm font-extrabold">پنل جامع مدیریت {settings.brand_name}</div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-extrabold">پنل جامع مدیریت {settings.brand_name}</span>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-600 text-white">نسخه ۲</span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">

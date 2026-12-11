@@ -11,9 +11,11 @@ android {
         applicationId = "ir.novara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.1.2"
+        versionCode = 8
+        versionName = "2.1.3"
     }
+
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/novaraWebAssets"))
 
     buildFeatures {
         buildConfig = true
@@ -75,7 +77,17 @@ android {
 }
 
 dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
+}
+
+// Never silently ship a network-only shell when the web build was skipped.
+tasks.named("preBuild") {
+    doFirst {
+        check(layout.buildDirectory.file("generated/novaraWebAssets/index.html").get().asFile.isFile) {
+            "Missing bundled UI. Run npm ci && npm run build:android:web from the repository root first."
+        }
+    }
 }

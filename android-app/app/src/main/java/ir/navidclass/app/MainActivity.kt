@@ -20,6 +20,8 @@ import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceResponse
+import androidx.webkit.WebViewAssetLoader
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -49,7 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ALLOWED_ORIGIN = "https://navidsad1391-boop.github.io"
-        private const val APP_VERSION = "2.1.0"
+        private const val APP_VERSION = "2.1.3"
         private const val TEACHER_GATE_URL = "https://navidsad1391-boop.github.io/Class/#/teacher-gate"
         private const val STUDENT_GATE_URL = "https://navidsad1391-boop.github.io/Class/#/student-gate"
     }
@@ -160,6 +162,7 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
@@ -167,11 +170,26 @@ class MainActivity : AppCompatActivity() {
             userAgentString = "$userAgentString NavidClassAndroid/$APP_VERSION NavidClassEdition/${BuildConfig.APP_EDITION}"
         }
 
+        // Serve the compiled UI from this APK under the existing HTTPS origin.
+        // This preserves storage, secure-context media APIs and public invite links.
+        val bundledAssets = WebViewAssetLoader.AssetsPathHandler(this)
+        val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(Uri.parse(ALLOWED_ORIGIN).host!!)
+            .addPathHandler("/Class/", WebViewAssetLoader.PathHandler { path ->
+                bundledAssets.handle(if (path.isEmpty()) "index.html" else path)
+            })
+            .build()
+
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                return assetLoader.shouldInterceptRequest(uri)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val str = uri.toString()
-                if (str.startsWith("$ALLOWED_ORIGIN/Class")) {
+                if (isOfficialUrl(str)) {
                     if (isLockedClassroomEdition && !isAllowedLockedUrl(str)) {
                         view?.loadUrl(editionGateUrl)
                         return true
@@ -190,7 +208,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (isLockedClassroomEdition && url != null && url.startsWith("$ALLOWED_ORIGIN/Class")) {
+                if (isLockedClassroomEdition && url != null && isOfficialUrl(url)) {
                     if (!isAllowedLockedUrl(url)) {
                         val targetHash = "#$editionGateHash"
                         view?.post {
@@ -323,7 +341,7 @@ class MainActivity : AppCompatActivity() {
      * Blocks landing, registration, free room creation, dashboard, billing, services, and contact pages.
      */
     private fun isAllowedLockedUrl(url: String): Boolean {
-        if (!url.startsWith("$ALLOWED_ORIGIN/Class")) return false
+        if (!isOfficialUrl(url)) return false
         val parsed = try {
             Uri.parse(url)
         } catch (_: Throwable) {
@@ -343,20 +361,33 @@ class MainActivity : AppCompatActivity() {
             path.startsWith("/embed/")
     }
 
+    private fun isOfficialUrl(url: String): Boolean {
+        val uri = Uri.parse(url)
+        return uri.scheme == "https" && uri.host == Uri.parse(ALLOWED_ORIGIN).host &&
+            uri.port == -1 && (uri.path == "/Class" || uri.path?.startsWith("/Class/") == true)
+    }
+
     /** Strictly allow only official NavidClass HTTPS origin + edition-permitted routes. */
     private fun extractSafeTargetUrl(intent: Intent?): String {
         val data = intent?.data ?: return BuildConfig.START_URL
         val candidate = when (data.scheme) {
-            "navidclass", "navidclass-creator", "navidclass-teacher", "navidclass-student" ->
+            "navidclass", "navidclass-creator", "navidclass-teacher", "navidclass-student",
+            "novara-creator", "novara-manager", "novara-teacher", "novara-student" ->
                 data.getQueryParameter("url") ?: BuildConfig.START_URL
             "https" -> data.toString()
             else -> BuildConfig.START_URL
         }
-        if (!candidate.startsWith("$ALLOWED_ORIGIN/Class")) return BuildConfig.START_URL
-        if (isLockedClassroomEdition) {
-            return if (isAllowedLockedUrl(candidate)) candidate else editionGateUrl
-        }
-        return candidate
+        if (!isOfficialUrl(candidate)) return BuildConfig.START_URL
+        val parsed = Uri.parse(candidate)
+        val route = (parsed.path ?: "").removePrefix("/Class").trimEnd('/')
+        val bundledUrl = parsed.buildUpon().path("/Class/").apply {
+            // Public non-hash links normally rely on Pages' 404 redirect. Do it
+            // locally too, so opening a class link never downloads a site entry.
+            if (parsed.fragment.isNullOrEmpty() && route.isNotEmpty() && route != "/index.html") {
+                fragment(route)
+            }
+        }.build().toString()
+        return if (isLockedClassroomEdition && !isAllowedLockedUrl(bundledUrl)) editionGateUrl else bundledUrl
     }
 
     private fun requestInitialPermissions() {
