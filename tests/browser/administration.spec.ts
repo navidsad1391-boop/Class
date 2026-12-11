@@ -138,7 +138,7 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.7 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.8 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -151,7 +151,8 @@ test.describe('real manager APK edition routing', () => {
     await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('manager-school');
     await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'خرید / تمدید بسته', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'خرید / تمدید بسته', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'ساخت حساب معلم', exact: true })).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -216,7 +217,7 @@ test('school link works in separate manager storage and creates a real portable 
     await manager.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
     const classroom = manager.getByRole('form', { name: 'ساخت کلاس مدرسه', exact: true });
     await expect(classroom.getByRole('combobox')).toHaveCount(0);
-    for (const [label, value] of [['عنوان کلاس مدرسه', 'ریاضی هفتم مستقل'], ['شناسه کلاس مدرسه', 'separate-math'], ['نام معلم کلاس', 'معلم ریاضی'], ['نام کاربری معلم کلاس', 'math-teacher'], ['رمز معلم کلاس', 'math-pass-xyz'], ['تعداد دانش‌آموز کلاس', '۲۰'], ['ظرفیت کلاس', '۳۰']]) {
+    for (const [label, value] of [['عنوان کلاس مدرسه', 'ریاضی هفتم مستقل'], ['شناسه کلاس مدرسه', 'separate-math'], ['نام معلم کلاس', 'معلم ریاضی'], ['نام کاربری معلم کلاس', 'math-teacher'], ['رمز معلم کلاس', 'math-pass-xyz'], ['ظرفیت کلاس', '۳۰']]) {
       await typeAndKeepFocus(classroom.getByLabel(label, { exact: true }), value);
     }
     await classroom.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
@@ -230,6 +231,35 @@ test('school link works in separate manager storage and creates a real portable 
     await expect(guest.getByRole('heading', { name: 'ریاضی هفتم مستقل', exact: true })).toBeVisible();
     await expect(guest.getByRole('heading', { name: 'اتاق یافت نشد', exact: true })).toHaveCount(0);
     await expect(guest.getByText('مدرسه مستقل', { exact: false })).toBeVisible();
+    await expect(manager.getByRole('button', { name: 'خرید / تمدید بسته', exact: true })).toHaveCount(0);
+    await manager.getByRole('button', { name: 'تغییر ظرفیت شرکت‌کنندگان کلاس', exact: true }).click();
+    const allocation = manager.getByRole('form', { name: 'تغییر ظرفیت شرکت‌کنندگان کلاس', exact: true });
+    await allocation.getByLabel('ظرفیت شرکت‌کنندگان کلاس', { exact: true }).fill('۶۱');
+    await allocation.getByRole('button', { name: 'تغییر ظرفیت شرکت‌کنندگان کلاس', exact: true }).click();
+    await expect(allocation.getByRole('alert')).toContainText('ظرفیت کل');
+    await expect(allocation.getByLabel('ظرفیت شرکت‌کنندگان کلاس', { exact: true })).toHaveValue('۶۱');
+    await allocation.getByLabel('ظرفیت شرکت‌کنندگان کلاس', { exact: true }).fill('۳۵');
+    await allocation.getByRole('button', { name: 'تغییر ظرفیت شرکت‌کنندگان کلاس', exact: true }).click();
+    await expect(manager.getByRole('region', { name: 'کلاس‌های مدرسه', exact: true })).toContainText('۳۵ نفر');
+    // Reset the forgotten manager password in creator storage; send only the new link.
+    const schoolCard = page.getByRole('region', { name: 'مدارس', exact: true }).locator('article').filter({ has: page.getByText('separate-school', { exact: true }) });
+    await schoolCard.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
+    const edit = schoolCard.getByRole('form', { name: 'ویرایش مدرسه و ورود مدیر', exact: true });
+    await edit.getByLabel('نام مدرسه', { exact: true }).fill('مدرسه مستقل ویرایش‌شده');
+    await edit.getByLabel('نام کاربری مدیر', { exact: true }).fill('reset-manager');
+    await edit.getByLabel('رمز جدید مدیر (اختیاری)', { exact: true }).fill('reset-manager-secret');
+    await edit.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'اطلاعات مدرسه ذخیره شد' })).toBeVisible();
+    const updatedLink = await schoolCard.getByRole('link', { name: 'لینک مدرسه', exact: true }).getAttribute('href');
+    await manager.getByRole('button', { name: 'خروج', exact: true }).click();
+    await manager.goto(updatedLink!);
+    const updatedGate = manager.getByRole('form', { name: 'ورود مدیر مدرسه' });
+    await updatedGate.getByLabel('نام کاربری مدیر', { exact: true }).fill('reset-manager');
+    await updatedGate.getByLabel('رمز مدیر مدرسه', { exact: true }).fill('reset-manager-secret');
+    await updatedGate.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
+    await expect(manager.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه مستقل ویرایش‌شده');
+    await expect(manager.getByRole('region', { name: 'کلاس‌های مدرسه', exact: true })).toContainText('ریاضی هفتم مستقل');
+    await expect(manager.getByRole('region', { name: 'کلاس‌های مدرسه', exact: true })).toContainText('۳۵ نفر');
     expect(errors).toEqual([]);
   } finally { await managerContext.close(); await guestContext.close(); }
 });
@@ -249,5 +279,29 @@ test('system admin sees creation controls and can create a school without switch
   await expect(page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true })).toHaveAttribute('href', /manager-gate\?school=admin-school&invite=/);
   await page.reload();
   await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('school edit keeps typing stable, resets forgotten credentials and persists changed limits', async ({ page }) => {
+  const errors = await login(page, 'admin');
+  await page.goto('/#/dashboard/schools');
+  // Select by the seeded slug so this test does not rely on display-name spelling.
+  const school = page.getByRole('region', { name: 'مدارس', exact: true }).locator('article').filter({ has: page.getByText('manager-school', { exact: true }) });
+  await school.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
+  const form = school.getByRole('form', { name: 'ویرایش مدرسه و ورود مدیر', exact: true });
+  for (const [label, value] of [['نام مدرسه', 'مدرسه اصلاح‌شده'], ['شناسه مدرسه', 'edited-school'], ['تعداد کلاس مجاز', '۴'], ['ظرفیت کل دانش‌آموزان مدرسه', '۱۲۰'], ['نام مدیر مدرسه', 'مدیر اصلاح‌شده'], ['نام کاربری مدیر', 'edited-manager'], ['رمز جدید مدیر (اختیاری)', 'reset-secret-123']]) {
+    const input = form.getByLabel(label, { exact: true });
+    await input.fill('');
+    await typeAndKeepFocus(input, value);
+  }
+  await form.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('اطلاعات مدرسه ذخیره شد');
+  await page.reload();
+  const updated = page.getByRole('region', { name: 'مدارس', exact: true }).locator('article').filter({ has: page.getByText('edited-school', { exact: true }) });
+  await expect(updated).toContainText('مدرسه اصلاح‌شده');
+  await updated.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
+  await expect(updated.getByLabel('نام کاربری مدیر', { exact: true })).toHaveValue('edited-manager@school.ir');
+  await expect(updated.getByLabel('رمز جدید مدیر (اختیاری)', { exact: true })).toHaveValue('');
+  await expect(updated.getByLabel('تعداد کلاس مجاز', { exact: true })).toHaveValue('4');
   expect(errors).toEqual([]);
 });

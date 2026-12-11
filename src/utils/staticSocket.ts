@@ -1,3 +1,4 @@
+import { studentCapacityFull } from './schoolCapacity';
 /**
  * Multi-Transport Serverless Real-Time Classroom Socket for GitHub Pages.
  * Connects to ALL transports SIMULTANEOUSLY (zero split-brain between devices!):
@@ -1570,7 +1571,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
       }
       case 'hello': {
         const p = env.d?.participant as LiveParticipant | undefined;
-        if (!p || p.socketId === id) return;
+        if (!p || p.socketId === id || p.socketId !== env.from) return;
+        const capacityAuthority = self.role === 'host' || (isMod(self) && ![...peers.values()].some((entry) => entry.p.role === 'host'));
+        if (capacityAuthority && !isMod(p) && !peers.has(p.socketId) && studentCapacityFull(roomRow?.max_students, getParticipantsList(), p.socketId)) {
+          sendWire('here', { participant: self, cs: classStarted, csAt: classStartedAt }, p.socketId);
+          sendWire('capacity:full', {}, p.socketId);
+          return;
+        }
         if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
         if (isMod(p)) {
           teacherPresent = true;
@@ -1698,7 +1705,13 @@ export function createStaticRoomSocket(): RoomSocketLike {
       case 'here':
       case 'hb': {
         const p = env.d?.participant as LiveParticipant | undefined;
-        if (!p || p.socketId === id) return;
+        if (!p || p.socketId === id || p.socketId !== env.from) return;
+        const capacityAuthority = self.role === 'host' || (isMod(self) && ![...peers.values()].some((entry) => entry.p.role === 'host'));
+        if (capacityAuthority && !isMod(p) && !peers.has(p.socketId) && studentCapacityFull(roomRow?.max_students, getParticipantsList(), p.socketId)) {
+          sendWire('here', { participant: self, cs: classStarted, csAt: classStartedAt }, p.socketId);
+          sendWire('capacity:full', {}, p.socketId);
+          return;
+        }
         if (waitingGuests.delete(p.socketId)) notifyWaitingUpdated();
         if (isMod(p)) {
           teacherPresent = true;
@@ -2226,6 +2239,12 @@ export function createStaticRoomSocket(): RoomSocketLike {
         trigger('room:participants-updated', { participants: getParticipantsList(), activeVideos: countActiveVideos() });
         break;
       }
+      case 'capacity:full': {
+        const sender = peers.get(env.from)?.p;
+        if (!sender || !isMod(sender) || isMod(self)) return;
+        trigger('mod:kicked', { reason: 'ظرفیت دانش‌آموزان این کلاس تکمیل شده است.' });
+        break;
+      }
       case 'mod:kick': {
         const sender = peers.get(env.from)?.p;
         if (!sender || !isMod(sender)) return;
@@ -2638,6 +2657,10 @@ export function createStaticRoomSocket(): RoomSocketLike {
         const privileged = role === 'host' || role === 'operator';
         const finalizeJoin = () => {
           if (disconnected) return;
+          if (!privileged && studentCapacityFull(r.max_students, getParticipantsList(), id)) {
+            ack?.({ ok: false, error: 'ظرفیت دانش‌آموزان این کلاس تکمیل شده است.' });
+            return;
+          }
           waitingMode = false;
           if (waitPingTimer) {
             clearInterval(waitPingTimer);

@@ -62,6 +62,7 @@ export interface Room {
   recording_enabled: number;
   chat_locked: number;
   max_cameras: number;
+  max_students?: number; // Simultaneous students; moderators excluded; absent = legacy standalone.
   welcome_message: string;
   status: string;
   expires_at?: string;
@@ -344,6 +345,8 @@ export interface PackagePlan {
 
 /* مدرسه‌ی که سازنده می‌سازد و به یک پکیج متصل است */
 export interface School {
+  manager_name?: string;
+  manager_login?: string;
   invite_code?: string;
   id: number;
   name: string;

@@ -42,8 +42,8 @@ export function BillingTab() {
   };
 
   useEffect(() => {
-    load().catch(() => {});
-  }, []);
+    if (user?.role !== 'school_manager') load().catch(() => {});
+  }, [user?.role]);
 
   const addCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,6 +56,8 @@ export function BillingTab() {
       toast((err as Error).message, 'error');
     }
   };
+
+  if (user?.role === 'school_manager') return <p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p>;
 
   return (
     <div className="space-y-6">

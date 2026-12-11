@@ -69,7 +69,7 @@ export function SchoolCreateForm({ onSaved }: { onSaved: (school: School) => voi
       <RoomFormField label="نام مدیر مدرسه" required value={form.managerName} onChange={(e) => setForm({ ...form, managerName: e.target.value })} />
       <RoomFormField label="نام کاربری مدیر" required dir="ltr" autoComplete="off" value={form.managerLogin} onChange={(e) => setForm({ ...form, managerLogin: e.target.value })} />
       <RoomFormField label="رمز مدیر مدرسه" required minLength={4} type="password" autoComplete="new-password" value={form.managerPassword} onChange={(e) => setForm({ ...form, managerPassword: e.target.value })} />
-      <p className="col-span-full text-xs text-amber-600">احتیاط: ظرفیت‌ها را دستی و دقیق وارد کنید. مشخصات ورود را فقط به مدیر بدهید؛ مدیر مدرسه بسته را خودش تهیه می‌کند.</p>
+      <p className="col-span-full text-xs text-amber-600">احتیاط: ظرفیت‌ها را دستی و دقیق وارد کنید. مشخصات ورود را فقط به مدیر بدهید؛ مدیر فقط ظرفیت شرکت‌کنندگان هر کلاس را تعیین می‌کند و امکان خرید اشتراک ندارد.</p>
     </InlineEditor>
     {result && <div role="status" className="space-y-2 text-sm"><p>مدرسه ساخته شد. نام کاربری مدیر: <b dir="ltr">{result.login}</b></p><a href={result.link} className="block text-cyan-600 underline" aria-label="لینک مدرسه برای مدیر">لینک مدرسه برای مدیر</a></div>}
   </div>;
@@ -96,15 +96,13 @@ export function StandaloneClassForm({ teachers, onSaved }: { teachers: Teacher[]
 }
 
 export function SchoolClassForm({ school, onSaved }: { school: School; onSaved: (item: SchoolClass) => void }) {
-  const empty = { title: '', slug: '', teacher_name: '', teacher_username: '', teacher_password: '', student_count: '', max_students: '' };
+  const empty = { title: '', slug: '', teacher_name: '', teacher_username: '', teacher_password: '', max_students: '' };
   const [form, setForm] = useState(empty);
   return <InlineEditor action="ساخت کلاس مدرسه" save={async () => {
-    const count = wholeNumber(form.student_count, 'تعداد دانش‌آموز', 0);
     const capacity = wholeNumber(form.max_students, 'ظرفیت کلاس');
-    if (count > capacity) throw new Error('تعداد دانش‌آموز بیشتر از ظرفیت کلاس است.');
     if (form.teacher_username.trim().length < 3) throw new Error('نام کاربری معلم باید حداقل ۳ کاراکتر باشد.');
     if (form.teacher_password.length < 4) throw new Error('رمز معلم باید حداقل ۴ کاراکتر باشد.');
-    const response = await apiFetch<{ class: SchoolClass }>('/api/school-classes', { method: 'POST', body: JSON.stringify({ school_id: school.id, title: form.title.trim(), slug: form.slug.trim(), teacher_name: form.teacher_name.trim(), teacher_username: form.teacher_username.trim(), teacher_password: form.teacher_password, student_count: count, max_students: capacity }) });
+    const response = await apiFetch<{ class: SchoolClass }>('/api/school-classes', { method: 'POST', body: JSON.stringify({ school_id: school.id, title: form.title.trim(), slug: form.slug.trim(), teacher_name: form.teacher_name.trim(), teacher_username: form.teacher_username.trim(), teacher_password: form.teacher_password, max_students: capacity }) });
     setForm(empty); onSaved(response.class);
   }}>
     <RoomFormField label="عنوان کلاس مدرسه" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
@@ -112,8 +110,8 @@ export function SchoolClassForm({ school, onSaved }: { school: School; onSaved: 
     <RoomFormField label="نام معلم کلاس" value={form.teacher_name} onChange={(e) => setForm({ ...form, teacher_name: e.target.value })} />
     <RoomFormField label="نام کاربری معلم کلاس" required minLength={3} maxLength={60} dir="ltr" autoComplete="off" value={form.teacher_username} onChange={(e) => setForm({ ...form, teacher_username: e.target.value })} />
     <RoomFormField label="رمز معلم کلاس" required minLength={4} type="password" autoComplete="new-password" value={form.teacher_password} onChange={(e) => setForm({ ...form, teacher_password: e.target.value })} />
-    <RoomFormField label="تعداد دانش‌آموز کلاس" required value={form.student_count} onChange={(e) => setForm({ ...form, student_count: e.target.value })} />
     <RoomFormField label="ظرفیت کلاس" required value={form.max_students} onChange={(e) => setForm({ ...form, max_students: e.target.value })} />
+    <p className="col-span-full text-xs text-slate-500">ظرفیت کلاس، حداکثر تعداد دانش‌آموزانی است که می‌توانند هم‌زمان در این کلاس شرکت کنند؛ معلم از این تعداد کم نمی‌شود.</p>
   </InlineEditor>;
 }
 
@@ -169,5 +167,39 @@ export function SchoolClassCredentials({ item, onSaved }: { item: SchoolClass; o
     <RoomFormField label="نام معلم این کلاس" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
     <RoomFormField label="نام کاربری معلم این کلاس" required minLength={3} maxLength={60} dir="ltr" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
     <RoomFormField label="رمز معلم این کلاس" required minLength={4} type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+  </InlineEditor>;
+}
+
+
+export function SchoolClassCapacityForm({ item, onSaved }: { item: SchoolClass; onSaved: (item: SchoolClass) => void }) {
+  const [capacity, setCapacity] = useState(String(item.max_students));
+  const [title, setTitle] = useState(item.title);
+  const [slug, setSlug] = useState(item.slug);
+  return <InlineEditor action="تغییر ظرفیت شرکت‌کنندگان کلاس" save={async () => {
+    const response = await apiFetch<{ class: SchoolClass }>(`/api/school-classes/${item.id}`, { method: 'PUT', body: JSON.stringify({ title: title.trim(), slug: slug.trim(), max_students: wholeNumber(capacity, 'ظرفیت شرکت‌کنندگان کلاس') }) });
+    onSaved(response.class);
+  }}>
+    <RoomFormField label="عنوان کلاس" required value={title} onChange={(event) => setTitle(event.target.value)} />
+    <RoomFormField label="شناسه کلاس" required dir="ltr" value={slug} onChange={(event) => setSlug(event.target.value)} />
+    <RoomFormField label="ظرفیت شرکت‌کنندگان کلاس" required value={capacity} onChange={(event) => setCapacity(event.target.value)} />
+  </InlineEditor>;
+}
+
+
+export function SchoolEditForm({ school, onSaved }: { school: School; onSaved: (school: School) => void }) {
+  const [form, setForm] = useState({ name: school.name, slug: school.slug, classes: String(school.max_classes_override ?? ''), students: String(school.max_students_override ?? ''), managerName: school.manager_name || '', managerLogin: school.manager_login || '', password: '', expiry: school.package_expires_at || '' });
+  return <InlineEditor action="ویرایش مدرسه و ورود مدیر" save={async () => {
+    const response = await apiFetch<{ school: School }>(`/api/schools/${school.id}`, { method: 'PUT', body: JSON.stringify({ name: form.name.trim(), slug: form.slug.trim(), max_classes_override: wholeNumber(form.classes, 'تعداد کلاس مجاز'), max_students_override: wholeNumber(form.students, 'ظرفیت کل دانش‌آموزان'), manager_name: form.managerName.trim(), manager_login: form.managerLogin.trim(), manager_password: form.password, package_expires_at: form.expiry || null }) });
+    setForm({ ...form, password: '' }); onSaved(response.school);
+  }}>
+    <RoomFormField label="نام مدرسه" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+    <RoomFormField label="شناسه مدرسه" required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} />
+    <RoomFormField label="تعداد کلاس مجاز" required value={form.classes} onChange={(e) => setForm({ ...form, classes: e.target.value })} />
+    <RoomFormField label="ظرفیت کل دانش‌آموزان مدرسه" required value={form.students} onChange={(e) => setForm({ ...form, students: e.target.value })} />
+    <RoomFormField label="نام مدیر مدرسه" required value={form.managerName} onChange={(e) => setForm({ ...form, managerName: e.target.value })} />
+    <RoomFormField label="نام کاربری مدیر" required dir="ltr" autoComplete="off" value={form.managerLogin} onChange={(e) => setForm({ ...form, managerLogin: e.target.value })} />
+    <RoomFormField label="اعتبار مدرسه تا (اختیاری)" type="date" value={form.expiry} onChange={(e) => setForm({ ...form, expiry: e.target.value })} />
+    <RoomFormField label="رمز جدید مدیر (اختیاری)" minLength={4} type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+    <p className="col-span-full text-xs text-amber-600">خالی گذاشتن رمز یعنی حفظ رمز قبلی. برای رمز فراموش‌شده رمز جدید تعیین کنید. بعد از ویرایش، لینک تازه را به مدیر بدهید؛ بدون رمز جدید، لینک را با رمز فعلی دوباره آماده کنید. در حالت بدون سرور، اطلاعات دستگاه‌های دیگر خودکار به‌روز نمی‌شود.</p>
   </InlineEditor>;
 }

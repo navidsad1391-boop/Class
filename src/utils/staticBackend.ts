@@ -1,3 +1,4 @@
+import { schoolLimits, validateClassAllocation } from './schoolCapacity';
 import { canCreateSchools } from './schoolPermissions';
 import { decryptSchoolInvite, encryptSchoolInvite } from './schoolInvite';
 import { ALL_CATALOG, findPlanForCheckout } from '../../server/plans';
@@ -70,6 +71,8 @@ interface StoredPackage {
 }
 
 interface StoredSchool {
+  invite_identity?: string;
+  invite_revision?: number;
   invite_code?: string;
   id: number;
   name: string;
@@ -470,6 +473,7 @@ export function buildRoomConfigObject(r: StoredRoom): EncodedRoomConfig {
     rk: r.relay_key,
     rt: r.room_type,
     mc: r.max_cameras,
+    ms: r.max_students,
     ag: r.allow_guest ? 1 : 0,
     re: r.recording_enabled ? 1 : 0,
     ex: r.expires_at || '',
@@ -495,6 +499,7 @@ export function registerRoomConfigObject(cfg: EncodedRoomConfig, rawCode?: strin
     existing.relay_key = cfg.rk || cfg.s;
     existing.room_type = cfg.rt;
     existing.max_cameras = cfg.mc;
+    if (cfg.ms !== undefined) existing.max_students = cfg.ms;
     existing.allow_guest = cfg.ag;
     existing.recording_enabled = cfg.re;
     if (cfg.ex !== undefined) existing.expires_at = cfg.ex;
@@ -522,6 +527,7 @@ export function registerRoomConfigObject(cfg: EncodedRoomConfig, rawCode?: strin
       recording_enabled: cfg.re,
       chat_locked: 0,
       max_cameras: cfg.mc,
+      max_students: cfg.ms,
       welcome_message: 'به کلاس آنلاین خوش آمدید!',
       status: cfg.st === 'archived' ? 'archived' : 'active',
       expires_at: cfg.ex || '',
@@ -707,6 +713,7 @@ function sanitizeRoom(r: StoredRoom, includePrivate: boolean): Room {
     recording_enabled: r.recording_enabled,
     chat_locked: r.chat_locked,
     max_cameras: r.max_cameras,
+    max_students: r.max_students,
     welcome_message: r.welcome_message,
     status: r.status,
     expires_at: r.expires_at || '',
@@ -759,6 +766,8 @@ function ensureSchoolClassRoom(db: StaticDB, school: StoredSchool, cls: StoredSc
     db.rooms.unshift(room);
     cls.room_id = room.id;
   }
+  room.school_name = school.name;
+  room.max_students = cls.max_students;
   cls.slug = room.slug;
   cls.teacher_username = room.teacher_username;
   room.share_code = buildShareCodeForRoom(room);
@@ -853,6 +862,9 @@ export async function handleStaticApi<T = unknown>(
   const p = parsed.pathname;
   const bearer = getBearer(options, storedToken);
   const authUser = verifyLocalUserToken(bearer);
+  if (p.startsWith('/api/billing/') && method !== 'GET' && !canCreateSchools(authUser?.role)) throw new Error('خرید یا تغییر اشتراک فقط برای سازنده یا مدیر سیستم مجاز است.');
+  if (p.startsWith('/api/enterprise/') && method !== 'GET' && !canCreateSchools(authUser?.role)) throw new Error('تغییر تنظیمات و سقف سامانه فقط برای سازنده یا مدیر سیستم مجاز است.');
+  if (authUser?.role === 'school_manager' && ((method === 'POST' && (p === '/api/rooms' || p === '/api/rooms/quick-create')) || (method !== 'GET' && /^\/api\/rooms\/\d+$/.test(p)))) throw new Error('مدیر مدرسه باید کلاس را از بخش کلاس‌های مدرسه مدیریت کند.');
   const db = loadDB();
 
   const fail = (msg: string): never => {
@@ -2153,10 +2165,26 @@ export async function handleStaticApi<T = unknown>(
     if (hashPasswordSalted(invite.manager.salt, password) !== invite.manager.pass_hash) fail('رمز مدیر نادرست است.');
     // Reload after async decryption; never overwrite changes made while deriving the key.
     const fresh = loadDB();
-    let manager = fresh.users.find((user) => user.email.toLowerCase() === invite.manager.email.toLowerCase());
-    if (manager && (manager.role !== 'school_manager' || hashPasswordSalted(manager.salt, password) !== manager.pass_hash)) fail('این حساب قبلاً با مشخصات دیگری ثبت شده است.');
-    const existing = fresh.schools.find((school) => school.slug.toLowerCase() === invite.school.slug.toLowerCase());
+    const identityOf = (school: StoredSchool) => school.invite_identity || (school.invite_code ? hashPasswordSalted('school-identity', school.invite_code) : '');
+    const existing = fresh.schools.find((school) => (invite.school.identity && identityOf(school) === invite.school.identity) || school.slug.toLowerCase() === invite.school.slug.toLowerCase());
+    const currentRevision = existing?.invite_revision ?? 1;
+    const incomingRevision = invite.school.revision ?? 1;
+    const update = Boolean(existing && invite.school.identity && identityOf(existing) === invite.school.identity && incomingRevision > currentRevision);
+    if (existing && incomingRevision < currentRevision) fail('این لینک قدیمی است؛ لینک جدید مدرسه را از سازنده دریافت کنید.');
+    let manager = update ? fresh.users.find((user) => user.id === existing!.owner_id) : fresh.users.find((user) => user.email.toLowerCase() === invite.manager.email.toLowerCase());
+    if (manager && (manager.role !== 'school_manager' || (!update && hashPasswordSalted(manager.salt, password) !== manager.pass_hash))) fail('این حساب قبلاً با مشخصات دیگری ثبت شده است؛ لینک به‌روز مدرسه را بگیرید.');
     if (existing && existing.owner_id !== manager?.id) fail('این شناسه مدرسه قبلاً به حساب دیگری تعلق دارد.');
+    if (update) {
+      if (fresh.users.some((user) => user.id !== manager!.id && user.email.toLowerCase() === invite.manager.email.toLowerCase())) fail('نام کاربری مدیر تکراری است.');
+      const active = fresh.schoolClasses.filter((item) => item.school_id === existing!.id && item.status === 'active');
+      if (active.length > invite.school.max_classes || active.reduce((sum, item) => sum + item.max_students, 0) > invite.school.max_students) fail('ابتدا تعداد یا ظرفیت کلاس‌های موجود را کاهش دهید؛ سپس لینک جدید را باز کنید.');
+      Object.assign(manager!, invite.manager);
+      Object.assign(existing!, { name: invite.school.name, slug: invite.school.slug, max_classes_override: invite.school.max_classes, max_students_override: invite.school.max_students, invite_identity: invite.school.identity, invite_revision: incomingRevision, invite_code: String(body.invite) });
+      for (const room of fresh.rooms.filter((item) => item.school_id === existing!.id)) {
+        room.school_name = existing!.name; room.owner_name = manager!.name; room.share_code = buildShareCodeForRoom(room);
+        const cls = fresh.schoolClasses.find((item) => item.room_id === room.id); if (cls) cls.share_code = room.share_code;
+      }
+    }
     if (!manager) {
       manager = { id: ++fresh.nextId, ...invite.manager, role: 'school_manager', avatar_color: '#ec4899', created_at: nowIso() };
       fresh.users.push(manager);
@@ -2165,6 +2193,7 @@ export async function handleStaticApi<T = unknown>(
       id: ++fresh.nextId, name: invite.school.name, slug: invite.school.slug, owner_id: manager.id,
       package_id: null, package_expires_at: null, max_classes_override: invite.school.max_classes,
       max_students_override: invite.school.max_students, created_at: nowIso(), invite_code: String(body.invite),
+      invite_identity: invite.school.identity, invite_revision: incomingRevision,
     });
     saveDB(fresh);
     return { ok: true } as T;
@@ -2172,6 +2201,7 @@ export async function handleStaticApi<T = unknown>(
 
   /* --- Schools (مدارس) --- */
   if (p === '/api/schools' && method === 'GET') {
+    if (!authUser || !['creator', 'admin', 'school_manager'].includes(authUser.role)) fail('دسترسی به مدارس مجاز نیست.');
     let schools = db.schools as StoredSchool[];
     // school_manager sees only their own school
     if (authUser && authUser.role === 'school_manager') {
@@ -2179,7 +2209,8 @@ export async function handleStaticApi<T = unknown>(
     }
     const result = schools.map((s) => {
       const pkg = s.package_id ? db.packages.find((x) => x.id === s.package_id) : null;
-      return { ...s, package: pkg || null };
+      const manager = db.users.find((item) => item.id === s.owner_id);
+      return { ...s, manager_name: manager?.name || '', manager_login: manager?.email || '', package: pkg || null };
     });
     return { schools: result } as T;
   }
@@ -2233,8 +2264,9 @@ export async function handleStaticApi<T = unknown>(
       max_students_override: maxStudents,
       created_at: nowIso(),
     };
+    school.invite_identity = randomId(24); school.invite_revision = 1;
     school.invite_code = await encryptSchoolInvite({ v: 1,
-      school: { name, slug, max_classes: maxClasses, max_students: maxStudents },
+      school: { identity: school.invite_identity, revision: 1, name, slug, max_classes: maxClasses, max_students: maxStudents },
       manager: { name: managerUser.name, email: managerUser.email, salt: managerUser.salt, pass_hash: managerUser.pass_hash },
     }, managerPassword);
     // Re-read after async encryption to avoid losing a concurrent save.
@@ -2256,14 +2288,15 @@ export async function handleStaticApi<T = unknown>(
     const maxClasses = school!.max_classes_override ?? pkg?.max_classes ?? 0;
     const maxStudents = school!.max_students_override ?? pkg?.max_students_per_class ?? 0;
     if (maxClasses < 1 || maxStudents < 1) fail('ابتدا ظرفیت مدرسه را تعیین کنید.');
+    const identity = school!.invite_identity || (school!.invite_code ? hashPasswordSalted('school-identity', school!.invite_code) : randomId(24));
     const invite = await encryptSchoolInvite({ v: 1,
-      school: { name: school!.name, slug: school!.slug, max_classes: maxClasses, max_students: maxStudents },
+      school: { identity, revision: school!.invite_revision ?? 1, name: school!.name, slug: school!.slug, max_classes: maxClasses, max_students: maxStudents },
       manager: { name: manager!.name, email: manager!.email, salt: manager!.salt, pass_hash: manager!.pass_hash },
     }, password);
     const fresh = loadDB();
     const target = fresh.schools.find((item) => item.id === school!.id);
     if (!target) fail('مدرسه حذف شده است.');
-    target!.invite_code = invite; saveDB(fresh);
+    target!.invite_identity = identity; target!.invite_revision = school!.invite_revision ?? 1; target!.invite_code = invite; saveDB(fresh);
     return { school: target } as T;
   }
   const schoolById = p.match(/^\/api\/schools\/(\d+)$/);
@@ -2271,6 +2304,7 @@ export async function handleStaticApi<T = unknown>(
     const school = db.schools.find((x) => x.id === Number(schoolById[1]));
     if (!school) fail('مدرسه یافت نشد.');
     const sch = school!;
+    if (!authUser || !['creator', 'admin', 'school_manager'].includes(authUser.role) || (authUser.role === 'school_manager' && sch.owner_id !== authUser.id)) fail('دسترسی به این مدرسه مجاز نیست.');
     if (method === 'GET') {
       const pkg = sch.package_id ? db.packages.find((x) => x.id === sch.package_id) : null;
       return { school: { ...sch, package: pkg || null } } as T;
@@ -2278,15 +2312,53 @@ export async function handleStaticApi<T = unknown>(
     if (method === 'PUT') {
       if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند مدرسه را ویرایش کند.');
       const b = parseJsonBody(options);
-      if (b.name !== undefined) sch.name = String(b.name);
-      if (b.slug !== undefined) sch.slug = String(b.slug);
-      if (b.package_id !== undefined) sch.package_id = Number(b.package_id);
-      if (b.package_expires_at !== undefined) sch.package_expires_at = String(b.package_expires_at);
-      if (b.max_classes_override !== undefined) sch.max_classes_override = Number(b.max_classes_override);
-      if (b.max_students_override !== undefined) sch.max_students_override = Number(b.max_students_override);
+      const next = { ...sch };
+      if (b.name !== undefined) next.name = String(b.name).trim();
+      if (b.slug !== undefined) next.slug = String(b.slug).trim();
+      if (!next.name || !next.slug) fail('نام و شناسه مدرسه الزامی است.');
+      if (db.schools.some((item) => item.id !== sch.id && item.slug.toLowerCase() === next.slug.toLowerCase())) fail('شناسه مدرسه تکراری است.');
+      if (b.package_id !== undefined) next.package_id = b.package_id === null ? null : Number(b.package_id);
+      if (b.package_expires_at !== undefined) next.package_expires_at = b.package_expires_at ? String(b.package_expires_at) : null;
+      if (b.max_classes_override !== undefined) next.max_classes_override = b.max_classes_override === null ? null : Number(b.max_classes_override);
+      if (b.max_students_override !== undefined) next.max_students_override = b.max_students_override === null ? null : Number(b.max_students_override);
+      const limits = schoolLimits(next, db.packages.find((item) => item.id === next.package_id));
+      const active = db.schoolClasses.filter((item) => item.school_id === sch.id && item.status === 'active');
+      if (!Number.isSafeInteger(limits.classes) || limits.classes < 1 || !Number.isSafeInteger(limits.students) || limits.students < 1) fail('ظرفیت مدرسه باید عدد صحیح و حداقل ۱ باشد.');
+      if (active.length > limits.classes || active.reduce((sum, item) => sum + item.max_students, 0) > limits.students) fail('ابتدا تعداد یا ظرفیت کلاس‌های موجود را کاهش دهید؛ سقف مدرسه کمتر از ظرفیت اختصاص‌یافته نمی‌تواند باشد.');
+      const manager = db.users.find((item) => item.id === sch.owner_id && item.role === 'school_manager');
+      if (!manager) fail('حساب مدیر مدرسه یافت نشد.');
+      const updatedManager = { ...manager! };
+      if (b.manager_name !== undefined) updatedManager.name = String(b.manager_name).trim();
+      if (b.manager_login !== undefined) {
+        const login = String(b.manager_login).trim().toLowerCase();
+        if (!login) fail('نام کاربری مدیر الزامی است.');
+        updatedManager.email = login.includes('@') ? login : `${login}@school.ir`;
+      }
+      if (!updatedManager.name) fail('نام مدیر الزامی است.');
+      if (db.users.some((item) => item.id !== manager!.id && (item.email.toLowerCase() === updatedManager.email || item.email.split('@')[0].toLowerCase() === updatedManager.email.split('@')[0]))) fail('نام کاربری مدیر تکراری است.');
+      const password = String(b.manager_password || '');
+      if (password && password.length < 4) fail('رمز جدید مدیر باید حداقل ۴ کاراکتر باشد.');
+      if (password) {
+        updatedManager.salt = randomId(12);
+        updatedManager.pass_hash = hashPasswordSalted(updatedManager.salt, password);
+      }
+      // A changed bootstrap must never keep the previous credentials or quotas.
+      next.invite_identity = sch.invite_identity || (sch.invite_code ? hashPasswordSalted('school-identity', sch.invite_code) : randomId(24));
+      next.invite_revision = (sch.invite_revision ?? 1) + 1;
+      next.invite_code = undefined;
+      const before = JSON.stringify(db);
+      if (password) next.invite_code = await encryptSchoolInvite({ v: 1,
+        school: { identity: next.invite_identity, revision: next.invite_revision, name: next.name, slug: next.slug, max_classes: limits.classes, max_students: limits.students },
+        manager: { name: updatedManager.name, email: updatedManager.email, salt: updatedManager.salt, pass_hash: updatedManager.pass_hash },
+      }, password);
+      if (JSON.stringify(loadDB()) !== before) fail('اطلاعات هم‌زمان تغییر کرده است؛ دوباره تلاش کنید.');
+      Object.assign(sch, next); Object.assign(manager!, updatedManager);
+      const rooms = db.rooms.filter((item) => item.school_id === sch.id);
+      for (const room of rooms) { room.school_name = sch.name; room.owner_name = updatedManager.name; room.share_code = buildShareCodeForRoom(room); }
+      for (const cls of db.schoolClasses.filter((item) => item.school_id === sch.id)) { const room = rooms.find((item) => item.id === cls.room_id); if (room) cls.share_code = room.share_code; }
       saveDB(db);
-      const pkg = sch.package_id ? db.packages.find((x) => x.id === sch.package_id) : null;
-      return { school: { ...sch, package: pkg || null } } as T;
+      for (const room of rooms) void publishRoomMetaToCloud(buildRoomConfigObject(room), 2800);
+      return { school: { ...sch, manager_name: updatedManager.name, manager_login: updatedManager.email } } as T;
     }
     if (method === 'DELETE') {
       if (!authUser || (authUser.role !== 'creator' && authUser.role !== 'admin')) fail('فقط سازنده یا مدیر می‌تواند مدرسه را حذف کند.');
@@ -2311,15 +2383,15 @@ export async function handleStaticApi<T = unknown>(
       const mySchoolIds = db.schools.filter((s) => s.owner_id === authUser.id).map((s) => s.id);
       classes = classes.filter((c) => mySchoolIds.includes(c.school_id));
     }
-    let migrated = false;
     for (const cls of classes) {
       const school = db.schools.find((item) => item.id === cls.school_id);
       if (!school) continue;
       const previous = cls.room_id;
+      const previousCapacity = db.rooms.find((item) => item.id === previous)?.max_students;
       const room = ensureSchoolClassRoom(db, school, cls);
-      if (previous !== room.id) { migrated = true; void publishRoomMetaToCloud(buildRoomConfigObject(room), 2800); }
+      if (previous !== room.id || previousCapacity !== cls.max_students) { void publishRoomMetaToCloud(buildRoomConfigObject(room), 2800); }
     }
-    if (migrated) saveDB(db);
+    saveDB(db);
     return { classes } as T;
   }
   if (p === '/api/school-classes' && method === 'POST') {
@@ -2334,8 +2406,7 @@ export async function handleStaticApi<T = unknown>(
     // school_manager can only create classes for their own school
     if (au.role === 'school_manager' && sch2.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود کلاس بسازید.');
     const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
-    const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
-    const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
+    const { classes: maxClasses, students: maxStudents } = schoolLimits(sch2, pkg);
     const existingClasses = db.schoolClasses.filter((x) => x.school_id === schoolId && x.status === 'active');
     if (existingClasses.length >= maxClasses) fail(`تعداد کلاس‌های فعال مدرسه به سقف مجاز (${maxClasses}) رسید.`);
     const title = String(b.title || '').trim();
@@ -2346,11 +2417,7 @@ export async function handleStaticApi<T = unknown>(
     if (teacherPassword.length < 4) fail('رمز معلم باید حداقل ۴ کاراکتر باشد.');
     const capacity = Number(b.max_students);
     if (!Number.isSafeInteger(capacity) || capacity < 1) fail('ظرفیت کلاس معتبر نیست.');
-    const newStudentCount = Number(b.student_count || 0);
-    if (!Number.isSafeInteger(newStudentCount) || newStudentCount < 0 || newStudentCount > capacity) fail('تعداد دانش‌آموز معتبر نیست.');
-    const currentTotalStudents = existingClasses.reduce((sum, c) => sum + Number(c.student_count || 0), 0);
-    if (currentTotalStudents + newStudentCount > maxStudents) fail(`سقف کل دانش‌آموز مدرسه (${maxStudents}) پر شده است. فعلاً: ${currentTotalStudents}, درخواستی: ${newStudentCount}.`);
-    if (newStudentCount < 0) fail('تعداد دانش‌آموز نمی‌تواند منفی باشد.');
+    validateClassAllocation({ classes: maxClasses, students: maxStudents }, db.schoolClasses, schoolId, capacity);
     const id = ++db.nextId;
     const cls: StoredSchoolClass = {
       id,
@@ -2358,8 +2425,8 @@ export async function handleStaticApi<T = unknown>(
       title: String(b.title || 'کلاس جدید'),
       slug: String(b.slug || `class-${id}`),
       teacher_id: b.teacher_id !== undefined ? Number(b.teacher_id) : null,
-      student_count: newStudentCount,
-      max_students: Number(b.max_students || maxStudents),
+      student_count: 0,
+      max_students: capacity,
       status: 'active',
       created_at: nowIso(),
     };
@@ -2392,15 +2459,22 @@ export async function handleStaticApi<T = unknown>(
       if (b.teacher_username !== undefined || b.teacher_password !== undefined) {
         if (String(b.teacher_username || '').trim().length < 3 || String(b.teacher_password || '').length < 4) fail('نام کاربری معلم حداقل ۳ و رمز حداقل ۴ کاراکتر باشد.');
       }
-      if (b.title !== undefined) clz.title = String(b.title);
+      if (b.status !== undefined && !['active', 'expired', 'draft'].includes(String(b.status))) fail('وضعیت کلاس معتبر نیست.');
+      if (b.max_students !== undefined || b.status !== undefined) {
+        const school = db.schools.find((item) => item.id === clz.school_id)!;
+        validateClassAllocation(schoolLimits(school, db.packages.find((item) => item.id === school.package_id)), db.schoolClasses, school.id, b.max_students === undefined ? clz.max_students : Number(b.max_students), clz.id, (b.status ?? clz.status) === 'active');
+      }
+      if (b.title !== undefined && !String(b.title).trim()) fail('عنوان کلاس الزامی است.');
+      if (b.title !== undefined) clz.title = String(b.title).trim();
       if (b.slug !== undefined) clz.slug = String(b.slug);
       if (b.teacher_id !== undefined) clz.teacher_id = Number(b.teacher_id);
-      if (b.student_count !== undefined) clz.student_count = Number(b.student_count);
+      // Legacy enrollment counts never allocate school capacity.
       if (b.max_students !== undefined) clz.max_students = Number(b.max_students);
       if (b.status !== undefined) clz.status = b.status as any;
       const room = db.rooms.find((item) => item.id === clz.room_id && item.school_id === clz.school_id);
       if (room) {
         room.title = clz.title;
+        room.max_students = clz.max_students;
         if (b.teacher_username !== undefined) {
           room.teacher_username = String(b.teacher_username).trim().toLowerCase();
           room.teacher_name = String(b.teacher_name || room.teacher_username).trim();
@@ -2445,14 +2519,15 @@ export async function handleStaticApi<T = unknown>(
     // school_manager can only check limit for their own school
     if (au.role === 'school_manager' && sch2.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود بررسی-limited کنید.');
     const pkg = sch2.package_id ? db.packages.find((x) => x.id === sch2.package_id) : null;
-    const maxClasses = sch2.max_classes_override !== null ? sch2.max_classes_override : (pkg ? pkg.max_classes : 0);
-    const maxStudents = sch2.max_students_override !== null ? sch2.max_students_override : (pkg ? pkg.max_students_per_class : 30);
+    const { classes: maxClasses, students: maxStudents } = schoolLimits(sch2, pkg);
     const activeClasses = db.schoolClasses.filter((x) => x.school_id === schoolId && x.status === 'active');
     return {
-      ok: activeClasses.length < maxClasses,
+      ok: activeClasses.length < maxClasses && activeClasses.reduce((sum, item) => sum + item.max_students, 0) < maxStudents,
       maxClasses,
       currentClasses: activeClasses.length,
       maxStudents,
+      allocatedStudents: activeClasses.reduce((sum, item) => sum + item.max_students, 0),
+      remainingStudents: Math.max(0, maxStudents - activeClasses.reduce((sum, item) => sum + item.max_students, 0)),
       reason: activeClasses.length >= maxClasses ? 'سقف کلاس‌های مدرسه به اتمام رسید.' : undefined,
     } as T;
   }
@@ -2476,19 +2551,22 @@ export async function handleStaticApi<T = unknown>(
     const admSch = school!;
     const au = authUser!;
 
-    // school_manager can only modify their own school
-    if (au.role === 'school_manager' && admSch.owner_id !== au.id) fail('شما فقط می‌توانید برای مدرسه‌ی خود بسته را تخصیص دهید.');
-    // creator and admin can modify any school
-    if (au.role !== 'admin' && au.role !== 'creator' && au.role !== 'school_manager') fail('فقط مدیر، سازنده یا مدیر مدرسه می‌تواند بسته را تخصیص دهد.');
+    if (!canCreateSchools(au.role)) fail('فقط سازنده یا مدیر سیستم می‌تواند اشتراک و سقف مدرسه را تغییر دهد.');
 
     const b = parseJsonBody(options);
     if (adminSchoolById[2] === 'package') {
-      admSch.package_id = b.package_id !== undefined ? Number(b.package_id) : null;
-      admSch.package_expires_at = String(b.package_expires_at || null);
+      admSch.package_id = b.package_id != null ? Number(b.package_id) : null;
+      admSch.package_expires_at = b.package_expires_at ? String(b.package_expires_at) : null;
     } else {
-      admSch.max_classes_override = b.max_classes_override !== undefined ? Number(b.max_classes_override) : null;
-      admSch.max_students_override = b.max_students_override !== undefined ? Number(b.max_students_override) : null;
+      admSch.max_classes_override = b.max_classes_override != null ? Number(b.max_classes_override) : null;
+      admSch.max_students_override = b.max_students_override != null ? Number(b.max_students_override) : null;
     }
+    const limits = schoolLimits(admSch, db.packages.find((item) => item.id === admSch.package_id));
+    const active = db.schoolClasses.filter((item) => item.school_id === admSch.id && item.status === 'active');
+    if (!Number.isSafeInteger(limits.classes) || limits.classes < 1 || !Number.isSafeInteger(limits.students) || limits.students < 1 || active.length > limits.classes || active.reduce((sum, item) => sum + item.max_students, 0) > limits.students) fail('سقف مدرسه نامعتبر یا کمتر از ظرفیت کلاس‌های موجود است.');
+    admSch.invite_identity ||= admSch.invite_code ? hashPasswordSalted('school-identity', admSch.invite_code) : randomId(24);
+    admSch.invite_revision = (admSch.invite_revision ?? 1) + 1;
+    admSch.invite_code = undefined;
     saveDB(db);
     const pkg = admSch.package_id ? db.packages.find((x) => x.id === admSch.package_id) : null;
     return { school: { ...admSch, package: pkg || null } } as T;

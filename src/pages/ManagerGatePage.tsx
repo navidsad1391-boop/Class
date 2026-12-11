@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { RoomFormField } from '../components/RoomFormField';
 import { useAuth } from '../context/AuthContext';
@@ -15,6 +15,12 @@ export function ManagerGatePage() {
   const [entered, setEntered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const schoolCode = params.get('school') || '';
+  const invitation = params.get('invite') || '';
+  useEffect(() => {
+    setForm({ school: schoolCode, login: '', password: '' });
+    setEntered(false); setError('');
+  }, [schoolCode, invitation]);
   if (entered && user?.role === 'school_manager') return <main dir="rtl" className="min-h-screen p-4 sm:p-8 bg-slate-50 dark:bg-[#050a14]">
     <div className="max-w-7xl mx-auto space-y-4"><button type="button" className="text-sm text-rose-500" onClick={() => { logout(); setEntered(false); }}>خروج</button><ManagerPanelTab /></div>
   </main>;
