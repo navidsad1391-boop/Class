@@ -12,7 +12,8 @@
     "build:pages": "VITE_STATIC_MODE=true vite build && node scripts/postbuild.mjs pages",
     "typecheck": "tsc --noEmit",
     "start": "NODE_ENV=production node --no-warnings --import tsx server/index.ts",
-    "build:android:web": "node scripts/build-android-web.mjs"
+    "build:android:web": "node scripts/build-android-web.mjs",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@fontsource/vazirmatn": "^5.2.5",
@@ -35,6 +36,7 @@
     "tsx": "^4.19.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/vite": "^4.0.6",
     "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.17",

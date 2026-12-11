@@ -1,0 +1,189 @@
+import { test, expect, type Locator, type Page } from '@playwright/test';
+
+async function login(page: Page, role: 'admin' | 'creator' | 'manager') {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  // No test publishes real class metadata or contacts third-party services.
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    return url.hostname === '127.0.0.1' || url.hostname === 'localhost' ? route.continue() : route.abort();
+  });
+  await page.goto('/#/auth');
+  await page.getByPlaceholder('admin یا teacher@novara.ir').fill(`${role}@novara.ir`);
+  await page.locator('input[type="password"]').fill('123456');
+  await page.getByRole('button', { name: 'ورود به حساب', exact: true }).click();
+  await expect(page).not.toHaveURL(/#\/auth/);
+  return errors;
+}
+
+async function typeAndKeepFocus(input: Locator, text: string) {
+  await input.scrollIntoViewIfNeeded();
+  await input.click();
+  await input.evaluate((element) => { element.setAttribute('data-focus-probe', 'original'); });
+  // Actual keyboard/input events, not React state injection or only fill().
+  await input.pressSequentially(text, { delay: 10 });
+  await expect(input).toHaveValue(text);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute('data-focus-probe', 'original');
+}
+
+test('admin package fields keep typed text, composition, and submit the same data', async ({ page }) => {
+  const errors = await login(page, 'admin');
+  await page.goto('/#/dashboard/admin');
+  await page.getByRole('button', { name: 'ساخت پکیج', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت پکیج' });
+  await typeAndKeepFocus(form.getByLabel('نام پکیج', { exact: true }), 'پکیج آزمایشی abc');
+  await typeAndKeepFocus(form.getByLabel('شناسه پکیج'), 'test-package');
+  await typeAndKeepFocus(form.getByLabel('قیمت (تومان)'), '۴۵۰۰۰۰');
+  await typeAndKeepFocus(form.getByLabel('تعداد کلاس پکیج'), '۳');
+  await typeAndKeepFocus(form.getByLabel('دانش‌آموز در کلاس'), '۳۰');
+  await typeAndKeepFocus(form.getByLabel('مدت (ماه)'), '۶');
+  await typeAndKeepFocus(form.getByLabel('ویژگی‌ها (با ویرگول جدا کنید)'), 'ضبط، تخته');
+  await expect(form.getByLabel('نام پکیج', { exact: true })).toHaveValue('پکیج آزمایشی abc');
+  await form.getByRole('button', { name: 'ساخت پکیج', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'پکیج‌های موجود' })).toContainText('پکیج آزمایشی abc');
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'پکیج‌های موجود' })).toContainText('پکیج آزمایشی abc');
+  expect(errors).toEqual([]);
+});
+
+test('creator forms are independent; school draft survives other updates and creates a school', async ({ page }) => {
+  const errors = await login(page, 'creator');
+  await page.goto('/#/dashboard/schools');
+  await page.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت مدرسه', exact: true });
+  for (const [label, value] of [
+    ['نام مدرسه', 'مدرسه نوین abc'], ['شناسه مدرسه', 'new-school'], ['تعداد کلاس مجاز', '۳'],
+    ['تعداد کل دانش‌آموز', '۹۰'], ['نام مدیر مدرسه', 'مدیر آزمایشی'], ['نام کاربری مدیر', 'school-test@example.test'], ['رمز مدیر مدرسه', 'pass-test-123'],
+  ]) await typeAndKeepFocus(form.getByLabel(label, { exact: true }), value);
+  await page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
+  const standalone = page.getByRole('form', { name: 'ساخت کلاس تکی', exact: true });
+  await typeAndKeepFocus(standalone.getByLabel('عنوان کلاس', { exact: true }), 'کلاس مستقل');
+  await page.getByRole('region', { name: 'حساب معلم', exact: true }).getByRole('button', { name: 'ساخت حساب معلم', exact: true }).click();
+  await expect(form.getByLabel('نام مدرسه', { exact: true })).toHaveValue('مدرسه نوین abc');
+  await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
+  await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه نوین abc');
+  await expect(page.getByRole('link', { name: /manager-gate\?school=new-school/ })).toBeVisible();
+  await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
+  await page.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
+  const schoolClass = page.getByRole('form', { name: 'ساخت کلاس مدرسه', exact: true });
+  for (const [label, value] of [['عنوان کلاس مدرسه', 'ریاضی هفتم'], ['شناسه کلاس مدرسه', 'math-seven'], ['تعداد دانش‌آموز کلاس', '۲۰'], ['ظرفیت کلاس', '۳۰']]) {
+    await typeAndKeepFocus(schoolClass.getByLabel(label, { exact: true }), value);
+  }
+  await schoolClass.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'کلاس‌های مدرسه', exact: true })).toContainText('ریاضی هفتم');
+  expect(errors).toEqual([]);
+});
+
+test('failed validation and cancel/reopen do not erase a typed draft', async ({ page }) => {
+  const errors = await login(page, 'admin');
+  await page.goto('/#/dashboard/admin');
+  await page.getByRole('button', { name: 'ساخت پکیج', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت پکیج' });
+  for (const [label, value] of [['نام پکیج', 'حفظ نوشته'], ['شناسه پکیج', 'keep-draft'], ['قیمت (تومان)', 'اشتباه'], ['تعداد کلاس پکیج', '۱'], ['دانش‌آموز در کلاس', '۳۰'], ['مدت (ماه)', '۱']]) {
+    await form.getByLabel(label, { exact: true }).fill(value);
+  }
+  await form.getByRole('button', { name: 'ساخت پکیج', exact: true }).click();
+  await expect(form.getByRole('alert')).toContainText('قیمت');
+  await expect(form.getByLabel('نام پکیج', { exact: true })).toHaveValue('حفظ نوشته');
+  await form.getByRole('button', { name: 'لغو', exact: true }).click();
+  await page.getByRole('button', { name: 'ساخت پکیج', exact: true }).click();
+  await expect(form.getByLabel('نام پکیج', { exact: true })).toHaveValue('حفظ نوشته');
+  expect(errors).toEqual([]);
+});
+
+test('manager uses the same working account form without creator controls', async ({ page }) => {
+  const errors = await login(page, 'manager');
+  await page.goto('/#/dashboard/manager');
+  await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'ساخت حساب معلم', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت حساب معلم' });
+  await typeAndKeepFocus(form.getByLabel('نام معلم', { exact: true }), 'معلم جدید');
+  await typeAndKeepFocus(form.getByLabel('ایمیل معلم', { exact: true }), 'new-teacher@example.test');
+  await typeAndKeepFocus(form.getByLabel('رمز معلم', { exact: true }), 'secret-test');
+  await form.getByRole('button', { name: 'ساخت حساب معلم', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'حساب‌های موجود' })).toContainText('معلم جدید');
+  expect(errors).toEqual([]);
+});
+
+test('Persian IME composition keeps the same school input and focus', async ({ page, context }) => {
+  const errors = await login(page, 'creator');
+  await page.goto('/#/dashboard/schools');
+  await page.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  const input = page.getByRole('form', { name: 'ساخت مدرسه', exact: true }).getByLabel('نام مدرسه', { exact: true });
+  await input.click();
+  const session = await context.newCDPSession(page);
+  await session.send('Input.imeSetComposition', { text: 'مدر', selectionStart: 3, selectionEnd: 3 });
+  await expect(input).toHaveValue('مدر');
+  await session.send('Input.insertText', { text: 'مدرسه' });
+  await expect(input).toHaveValue('مدرسه');
+  await expect(input).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('room editor uses the same controlled field and still accepts Persian typing', async ({ page }) => {
+  const errors = await login(page, 'creator');
+  await page.goto('/#/dashboard/rooms');
+  await page.getByRole('button', { name: 'ساخت اتاق جدید', exact: true }).click();
+  await typeAndKeepFocus(page.getByLabel('عنوان اتاق *', { exact: true }), 'اتاق آزمایشی abc');
+  expect(errors).toEqual([]);
+});
+
+test('admin manual capacity editor accepts Persian digits without browser prompts', async ({ page }) => {
+  const errors = await login(page, 'admin');
+  await page.goto('/#/dashboard/admin');
+  await page.getByRole('button', { name: 'تنظیم ظرفیت', exact: true }).first().click();
+  const form = page.getByRole('form', { name: 'تنظیم ظرفیت' });
+  await typeAndKeepFocus(form.getByLabel('حداکثر کلاس', { exact: true }), '۱۰');
+  await typeAndKeepFocus(form.getByLabel('حداکثر دانش‌آموز', { exact: true }), '۳۰۰');
+  await form.getByRole('button', { name: 'تنظیم ظرفیت', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('ظرفیت ذخیره شد.');
+  expect(errors).toEqual([]);
+});
+
+test.describe('real manager APK edition routing', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.5 NavidClassEdition/manager' });
+  test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('/#/manager-gate?school=manager-school');
+    const form = page.getByRole('form', { name: 'ورود مدیر مدرسه' });
+    await expect(form.getByLabel('کد یا لینک مدرسه')).toHaveValue('manager-school');
+    await typeAndKeepFocus(form.getByLabel('نام کاربری مدیر', { exact: true }), 'manager@novara.ir');
+    await typeAndKeepFocus(form.getByLabel('رمز مدیر مدرسه', { exact: true }), '123456');
+    await form.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('manager-school');
+    await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'خرید / تمدید بسته', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'ساخت حساب معلم', exact: true })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});
+
+test('regression: package name no longer snaps back to empty after each keystroke', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/dashboard/admin');
+  // Works against the old UI as well: it failed here with actual value "".
+  await page.getByRole('button', { name: /^(افزودن پکیج|ساخت پکیج)$/ }).click();
+  const name = page.locator('form input').first();
+  await name.pressSequentially('abc');
+  await expect(name).toHaveValue('abc');
+});
+
+test('standalone class accepts all fields and returns a persistent link', async ({ page }) => {
+  const errors = await login(page, 'creator');
+  await page.goto('/#/dashboard/schools');
+  await page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت کلاس تکی', exact: true });
+  await typeAndKeepFocus(form.getByLabel('عنوان کلاس', { exact: true }), 'کلاس ریاضی abc');
+  await typeAndKeepFocus(form.getByLabel('شناسه کلاس', { exact: true }), 'typed-room');
+  await form.getByLabel('معلم', { exact: true }).selectOption({ label: 'استاد سارا احمدی' });
+  await typeAndKeepFocus(form.getByLabel('رمز ورود معلم به کلاس', { exact: true }), 'class-pass');
+  await typeAndKeepFocus(form.getByLabel('تعداد دانش‌آموز', { exact: true }), '۲۵');
+  await form.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
+  await expect(page.getByRole('link', { name: /\/c\/typed-room/ })).toBeVisible({ timeout: 15_000 });
+  expect(errors).toEqual([]);
+});

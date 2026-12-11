@@ -1,3 +1,4 @@
+import { RoomFormField } from '../../components/RoomFormField';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import QRCode from 'qrcode';
@@ -638,10 +639,7 @@ export function RoomsTab() {
               <h3 className="font-extrabold text-base">{editing ? 'ویرایش اتاق' : 'ساخت اتاق جدید'}</h3>
               <button type="button" onClick={() => setModalOpen(false)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
-            <div>
-              <label className="block text-slate-500 mb-1">عنوان اتاق *</label>
-              <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 outline-none focus:border-cyan-500" />
-            </div>
+            <RoomFormField label="عنوان اتاق *" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
             {!editing && (
               <div>
                 <label className="block text-slate-500 mb-1">شناسه لینک (انگلیسی - اختیاری)</label>
