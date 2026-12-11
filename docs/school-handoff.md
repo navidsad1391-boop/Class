@@ -1,8 +1,8 @@
-# School links and real classrooms (Android 2.1.6)
+# School links and real classrooms (Android 2.1.7)
 
 ## Flow
 
-1. Creator creates a school with explicit capacities and manager credentials.
+1. Platform admin (`admin`) or creator (`creator`) creates a school with explicit capacities and manager credentials.
 2. Creator shares the **school** link (`#/manager-gate?school=…&invite=…`), not a `/c/…` classroom link.
 3. Manager pastes the complete school link and enters their username/password. In static mode, the encrypted invitation bootstraps that account/school into the manager APK's separate storage before authentication.
 4. Only the manager workspace offers school-class creation. The manager types the teacher's dedicated classroom username/password directly; there is no teacher selector in that form. Standalone-class creation is unchanged.
@@ -30,3 +30,5 @@ npm run test:browser
 ```
 
 The browser suite tests creator → separate manager browser context → third classroom browser context, with external HTTP traffic blocked. It also retains the input/focus/IME regressions and the working standalone-class flow. This is browser emulation, not a physical Android test.
+
+School creation uses the same `canCreateSchools` role policy in the workspace and static API. APK edition alone never grants this permission; school managers, operators, students and unauthenticated users cannot create schools.

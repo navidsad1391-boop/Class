@@ -25,7 +25,7 @@ export default defineConfig({
     { name: 'android-touch', use: { ...devices['Pixel 7'] } },
     { name: 'android-webview-profile', use: {
       ...devices['Pixel 7'],
-      userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.6 NavidClassEdition/creator',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.7 NavidClassEdition/creator',
     } },
   ],
 });

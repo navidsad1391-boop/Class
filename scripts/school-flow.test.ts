@@ -100,3 +100,17 @@ test('existing schools can get an encrypted school link without recreation', asy
   await assert.rejects(api('/api/school-classes', null, { school_id: 2 }), /وارد/);
   await assert.rejects(api('/api/school-classes?school_id=2'), /مجاز/);
 });
+
+test('platform admin can create schools; school managers and teachers cannot', async () => {
+  store.clear();
+  const admin = await login('admin@novara.ir');
+  const created = await api('/api/schools', admin.token, schoolBody);
+  assert.equal(created.school.name, schoolBody.name);
+  assert(created.school.invite_code);
+  const manager = await login('manager@novara.ir');
+  const teacher = await login('teacher@novara.ir');
+  for (const token of [manager.token, teacher.token, null]) {
+    await assert.rejects(api('/api/schools', token, { ...schoolBody, slug: 'forbidden-school' }), /فقط مدیر سیستم یا سازنده/);
+  }
+  assert.equal(readDB().schools.filter((school: any) => school.slug === 'forbidden-school').length, 0);
+});

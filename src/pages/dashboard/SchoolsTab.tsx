@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiFetch, buildAppUrl } from '../../utils/api';
 import { SchoolLink } from './administration/SchoolLink';
 import { useAuth } from '../../context/AuthContext';
+import { canCreateSchools } from '../../utils/schoolPermissions';
 import { toFaDigits } from '../../utils/format';
 import type { School, SchoolClass } from '../../types';
 import { AccountCreateForm, SchoolClassCredentials, SchoolClassForm, SchoolCreateForm, StandaloneClassForm, type PackageRow, type Teacher } from './administration/Forms';
@@ -11,9 +12,9 @@ const card = 'min-w-0 p-5 rounded-2xl border border-slate-200 dark:border-white/
 /** One workspace for schools. Creator and manager routes no longer duplicate forms. */
 export function SchoolsTab() {
   const { user } = useAuth();
-  const creator = user?.role === 'creator';
+  const platformOwner = canCreateSchools(user?.role);
   const manager = user?.role === 'school_manager';
-  const allowed = creator || manager || user?.role === 'admin';
+  const allowed = platformOwner || manager;
   const [schools, setSchools] = useState<School[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
@@ -52,7 +53,7 @@ export function SchoolsTab() {
     <div className="space-y-6">
       {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {message && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">{message}</p>}
-      {creator && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {platformOwner && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section aria-label="ایجاد مدرسه" className={card}><SchoolCreateForm onSaved={(item) => { setSchools((items) => [...items, item]); setSelectedId(item.id); setMessage('مدرسه ساخته شد.'); reload(); }} /></section>
         <section aria-label="ایجاد کلاس تکی" className={card}><StandaloneClassForm teachers={teachers} onSaved={() => setMessage('کلاس تکی ساخته شد.')} /></section>
       </div>}
@@ -76,7 +77,7 @@ export function SchoolsTab() {
       {school && <section className={card} aria-label="کلاس‌های مدرسه">
         <h2 className="font-bold">کلاس‌های {school.name}</h2>
         {manager && <SchoolClassForm key={school.id} school={school} onSaved={(item) => { setClasses((items) => [...items, item]); setMessage('اتاق کلاس مدرسه ساخته شد.'); }} />}
-        {creator && <p className="text-sm text-slate-500">لینک مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
+        {platformOwner && <p className="text-sm text-slate-500">لینک مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
         <div className="space-y-2">{classes.map((item) => <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 dark:bg-white/5 p-3 text-sm">
           <div><b>{item.title}</b><p>{item.teacher_username ? `نام کاربری معلم: ${item.teacher_username} · ` : ''}{toFaDigits(item.student_count)} دانش‌آموز · {item.status === 'active' ? 'فعال' : 'غیرفعال'}</p></div>
           {manager && <div className="w-full">{!item.teacher_username && <p className="mb-2 text-xs text-amber-600">اتاق این کلاس قدیمی آماده شد؛ ابتدا نام کاربری و رمز معلم را تعیین کنید.</p>}<SchoolClassCredentials item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? updated : entry))} /></div>}
@@ -103,10 +104,10 @@ export function SchoolsTab() {
         </form>}
       </section>}
       <section className={card} aria-label="حساب معلم"><AccountCreateForm role="operator" onSaved={() => { setMessage('حساب معلم ساخته شد.'); reload(); }} /></section>
-      {creator && <section className={card} aria-label="حساب مدیر"><AccountCreateForm role="school_manager" onSaved={() => { setMessage('حساب مدیر ساخته شد.'); reload(); }} /></section>}
+      {platformOwner && <section className={card} aria-label="حساب مدیر"><AccountCreateForm role="school_manager" onSaved={() => { setMessage('حساب مدیر ساخته شد.'); reload(); }} /></section>}
       <section className={card} aria-label="حساب‌های موجود">
-        <h2 className="font-bold">معلمان{creator ? ' و مدیران' : ''}</h2>
-        {accounts.filter((item) => item.role === 'operator' || (creator && item.role === 'school_manager')).map((item) => <div key={item.id} className="text-sm"><b>{item.name}</b><p dir="ltr" className="break-all text-slate-500">{item.email}</p></div>)}
+        <h2 className="font-bold">معلمان{platformOwner ? ' و مدیران' : ''}</h2>
+        {accounts.filter((item) => item.role === 'operator' || (platformOwner && item.role === 'school_manager')).map((item) => <div key={item.id} className="text-sm"><b>{item.name}</b><p dir="ltr" className="break-all text-slate-500">{item.email}</p></div>)}
       </section>
     </div>
   );
