@@ -73,18 +73,18 @@ export function getAndroidAppEdition(): AndroidAppEdition {
   if (typeof window !== 'undefined') {
     const w = window as BridgeWindow;
     try {
-      const raw = (w.NOVARAAndroid?.getAppEdition?.() || w.AndroidBridge?.getAppEdition?.() || '')
+      const raw = (w.NOVARAAndroid?.getAppEdition?.() || w.NavidClassAndroid?.getAppEdition?.() || w.AndroidBridge?.getAppEdition?.() || '')
         .toString()
         .trim()
         .toLowerCase();
-      if (raw === 'creator' || raw === 'teacher' || raw === 'student') return raw;
+      if (raw === 'creator' || raw === 'teacher' || raw === 'student' || raw === 'manager') return raw;
     } catch {
       // ignore
     }
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const m = ua.match(/NOVARAEdition\/(creator|teacher|student)\b/i);
-  if (m) return m[1].toLowerCase() as 'creator' | 'teacher' | 'student';
+  const m = ua.match(/(?:NOVARAEdition|NavidClassEdition)\/(creator|teacher|student|manager)\b/i);
+  if (m) return m[1].toLowerCase() as Exclude<AndroidAppEdition, null>;
   return null;
 }
 
@@ -113,12 +113,12 @@ export function getAndroidAppVersion(): string | null {
   if (typeof window === 'undefined') return null;
   const w = window as BridgeWindow;
   try {
-    const v = w.NOVARAAndroid?.getAppVersion?.() || w.AndroidBridge?.getAppVersion?.();
+    const v = w.NOVARAAndroid?.getAppVersion?.() || w.NavidClassAndroid?.getAppVersion?.() || w.AndroidBridge?.getAppVersion?.();
     if (v && typeof v === 'string') return v;
   } catch {
     // ignore
   }
-  const m = (typeof navigator !== 'undefined' ? navigator.userAgent : '').match(/NOVARAAndroid\/([0-9.]+)/);
+  const m = (typeof navigator !== 'undefined' ? navigator.userAgent : '').match(/(?:NOVARAAndroid|NavidClassAndroid)\/([0-9.]+)/);
   return m ? m[1] : null;
 }
 
@@ -240,6 +240,7 @@ export function isRoomLicenseExpired(expiresAt?: string | null, nowMs = Date.now
 
 type BridgeWindow = Window & {
   NOVARAAndroid?: NativeAndroidBridge;
+  NavidClassAndroid?: NativeAndroidBridge;
   AndroidBridge?: NativeAndroidBridge;
   Capacitor?: {
     Plugins?: {
