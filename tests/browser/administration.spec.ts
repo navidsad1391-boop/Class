@@ -138,7 +138,7 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.6 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.7 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -232,4 +232,22 @@ test('school link works in separate manager storage and creates a real portable 
     await expect(guest.getByText('مدرسه مستقل', { exact: false })).toBeVisible();
     expect(errors).toEqual([]);
   } finally { await managerContext.close(); await guestContext.close(); }
+});
+
+test('system admin sees creation controls and can create a school without switching accounts', async ({ page }) => {
+  const errors = await login(page, 'admin');
+  await page.goto('/#/dashboard/schools');
+  await expect(page.getByRole('button', { name: 'ساخت کلاس تکی', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت مدرسه', exact: true });
+  for (const [label, value] of [
+    ['نام مدرسه', 'مدرسه مدیر سیستم'], ['شناسه مدرسه', 'admin-school'], ['تعداد کلاس مجاز', '۲'], ['تعداد کل دانش‌آموز', '۶۰'],
+    ['نام مدیر مدرسه', 'مدیر مدرسه جدید'], ['نام کاربری مدیر', 'admin-created-manager@example.test'], ['رمز مدیر مدرسه', 'new-manager-secret'],
+  ]) await typeAndKeepFocus(form.getByLabel(label, { exact: true }), value);
+  await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه مدیر سیستم');
+  await expect(page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true })).toHaveAttribute('href', /manager-gate\?school=admin-school&invite=/);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
 });

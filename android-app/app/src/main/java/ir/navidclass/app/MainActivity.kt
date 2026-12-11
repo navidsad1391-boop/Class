@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ALLOWED_ORIGIN = "https://navidsad1391-boop.github.io"
-        private const val APP_VERSION = "2.1.6"
+        private const val APP_VERSION = "2.1.7"
         private const val TEACHER_GATE_URL = "https://navidsad1391-boop.github.io/Class/#/teacher-gate"
         private const val STUDENT_GATE_URL = "https://navidsad1391-boop.github.io/Class/#/student-gate"
     }

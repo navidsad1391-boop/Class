@@ -1,3 +1,4 @@
+import { canCreateSchools } from './schoolPermissions';
 import { decryptSchoolInvite, encryptSchoolInvite } from './schoolInvite';
 import { ALL_CATALOG, findPlanForCheckout } from '../../server/plans';
 import type { Invoice, OrgSettings, Recording, Room, UploadedFile, User, UserRole } from '../types';
@@ -2183,7 +2184,7 @@ export async function handleStaticApi<T = unknown>(
     return { schools: result } as T;
   }
   if (p === '/api/schools' && method === 'POST') {
-    if (!authUser || authUser.role !== 'creator') fail('فقط کاربرِ «سازنده» می‌تواند مدرسه بسازد.');
+    if (!authUser || !canCreateSchools(authUser.role)) fail('فقط مدیر سیستم یا سازنده می‌تواند مدرسه بسازد.');
     const b = parseJsonBody(options);
     const name = String(b.name || '').trim();
     const slug = String(b.slug || '').trim();
@@ -2435,7 +2436,7 @@ export async function handleStaticApi<T = unknown>(
   if (p === '/api/creator/limit-check' && method === 'POST') {
     if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
     const au = authUser!;
-    if (au.role !== 'creator' && au.role !== 'school_manager') fail('فقط سازنده یا مدیر مدرسه می‌تواند بررسی محدودیت کند.');
+    if (!canCreateSchools(au.role) && au.role !== 'school_manager') fail('فقط مدیر سیستم، سازنده یا مدیر مدرسه می‌تواند بررسی محدودیت کند.');
     const b = parseJsonBody(options);
     const schoolId = Number(b.school_id);
     const school = db.schools.find((x) => x.id === schoolId);
