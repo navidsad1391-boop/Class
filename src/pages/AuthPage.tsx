@@ -1,24 +1,18 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { LogIn, UserPlus, Radio, ShieldCheck, GraduationCap, User as UserIcon } from 'lucide-react';
+import { LogIn, UserPlus } from 'lucide-react';
 import { Logo } from '../components/Logo';
 import { assetUrl } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { useToast } from '../context/ToastContext';
 
-const DEMO_ACCOUNTS = [
-  { label: 'مدیر / برگزارکننده', name: 'نوید صادقی', email: 'admin@novara.ir', icon: ShieldCheck, color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
-  { label: 'مدرس / اپراتور', name: 'استاد سارا احمدی', email: 'teacher@novara.ir', icon: GraduationCap, color: 'text-violet-400 border-violet-500/30 bg-violet-500/10' },
-  { label: 'دانش‌آموز / کاربر', name: 'علی رضایی', email: 'student@novara.ir', icon: UserIcon, color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
-];
-
 export function AuthPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('admin@novara.ir');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('123456');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState<'student' | 'operator'>('student');
   const [busy, setBusy] = useState(false);
 
@@ -38,19 +32,6 @@ export function AuthPage() {
         const u = await register({ name, email, phone, password, role });
         toast(`حساب کاربری ${u.name} با موفقیت ساخته شد!`, 'success');
       }
-      navigate('/dashboard');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const quickLogin = async (demoEmail: string) => {
-    setBusy(true);
-    try {
-      const u = await login(demoEmail, '123456');
-      toast(`ورود سریع با حساب ${u.name}`, 'success');
       navigate('/dashboard');
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -88,7 +69,7 @@ export function AuthPage() {
           <div>
             <h1 className="text-2xl font-black">{mode === 'login' ? 'ورود به پنل کاربری' : 'ساخت حساب کاربری جدید'}</h1>
             <p className="text-xs text-slate-400 mt-1">
-              {mode === 'login' ? 'یا با یک کلیک از حساب‌های آماده زیر استفاده کنید' : 'در چند ثانیه عضو پلتفرم شوید'}
+              {mode === 'login' ? 'نام کاربری و رمز اختصاصی خود را وارد کنید' : 'در چند ثانیه عضو پلتفرم شوید'}
             </p>
           </div>
 
@@ -156,7 +137,7 @@ export function AuthPage() {
                 required
                 type={mode === 'login' ? 'text' : 'email'}
                 dir="ltr"
-                placeholder={mode === 'login' ? 'admin یا teacher@novara.ir' : 'name@example.com'}
+                placeholder={mode === 'login' ? 'نام کاربری یا ایمیل' : 'name@example.com'}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 outline-none focus:border-cyan-500"
@@ -186,36 +167,7 @@ export function AuthPage() {
             </button>
           </form>
 
-          <div className="pt-5 border-t border-white/10 space-y-2.5">
-            <div className="text-[11px] text-slate-400 text-center">ورود سریع با حساب‌های دمو (رمز همه: <code className="text-cyan-400">123456</code>)</div>
-            <div className="grid grid-cols-1 gap-2">
-              {DEMO_ACCOUNTS.map((d) => {
-                const Icon = d.icon;
-                return (
-                  <button
-                    key={d.email}
-                    disabled={busy}
-                    onClick={() => quickLogin(d.email)}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between transition hover:brightness-125 cursor-pointer ${d.color}`}
-                  >
-                    <span className="flex items-center gap-2 font-bold">
-                      <Icon className="w-4 h-4" />
-                      {d.label} ({d.name})
-                    </span>
-                    <span dir="ltr" className="text-[10px] opacity-80">{d.email}</span>
-                  </button>
-                );
-              })}
-            </div>
 
-            <Link
-              to="/room/cyber-security"
-              className="mt-3 w-full py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold flex items-center justify-center gap-2 text-slate-200 transition"
-            >
-              <Radio className="w-3.5 h-3.5 text-emerald-400" />
-              ورود مستقیم به‌عنوان میهمان به کلاس نمونه
-            </Link>
-          </div>
         </div>
       </div>
     </div>

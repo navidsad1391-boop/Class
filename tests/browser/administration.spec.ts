@@ -1,6 +1,15 @@
+import { administrationFixture } from '../fixtures/administration';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
-async function login(page: Page, role: 'admin' | 'creator' | 'manager') {
+async function setupFixture(page: Page) {
+  await page.goto('/#/auth');
+  await page.waitForFunction(() => Boolean(localStorage.getItem('novara_static_db_v1')));
+  const raw = await page.evaluate(() => localStorage.getItem('novara_static_db_v1'));
+  const fixture = administrationFixture(JSON.parse(raw!));
+  await page.evaluate((db) => localStorage.setItem('novara_static_db_v1', JSON.stringify(db)), fixture);
+}
+
+async function login(page: Page, role: 'admin' | 'creator' | 'manager' | 'student') {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // No test publishes real class metadata or contacts third-party services.
@@ -8,9 +17,9 @@ async function login(page: Page, role: 'admin' | 'creator' | 'manager') {
     const url = new URL(route.request().url());
     return url.hostname === '127.0.0.1' || url.hostname === 'localhost' ? route.continue() : route.abort();
   });
-  await page.goto('/#/auth');
-  await page.getByPlaceholder('admin یا teacher@novara.ir').fill(`${role}@novara.ir`);
-  await page.locator('input[type="password"]').fill('123456');
+  await setupFixture(page);
+  await page.getByPlaceholder('نام کاربری یا ایمیل').fill(role === 'creator' ? 'navid.sad.1391' : `${role}@novara.ir`);
+  await page.locator('input[type="password"]').fill(role === 'creator' ? 'test-creator-password' : '123456');
   await page.getByRole('button', { name: 'ورود به حساب', exact: true }).click();
   await expect(page).not.toHaveURL(/#\/auth/);
   return errors;
@@ -138,10 +147,11 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.8 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.9 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    await setupFixture(page);
     await page.goto('/#/manager-gate?school=manager-school');
     const form = page.getByRole('form', { name: 'ورود مدیر مدرسه' });
     await expect(form.getByLabel('کد یا لینک مدرسه')).toHaveValue('manager-school');
@@ -175,7 +185,7 @@ test('standalone class accepts all fields and returns a persistent link', async 
   const form = page.getByRole('form', { name: 'ساخت کلاس تکی', exact: true });
   await typeAndKeepFocus(form.getByLabel('عنوان کلاس', { exact: true }), 'کلاس ریاضی abc');
   await typeAndKeepFocus(form.getByLabel('شناسه کلاس', { exact: true }), 'typed-room');
-  await form.getByLabel('معلم', { exact: true }).selectOption({ label: 'استاد سارا احمدی' });
+  await form.getByLabel('معلم', { exact: true }).selectOption({ label: 'معلم آزمایشی' });
   await typeAndKeepFocus(form.getByLabel('رمز ورود معلم به کلاس', { exact: true }), 'class-pass');
   await typeAndKeepFocus(form.getByLabel('تعداد دانش‌آموز', { exact: true }), '۲۵');
   await form.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
@@ -304,4 +314,65 @@ test('school edit keeps typing stable, resets forgotten credentials and persists
   await expect(updated.getByLabel('رمز جدید مدیر (اختیاری)', { exact: true })).toHaveValue('');
   await expect(updated.getByLabel('تعداد کلاس مجاز', { exact: true })).toHaveValue('4');
   expect(errors).toEqual([]);
+});
+
+test('public login has no sample accounts or exposed creator credentials; support is easy to find', async ({ page }) => {
+  const errors:string[]=[]; page.on('pageerror',(e)=>errors.push(e.message));
+  await page.goto('/#/auth');
+  await expect(page.getByPlaceholder('نام کاربری یا ایمیل')).toHaveValue('');
+  await expect(page.locator('input[type="password"]')).toHaveValue('');
+  await expect(page.getByText('ورود سریع با حساب‌های دمو', { exact:false })).toHaveCount(0);
+  await expect(page.getByText('استاد سارا احمدی', { exact:false })).toHaveCount(0);
+  await expect(page.getByText('navid.sad.1391', { exact:false })).toHaveCount(0);
+  await page.getByRole('button',{name:'پشتیبانی',exact:true}).click();
+  const form=page.getByRole('form',{name:'ارسال پیام پشتیبانی'});
+  await typeAndKeepFocus(form.getByLabel('نام و نام خانوادگی'),'نام خانوادگی واقعی');
+  await typeAndKeepFocus(form.getByLabel('پیام شما'),'نیاز به راهنمایی دارم');
+  await expect(form.getByRole('button',{name:'ارسال پیام',exact:true})).toBeDisabled();
+  await expect(page.getByRole('note')).toContainText('اتصال سرور فعال نیست');
+  expect(errors).toEqual([]);
+});
+
+test('creator creates an admin with explicit grants and can revoke them without form remounts', async ({page})=>{
+ const errors=await login(page,'creator'); await page.goto('/#/dashboard/platform');
+ const form=page.getByRole('form',{name:'ساخت ادمین برنامه'});
+ await typeAndKeepFocus(form.getByLabel('نام و نام خانوادگی'),'ادمین پشتیبانی واقعی');
+ await typeAndKeepFocus(form.getByLabel('نام کاربری ادمین'),'browser-support-admin');
+ await typeAndKeepFocus(form.getByLabel('رمز ادمین',{exact:true}),'browser-support-secret');
+ await form.getByLabel('مشاهده و پاسخ پشتیبانی',{exact:true}).check();
+ await form.getByRole('button',{name:'ساخت ادمین',exact:true}).click();
+ const existing=page.getByRole('form',{name:'دسترسی‌های ادمین پشتیبانی واقعی'});
+ await expect(existing).toBeVisible();
+ await expect(existing.getByLabel('مشاهده و پاسخ پشتیبانی',{exact:true})).toBeChecked();
+ await expect(existing.getByLabel('ورود پشتیبانی به حساب کاربران',{exact:true})).not.toBeChecked();
+ await existing.getByLabel('مشاهده و پاسخ پشتیبانی',{exact:true}).uncheck();
+ await existing.getByRole('button',{name:'ذخیره دسترسی‌ها',exact:true}).click();
+ await page.reload();
+ await expect(existing.getByLabel('مشاهده و پاسخ پشتیبانی',{exact:true})).not.toBeChecked();
+ expect(errors).toEqual([]);
+});
+
+test('support account correction is explicit, audited and returns to the creator account', async({page})=>{
+ const errors=await login(page,'student');
+ // Explicit local fixture for the support UI. Server persistence is tested separately against real HTTP/SQLite.
+ await page.evaluate(()=>{
+   const db=JSON.parse(localStorage.getItem('novara_static_db_v1')!);
+   db.tickets.push({id:151,user_id:3,ticket_number:'TK-UI-151',sender_name:'دانش‌آموز آزمایشی',subject:'اصلاح مشخصات',category:'technical',status:'open',created_at:new Date().toISOString(),messages:[{id:152,sender_name:'دانش‌آموز آزمایشی',message:'لطفاً مشخصات را اصلاح کنید',is_staff:0,created_at:new Date().toISOString()}]});
+   db.nextId=153;localStorage.setItem('novara_static_db_v1',JSON.stringify(db));
+ });
+ await login(page,'creator'); await page.goto('/#/dashboard/support');
+ await expect(page.getByText('دانش‌آموز آزمایشی • شماره حساب: 3', {exact:false})).toBeVisible();
+ page.once('dialog',(dialog)=>dialog.accept());
+ await page.getByRole('button',{name:'ورود پشتیبانی به حساب',exact:true}).click();
+ const profile=page.getByRole('form',{name:'اصلاح حساب در نشست پشتیبانی'});
+ await expect(profile).toBeVisible();
+ const name=profile.getByLabel('نام و نام خانوادگی'); await name.fill(''); await typeAndKeepFocus(name,'نام کاربر اصلاح‌شده');
+ await profile.getByRole('button',{name:'ذخیره اصلاحات حساب'}).click();
+ await expect(profile.getByRole('status')).toContainText('با ثبت سابقه');
+ await page.getByRole('button',{name:'پایان پشتیبانی و بازگشت به حساب خودم'}).click();
+ await expect(page).toHaveURL(/dashboard\/support/);
+ const snapshot=await page.evaluate(()=>JSON.parse(localStorage.getItem('novara_static_db_v1')!));
+ expect(snapshot.users.find((u:any)=>u.id===3).name).toBe('نام کاربر اصلاح‌شده');
+ expect(snapshot.audit.some((entry:any)=>entry.actor_id===1&&entry.target_id===3&&entry.action==='PUT /api/auth/me')).toBeTruthy();
+ expect(errors).toEqual([]);
 });

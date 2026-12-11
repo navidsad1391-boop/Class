@@ -6,6 +6,7 @@ on:
     paths:
       - 'android-app/**'
       - 'src/**'
+      - 'server/**'
       - 'public/**'
       - 'scripts/build-android-web.mjs'
       - 'scripts/*.test.ts'
@@ -14,6 +15,7 @@ on:
       - 'vite.config.ts'
       - 'client.html'
       - 'tests/browser/**'
+      - 'tests/fixtures/**'
       - 'playwright.config.ts'
       - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
@@ -38,7 +40,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts
+          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts
           npm run build:android:web
 
       - name: Test real keyboard input against the bundled production UI
@@ -102,7 +104,22 @@ jobs:
 
       - name: Build ALL 4 Android APKs (Creator + Manager + Teacher + Student)
         working-directory: android-app
-        run: gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace 2>&1 | tee /tmp/novara-gradle.log; then
+            exit 0
+          else
+            python3 - <<'PYDIAG'
+          from pathlib import Path
+          text = Path('/tmp/novara-gradle.log').read_text(errors='replace')
+          start = text.find('FAILURE:')
+          details = text[start:start+10000] if start >= 0 else text[-10000:]
+          escaped = details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=Android Gradle build failed::{escaped}')
+          PYDIAG
+            exit 1
+          fi
 
       - name: Verify embedded UI bytes in all APKs
         run: python3 scripts/verify-apk-web.py
@@ -134,14 +151,16 @@ jobs:
         run: |
           set -euo pipefail
           TAG="android-latest"
-          TITLE="NOVARA Android Apps v2.1.8 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
+          TITLE="NOVARA Android Apps v2.1.9 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
           NOTES=$(cat <<'EON'
-          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.8` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
+          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.9` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
+
+          حساب‌های نمایشی حذف شده‌اند. ساخت ادمین و مجوزهای جداگانه، ورود نظارتی به کلاس پُر و پشتیبانی دارای ثبت سابقه اضافه شده است. ارسال پشتیبانی تا اتصال به سرور واقعی غیرفعال است؛ نصب APK به‌تنهایی هاست و همگام‌سازی مشترک ایجاد نمی‌کند.
 
           رابط وب جدید داخل خود هر چهار APK قرار دارد و از نسخهٔ کش‌شدهٔ سایت بارگیری نمی‌شود. اتصال‌های آنلاین همچنان اینترنت می‌خواهند.
 
           1. **`NOVARA-Creator.apk` (نسخه سازنده — `ir.novara.creator`):**
-             مخصوص شما (صاحب سامانه). ساخت و مدیریت کلاس‌ها، صدور نام کاربری و رمز مدرس، تعیین تاریخ انقضای اشتراک، مسدودسازی فوری و اشتراک صفحه.
+             مخصوص شما (صاحب سامانه). ساخت و مدیریت کلاس‌ها، ساخت ادمین با مجوزهای جداگانه، مدیریت پشتیبانی، صدور نام کاربری و رمز مدرس، تعیین تاریخ انقضای اشتراک، مسدودسازی فوری و اشتراک صفحه.
           2. **`NOVARA-Manager.apk` (نسخه مدیر مدرسه — `ir.novara.manager`):**
              پنل مدیریت مدرسه، ساخت و مدیریت کلاس‌ها، تعیین ظرفیت شرکت‌کنندگان هر کلاس، بدون خرید یا تغییر اشتراک.
           3. **`NOVARA-Teacher.apk` (نسخه مدرس — `ir.novara.teacher`):**

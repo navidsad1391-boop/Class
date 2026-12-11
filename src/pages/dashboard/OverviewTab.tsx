@@ -1,3 +1,4 @@
+import { hasPermission } from '../../utils/permissions';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -45,9 +46,11 @@ export function OverviewTab() {
   const [data, setData] = useState<OverviewResponse | null>(null);
 
   useEffect(() => {
+    if (!hasPermission(user, 'monitor')) return;
     apiFetch<OverviewResponse>('/api/overview').then(setData).catch(() => {});
-  }, []);
+  }, [user]);
 
+  if (!hasPermission(user, 'monitor')) return <div className="space-y-4"><h1 className="text-xl font-bold">پنل {user?.name}</h1><p>آمار سراسری فقط با مجوز مشاهده آمار نمایش داده می‌شود.</p><Link to="/dashboard/support" className="text-cyan-600 underline">پشتیبانی و پیام‌های من</Link></div>;
   if (!data) {
     return <div className="py-16 text-center text-sm text-slate-400">در حال دریافت آمار زنده...</div>;
   }

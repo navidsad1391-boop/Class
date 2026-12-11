@@ -18,6 +18,9 @@ import tasksRoutes from './routes/tasks.ts';
 import billingRoutes from './routes/billing.ts';
 import enterpriseRoutes from './routes/enterprise.ts';
 import supportRoutes from './routes/support.ts';
+import platformRoutes from './routes/platform.ts';
+import { hasPermission } from '../src/utils/permissions.ts';
+import { optionalAuth, type AuthedRequest } from './auth.ts';
 import publicApiRoutes from './routes/publicApi.ts';
 
 initDatabase();
@@ -157,6 +160,20 @@ app.get('/api/ice', (_req, res) => {
   res.json({ ok: true, region: process.env.SERVER_REGION || 'global', iceServers });
 });
 
+app.use('/api', optionalAuth, (req: AuthedRequest, res, next) => {
+  const path = req.path;
+  if (path === '/overview' && !hasPermission(req.user, 'monitor')) { res.status(403).json({ error: 'مجوز مشاهده آمار سامانه ندارید.' }); return; }
+  if ((path === '/rooms' || path === '/rooms/quick-create' || /^\/rooms\/\d+(?:\/members(?:\/\d+)?)?$/.test(path)) && req.method !== 'GET' && !hasPermission(req.user, 'rooms_manage')) { res.status(403).json({ error: 'مجوز مدیریت کلاس‌ها ندارید.' }); return; }
+  if (path.startsWith('/enterprise/') && req.method !== 'GET' && !hasPermission(req.user,'billing_manage')) { res.status(403).json({ error: 'مجوز تغییر تنظیمات سامانه ندارید.' }); return; }
+  if (path === '/auth/users' && !hasPermission(req.user, 'schools_manage') && !hasPermission(req.user, 'rooms_manage')) { res.status(403).json({ error: 'مجوز مشاهده حساب‌ها ندارید.' }); return; }
+
+  if (req.user?.support_actor_id && req.method !== 'GET') {
+    if (req.path !== '/auth/me' || req.method !== 'PUT') { res.status(403).json({ error: 'نشست پشتیبانی فقط برای اصلاح مشخصات حساب مجاز است.' }); return; }
+    db.prepare('INSERT INTO audit_log (actor_id,target_id,action) VALUES (?,?,?)').run(req.user.support_actor_id,req.user.id,`support:profile ${req.method} ${req.path}`);
+  }
+  next();
+});
+app.use('/api/platform', platformRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/rooms', roomsRoutes);
 app.use('/api/recordings', recordingsRoutes);

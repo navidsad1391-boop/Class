@@ -1,3 +1,4 @@
+import { hasPermission } from '../../utils/permissions';
 import { useEffect, useState } from 'react';
 import { FileText, Tag, Trash2, Plus, Sparkles } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
@@ -22,7 +23,7 @@ interface Coupon {
 export function BillingTab() {
   const { user } = useAuth();
   const { toast } = useToast();
-  const isStaff = user?.role === 'admin' || user?.role === 'operator';
+  const isStaff = hasPermission(user, 'billing_manage');
 
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [sub, setSub] = useState<OrgSettings | null>(null);
@@ -42,7 +43,7 @@ export function BillingTab() {
   };
 
   useEffect(() => {
-    if (user?.role !== 'school_manager') load().catch(() => {});
+    if (hasPermission(user, 'billing_manage')) load().catch(() => {});
   }, [user?.role]);
 
   const addCoupon = async (e: React.FormEvent) => {
@@ -57,7 +58,7 @@ export function BillingTab() {
     }
   };
 
-  if (user?.role === 'school_manager') return <p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p>;
+  if (!hasPermission(user, 'billing_manage')) return <p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p>;
 
   return (
     <div className="space-y-6">

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db } from '../db.ts';
-import { requireAuth, signToken, type AuthedRequest } from '../auth.ts';
+import { readAuthUser, requireAuth, signToken, type AuthedRequest } from '../auth.ts';
 
 const router = Router();
 const COLORS = ['#06b6d4', '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#14b8a6'];
@@ -84,12 +84,13 @@ router.post('/login', (req, res) => {
     }
   }
 
-  if (!row || !bcrypt.compareSync(String(password), row.password_hash)) {
+  if (!row || !readAuthUser(row.id) || !bcrypt.compareSync(String(password), row.password_hash)) {
     res.status(401).json({ error: 'نام کاربری / ایمیل یا رمز عبور نادرست است.' });
     return;
   }
   const token = signToken(row);
-  const { password_hash: _, ...user } = row;
+  db.prepare('INSERT INTO audit_log (actor_id,target_id,action) VALUES (?,?,?)').run(row.id,row.id,'auth:login');
+  const user = { ...row, ...readAuthUser(row.id) } as any; delete user.password_hash;
   res.json({ token, user });
 });
 
@@ -97,11 +98,12 @@ router.get('/me', requireAuth, (req: AuthedRequest, res) => {
   const user = db
     .prepare('SELECT id, name, email, phone, role, avatar_color, bio, created_at FROM users WHERE id = ?')
     .get(req.user!.id);
-  res.json({ user });
+  res.json({ user: { ...user as object, ...req.user } });
 });
 
 router.put('/me', requireAuth, (req: AuthedRequest, res) => {
   const { name, phone, bio } = req.body || {};
+  if (['role','permissions','email','password','disabled'].some((key) => req.body?.[key] !== undefined)) { res.status(403).json({ error: 'تغییر نقش، رمز یا مجوز از این مسیر مجاز نیست.' }); return; }
   db.prepare('UPDATE users SET name = ?, phone = ?, bio = ? WHERE id = ?').run(
     String(name || req.user!.name).trim(),
     String(phone || '').trim(),
@@ -111,7 +113,7 @@ router.put('/me', requireAuth, (req: AuthedRequest, res) => {
   const user = db
     .prepare('SELECT id, name, email, phone, role, avatar_color, bio, created_at FROM users WHERE id = ?')
     .get(req.user!.id);
-  res.json({ user });
+  res.json({ user: { ...user as object, ...req.user } });
 });
 
 router.get('/users', requireAuth, (_req, res) => {

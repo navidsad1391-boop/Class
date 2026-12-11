@@ -3,7 +3,7 @@ import { apiFetch, buildAppUrl } from '../../utils/api';
 import { SchoolLink } from './administration/SchoolLink';
 import { useAuth } from '../../context/AuthContext';
 import { schoolLimits } from '../../utils/schoolCapacity';
-import { canCreateSchools } from '../../utils/schoolPermissions';
+import { hasPermission } from '../../utils/permissions';
 import { toFaDigits } from '../../utils/format';
 import type { School, SchoolClass } from '../../types';
 import { AccountCreateForm, SchoolClassCapacityForm, SchoolClassCredentials, SchoolClassForm, SchoolCreateForm, SchoolEditForm, StandaloneClassForm, type PackageRow, type Teacher } from './administration/Forms';
@@ -13,9 +13,10 @@ const card = 'min-w-0 p-5 rounded-2xl border border-slate-200 dark:border-white/
 /** One workspace for schools. Creator and manager routes no longer duplicate forms. */
 export function SchoolsTab() {
   const { user } = useAuth();
-  const platformOwner = canCreateSchools(user?.role);
+  const platformOwner = hasPermission(user, 'schools_manage');
   const manager = user?.role === 'school_manager';
-  const allowed = platformOwner || manager;
+  const classManager = hasPermission(user, 'rooms_manage');
+  const allowed = platformOwner || classManager || manager;
   const [schools, setSchools] = useState<School[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
@@ -52,9 +53,9 @@ export function SchoolsTab() {
     <div className="space-y-6">
       {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {message && <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">{message}</p>}
-      {platformOwner && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section aria-label="ایجاد مدرسه" className={card}><SchoolCreateForm onSaved={(item) => { setSchools((items) => [...items, item]); setSelectedId(item.id); setMessage('مدرسه ساخته شد.'); reload(); }} /></section>
-        <section aria-label="ایجاد کلاس تکی" className={card}><StandaloneClassForm teachers={teachers} onSaved={() => setMessage('کلاس تکی ساخته شد.')} /></section>
+      {(platformOwner || classManager) && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {platformOwner && <section aria-label="ایجاد مدرسه" className={card}><SchoolCreateForm onSaved={(item) => { setSchools((items) => [...items, item]); setSelectedId(item.id); setMessage('مدرسه ساخته شد.'); reload(); }} /></section>}
+        {classManager && <section aria-label="ایجاد کلاس تکی" className={card}><StandaloneClassForm teachers={teachers} onSaved={() => setMessage('کلاس تکی ساخته شد.')} /></section>}
       </div>}
       <section className={card} aria-label="مدارس">
         <h2 className="font-bold">{manager ? 'مدرسه من' : 'مدارس ساخته‌شده'}</h2>
@@ -65,7 +66,7 @@ export function SchoolsTab() {
             <SchoolLink school={item} onUpdated={(updated) => setSchools((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} />
             <p className="text-xs">سقف تعداد کلاس: {toFaDigits(schoolLimits(item, packages.find((pkg) => pkg.id === item.package_id)).classes)} · ظرفیت کل دانش‌آموزان مدرسه: {toFaDigits(schoolLimits(item, packages.find((pkg) => pkg.id === item.package_id)).students)} نفر</p>
             {platformOwner && <SchoolEditForm key={`${item.id}:${item.name}:${item.slug}:${item.manager_login}:${item.max_classes_override}:${item.max_students_override}`} school={item} onSaved={(updated) => { setSchools((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry)); setMessage('اطلاعات مدرسه ذخیره شد؛ لینک تازه را به مدیر بدهید.'); }} />}
-            {!manager && <button type="button" className="text-xs text-rose-500" onClick={async () => {
+            {platformOwner && <button type="button" className="text-xs text-rose-500" onClick={async () => {
               if (!window.confirm('مدرسه و کلاس‌های آن حذف شوند؟')) return;
               try { await apiFetch(`/api/schools/${item.id}`, { method: 'DELETE' }); setSchools((items) => items.filter((entry) => entry.id !== item.id)); }
               catch (err) { setError((err as Error).message); }
@@ -81,18 +82,18 @@ export function SchoolsTab() {
         {platformOwner && <p className="text-sm text-slate-500">لینک مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
         <div className="space-y-2">{classes.map((item) => <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 dark:bg-white/5 p-3 text-sm">
           <div><b>{item.title}</b><p>{item.teacher_username ? `نام کاربری معلم: ${item.teacher_username} · ` : ''}ظرفیت شرکت‌کنندگان: {toFaDigits(item.max_students)} نفر · {item.status === 'active' ? 'فعال' : 'غیرفعال'}</p></div>
-          {allowed && <SchoolClassCapacityForm item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} />}
-          {allowed && <div className="w-full">{!item.teacher_username && <p className="mb-2 text-xs text-amber-600">اتاق این کلاس قدیمی آماده شد؛ ابتدا نام کاربری و رمز معلم را تعیین کنید.</p>}<SchoolClassCredentials item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} /></div>}
+          {(manager || classManager) && <SchoolClassCapacityForm item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} />}
+          {(manager || classManager) && <div className="w-full">{!item.teacher_username && <p className="mb-2 text-xs text-amber-600">اتاق این کلاس قدیمی آماده شد؛ ابتدا نام کاربری و رمز معلم را تعیین کنید.</p>}<SchoolClassCredentials item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} /></div>}
           <a href={buildAppUrl(`/c/${encodeURIComponent(item.slug)}${item.share_code ? `?c=${encodeURIComponent(item.share_code)}` : ''}`)} className="text-cyan-600 underline">لینک کلاس</a>
-          <button type="button" className="text-rose-500" onClick={async () => {
+          {(manager || classManager) && <button type="button" className="text-rose-500" onClick={async () => {
             if (!window.confirm('این کلاس حذف شود؟')) return;
             try { await apiFetch(`/api/school-classes/${item.id}`, { method: 'DELETE' }); setClasses((items) => items.filter((entry) => entry.id !== item.id)); }
             catch (err) { setError((err as Error).message); }
-          }}>حذف کلاس</button>
+          }}>حذف کلاس</button>}
         </article>)}</div>
         {!classes.length && <p className="text-sm text-slate-500">هنوز کلاسی در این مدرسه ثبت نشده است.</p>}
       </section>}
-      <section className={card} aria-label="حساب معلم"><AccountCreateForm role="operator" onSaved={() => { setMessage('حساب معلم ساخته شد.'); reload(); }} /></section>
+      {(manager || classManager) && <section className={card} aria-label="حساب معلم"><AccountCreateForm role="operator" onSaved={() => { setMessage('حساب معلم ساخته شد.'); reload(); }} /></section>}
       {platformOwner && <section className={card} aria-label="حساب مدیر"><AccountCreateForm role="school_manager" onSaved={() => { setMessage('حساب مدیر ساخته شد.'); reload(); }} /></section>}
       <section className={card} aria-label="حساب‌های موجود">
         <h2 className="font-bold">معلمان{platformOwner ? ' و مدیران' : ''}</h2>

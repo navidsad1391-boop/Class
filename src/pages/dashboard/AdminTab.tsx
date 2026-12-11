@@ -1,3 +1,4 @@
+import { hasPermission } from '../../utils/permissions';
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
@@ -17,9 +18,9 @@ export function AdminTab() {
     ]);
     setSchools(schoolData.schools); setPackages(packageData.packages);
   }, []);
-  useEffect(() => { if (user?.role === 'admin') load().catch((err) => setMessage(err.message)); }, [load, user?.role]);
+  useEffect(() => { if (hasPermission(user, 'schools_manage')) load().catch((err) => setMessage(err.message)); }, [load, user?.role]);
   const reload = () => { load().catch((err) => setMessage(err.message)); };
-  if (user?.role !== 'admin') return <p>دسترسی به این بخش برای حساب شما مجاز نیست.</p>;
+  if (!hasPermission(user, 'schools_manage')) return <p>دسترسی به این بخش برای حساب شما مجاز نیست.</p>;
   return (
     <div className="space-y-6">
       {message && <p role="status" className="text-sm text-rose-500">{message}</p>}

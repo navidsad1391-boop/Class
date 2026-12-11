@@ -40,7 +40,7 @@ export function TasksTab() {
     description: '',
     status: 'todo' as TaskItem['status'],
     priority: 'medium' as TaskItem['priority'],
-    assignee_name: 'نوید صادقی',
+    assignee_name: '',
     tagsText: 'آموزش',
     due_date: '۱۴۰۵/۰۹/۲۵',
     checklistText: '',
@@ -90,7 +90,7 @@ export function TasksTab() {
       }),
     });
     setModalOpen(false);
-    setForm({ title: '', description: '', status: 'todo', priority: 'medium', assignee_name: 'نوید صادقی', tagsText: '', due_date: '', checklistText: '' });
+    setForm({ title: '', description: '', status: 'todo', priority: 'medium', assignee_name: '', tagsText: '', due_date: '', checklistText: '' });
     toast('تسک جدید اضافه شد!', 'success');
     load();
   };

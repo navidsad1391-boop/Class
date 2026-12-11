@@ -1,3 +1,6 @@
+import { SupportWidget } from './components/SupportWidget';
+import { PlatformTab } from './pages/dashboard/PlatformTab';
+import { SupportAccountTab, SupportSessionBanner } from './pages/dashboard/SupportAccountTab';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { IS_STATIC_MODE } from './utils/api';
@@ -109,6 +112,7 @@ export function App() {
       <BrandingProvider>
         <AuthProvider>
           <ToastProvider>
+          <SupportSessionBanner />
             {teacherLocked ? (
               /* Locked Teacher Android APK (`ir.novara.teacher`): classroom-only, zero free room creation or dashboard! */
               <Routes>
@@ -162,6 +166,8 @@ export function App() {
                   <Route path="billing" element={<BillingTab />} />
                   <Route path="enterprise" element={<EnterpriseTab />} />
                   <Route path="support" element={<SupportTab />} />
+                  <Route path="support-account" element={<SupportAccountTab />} />
+                  <Route path="platform" element={<PlatformTab />} />
                   <Route path="schools" element={<SchoolsTab />} />
                   <Route path="admin" element={<AdminTab />} />
                   <Route path="manager" element={<ManagerPanelTab />} />
@@ -170,6 +176,7 @@ export function App() {
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             )}
+          <SupportWidget />
           </ToastProvider>
         </AuthProvider>
       </BrandingProvider>

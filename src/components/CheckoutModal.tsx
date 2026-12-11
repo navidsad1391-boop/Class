@@ -1,3 +1,4 @@
+import { hasPermission } from '../utils/permissions';
 import { useState } from 'react';
 import { X, Tag, ShieldCheck, CreditCard, Check, Loader2, Sparkles } from 'lucide-react';
 import type { CheckoutSelection, Invoice, OrgSettings } from '../types';
@@ -94,7 +95,7 @@ export function CheckoutModal({
     }
   };
 
-  if (user?.role === 'school_manager') return <div role="dialog" aria-label="دسترسی اشتراک" className="fixed inset-0 z-[90] bg-black/75 flex items-center justify-center p-4"><div className="rounded-2xl bg-white dark:bg-slate-900 p-6 space-y-4"><p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p><button type="button" onClick={onClose}>بستن</button></div></div>;
+  if (!hasPermission(user, 'billing_manage')) return <div role="dialog" aria-label="دسترسی اشتراک" className="fixed inset-0 z-[90] bg-black/75 flex items-center justify-center p-4"><div className="rounded-2xl bg-white dark:bg-slate-900 p-6 space-y-4"><p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p><button type="button" onClick={onClose}>بستن</button></div></div>;
 
   if (invoice) {
     return <InvoiceModal invoice={invoice} onClose={onClose} />;
@@ -167,7 +168,7 @@ export function CheckoutModal({
               <input
                 value={buyerName}
                 onChange={(e) => setBuyerName(e.target.value)}
-                placeholder="مثلاً: نوید صادقی"
+                placeholder="نام و نام خانوادگی پرداخت‌کننده"
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 outline-none focus:border-cyan-500"
               />
             </div>
