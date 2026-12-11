@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, School as SchoolIcon, Users, Building2, Lock, CreditCard, RefreshCw, Trash2, Edit2, ChevronRight, UserPlus, Wallet, Clock, Package, AlertTriangle, Monitor } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
@@ -39,9 +39,25 @@ export function SchoolsTab() {
   const [newManager, setNewManager] = useState({ name: '', email: '', password: '' });
   const [newTeacher, setNewTeacher] = useState({ name: '', email: '', password: '' });
 
-  // Controlled state for school creation — same pattern as single class (which works).
-  const [newSchool, setNewSchool] = useState({ name: '', slug: '', maxClasses: '', maxStudents: '', managerName: '', managerLogin: '', managerPassword: '' });
-  const [newClass, setNewClass] = useState({ title: '', slug: '', teacher_id: '', student_count: '', max_students: '' });
+  // School creation — controlled useState, same pattern as class creation (which works)
+  const [newSchool, setNewSchool] = useState({
+    name: '',
+    slug: '',
+    maxClasses: '',
+    maxStudents: '',
+    managerName: '',
+    managerLogin: '',
+    managerPassword: '',
+  });
+
+  // Class creation — controlled useState
+  const [newClass, setNewClass] = useState({
+    title: '',
+    slug: '',
+    teacher_id: '',
+    student_count: '',
+    max_students: '',
+  });
 
   const load = async () => {
     const [s, p] = await Promise.all([
@@ -97,8 +113,11 @@ export function SchoolsTab() {
         }),
       });
       setCreatingSchool(false);
-      setNewSchool({ name: '', slug: '', maxClasses: '', maxStudents: '', managerName: '', managerLogin: '', managerPassword: '' });
-      toast('مدرسه با موفقیت ایجاد شد! لینک ورود به مدیر escola ارسال شود.', 'success');
+      setNewSchool({
+        name: '', slug: '', maxClasses: '', maxStudents: '',
+        managerName: '', managerLogin: '', managerPassword: '',
+      });
+      toast('مدرسه با موفقیت ایجاد شد! لینک ورود به مدیر مدرسه ارسال شود.', 'success');
       load();
       setActiveSchool(res.school);
     } catch (err) {
@@ -106,7 +125,7 @@ export function SchoolsTab() {
     }
   };
 
-  /* ---------- Creator: Create Single Class ( standalone class, no school ) ---------- */
+  /* ---------- Creator: Create Single Class (standalone class, no school) ---------- */
   const createSingleClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
@@ -272,8 +291,8 @@ export function SchoolsTab() {
               <form onSubmit={createSchool} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input required value={newSchool.name} onChange={(e) => setNewSchool((prev) => ({ ...prev, name: e.target.value }))} placeholder="نام مدرسه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
                 <input required value={newSchool.slug} onChange={(e) => setNewSchool((prev) => ({ ...prev, slug: e.target.value }))} dir="ltr" placeholder="شناسه کوتاه (slug)" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10 font-mono" />
-                <input required value={newSchool.maxClasses} onChange={(e) => setNewSchool((prev) => ({ ...prev, maxClasses: e.target.value }))} placeholder="تعداد کلاس مجاز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" inputMode="numeric" />
-                <input required value={newSchool.maxStudents} onChange={(e) => setNewSchool((prev) => ({ ...prev, maxStudents: e.target.value }))} placeholder="تعداد کل دانش‌آموز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" inputMode="numeric" />
+                <input required value={newSchool.maxClasses} onChange={(e) => setNewSchool((prev) => ({ ...prev, maxClasses: e.target.value }))} placeholder="تعداد کلاس مجاز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
+                <input required value={newSchool.maxStudents} onChange={(e) => setNewSchool((prev) => ({ ...prev, maxStudents: e.target.value }))} placeholder="تعداد کل دانش‌آموز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
                 <input required value={newSchool.managerName} onChange={(e) => setNewSchool((prev) => ({ ...prev, managerName: e.target.value }))} placeholder="نام مدیر مدرسه" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
                 <input required value={newSchool.managerLogin} onChange={(e) => setNewSchool((prev) => ({ ...prev, managerLogin: e.target.value }))} dir="ltr" placeholder="نام کاربری / ایمیل مدیر" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
                 <input required value={newSchool.managerPassword} onChange={(e) => setNewSchool((prev) => ({ ...prev, managerPassword: e.target.value }))} type="password" placeholder="رمز عبور مدیر" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
@@ -307,7 +326,7 @@ export function SchoolsTab() {
                   <option value="">انتخاب معلم</option>
                   {managers.filter((m) => m.role === 'operator').map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </select>
-                <input required value={newClass.student_count} onChange={(e) => setNewClass((prev) => ({ ...prev, student_count: e.target.value }))} placeholder="تعداد دانش‌آموز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" inputMode="numeric" />
+                <input required value={newClass.student_count} onChange={(e) => setNewClass((prev) => ({ ...prev, student_count: e.target.value }))} placeholder="تعداد دانش‌آموز" className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-white/10" />
                 <div className="col-span-2 flex items-end gap-2">
                   <button type="submit" className="flex-1 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer">ساخت کلاس تکی</button>
                   <button type="button" onClick={() => setCreatingClass(false)} className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-600 font-bold cursor-pointer">لغو</button>
@@ -494,7 +513,6 @@ export function SchoolsTab() {
           <p className="text-[11px] mt-1">فقط نقش‌های «سازنده»، «مدیر» و «مدیر مدرسه» می‌توانند به این بخش دسترسی داشته باشند.</p>
         </div>
       )}
-
 
     </div>
   );
