@@ -49,6 +49,7 @@ router.get('/', optionalAuth, (req: AuthedRequest, res) => {
         (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id) as registered_count
        FROM rooms r
        JOIN users u ON u.id = r.owner_id
+       WHERE r.deleted = 0
        ORDER BY r.id DESC`
     )
     .all() as Array<Record<string, unknown>>;
@@ -62,7 +63,7 @@ router.get('/', optionalAuth, (req: AuthedRequest, res) => {
   const rooms = rows.map((r) => {
     const slug = String(r.slug);
     const live = stats.perRoom[slug] || { online: 0, activeVideos: 0, isRecording: false };
-    const base = sanitizeRoom(r, Boolean(isStaff && (req.user!.role === 'admin' || req.user!.id === r.owner_id)));
+    const base = sanitizeRoom(r, Boolean(isStaff));
     return {
       ...base,
       password: undefined,
@@ -248,7 +249,7 @@ router.post('/:slug/teacher-login', (req, res) => {
   }
 
   const roomRow = db
-    .prepare('SELECT id, slug, title, status, expires_at, teacher_name, teacher_username, teacher_password_hash FROM rooms WHERE slug = ?')
+    .prepare('SELECT id, slug, title, status, expires_at, teacher_name, teacher_username, teacher_password_hash FROM rooms WHERE slug = ? AND deleted = 0')
     .get(slug) as
     | {
         id: number;
@@ -363,7 +364,7 @@ router.get('/:slug', optionalAuth, (req: AuthedRequest, res) => {
   }
   const row = db
     .prepare(
-      `SELECT r.*, u.name as owner_name FROM rooms r JOIN users u ON u.id = r.owner_id WHERE r.slug = ?`
+      `SELECT r.*, u.name as owner_name FROM rooms r JOIN users u ON u.id = r.owner_id WHERE r.slug = ? AND r.deleted = 0`
     )
     .get(String(req.params.slug)) as Record<string, unknown> | undefined;
   if (!row) {
@@ -372,7 +373,7 @@ router.get('/:slug', optionalAuth, (req: AuthedRequest, res) => {
   }
   const stats = getLiveStats();
   const live = stats.perRoom[String(row.slug)] || { online: 0, activeVideos: 0, isRecording: false };
-  const isOwnerOrAdmin = Boolean(req.user && (req.user.id === row.owner_id || req.user.role === 'admin'));
+  const isOwnerOrAdmin = Boolean(req.user && (req.user.id === row.owner_id || hasPermission(req.user,'rooms_manage')));
   res.json({
     room: {
       ...sanitizeRoom(row, isOwnerOrAdmin),
@@ -484,6 +485,7 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'اتاق یافت نشد.' });
     return;
   }
+  if (existing.school_id) { res.status(403).json({ error: 'کلاس مدرسه را از بخش کلاس‌های مدرسه ویرایش کنید تا سهمیه‌ها کنترل شوند.' }); return; }
   const {
     title,
     description,
@@ -548,6 +550,7 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
 });
 
 router.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (db.prepare('SELECT id FROM rooms WHERE id=? AND school_id IS NOT NULL').get(Number(req.params.id))) { res.status(403).json({error:'کلاس مدرسه را از بخش مدرسه حذف کنید.'}); return; }
   if (rejectIfTeacherEdition(req, res)) return;
   const id = Number(req.params.id);
   db.prepare('DELETE FROM rooms WHERE id = ?').run(id);

@@ -4,6 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
+if (process.env.VITE_SERVER_URL) {
+  const url = new URL(process.env.VITE_SERVER_URL);
+  if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('VITE_SERVER_URL must be a public HTTPS origin, with no path or credentials.');
+}
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = path.join(root, 'android-app/app/build/generated/novaraWebAssets');
 const result = spawnSync(process.execPath, [

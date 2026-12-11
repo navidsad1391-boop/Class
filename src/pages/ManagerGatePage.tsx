@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { RoomFormField } from '../components/RoomFormField';
 import { useAuth } from '../context/AuthContext';
-import { apiFetch } from '../utils/api';
+import { apiFetch, isStaticTransportActive } from '../utils/api';
 import { ManagerPanelTab } from './dashboard/ManagerPanelTab';
 import type { School } from '../types';
 import { parseSchoolEntry } from '../utils/schoolInvite';
@@ -32,9 +32,9 @@ export function ManagerGatePage() {
       try {
         const entry = parseSchoolEntry(form.school);
         const code = entry.code;
-        if (!code) throw new Error('کد یا لینک مدرسه را وارد کنید.');
+        if (!code) throw new Error('شناسه مدرسه را وارد کنید.');
         const invite = entry.invite || (code === params.get('school') ? params.get('invite') : '');
-        if (invite) await apiFetch('/api/school-invites/import', { method: 'POST', body: JSON.stringify({ invite, login: form.login.trim(), password: form.password }) });
+        if (invite && isStaticTransportActive()) await apiFetch('/api/school-invites/import', { method: 'POST', body: JSON.stringify({ invite, login: form.login.trim(), password: form.password }) });
         const account = await login(form.login.trim(), form.password);
         if (account.role !== 'school_manager') { logout(); throw new Error('این حساب، مدیر مدرسه نیست.'); }
         const response = await apiFetch<{ schools: School[] }>('/api/schools');
@@ -46,7 +46,7 @@ export function ManagerGatePage() {
       finally { setBusy(false); }
     }}>
       <div className="font-black text-lg">NOVARA</div>
-      <RoomFormField label="کد یا لینک مدرسه" required dir="ltr" value={form.school} onChange={(e) => setForm({ ...form, school: e.target.value })} />
+      <RoomFormField label="شناسه مدرسه" required dir="ltr" value={form.school} onChange={(e) => setForm({ ...form, school: e.target.value })} />
       <RoomFormField label="نام کاربری مدیر" required dir="ltr" autoComplete="username" value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} />
       <RoomFormField label="رمز مدیر مدرسه" required type="password" autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
       {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}

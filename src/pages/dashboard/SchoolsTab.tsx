@@ -1,5 +1,6 @@
+import { EntryIdentifier } from '../../components/EntryIdentifier';
 import { useCallback, useEffect, useState } from 'react';
-import { apiFetch, buildAppUrl } from '../../utils/api';
+import { apiFetch } from '../../utils/api';
 import { SchoolLink } from './administration/SchoolLink';
 import { useAuth } from '../../context/AuthContext';
 import { schoolLimits } from '../../utils/schoolCapacity';
@@ -65,7 +66,7 @@ export function SchoolsTab() {
             <p className="text-xs text-slate-500 break-all" dir="ltr">{item.slug}</p>
             <SchoolLink school={item} onUpdated={(updated) => setSchools((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} />
             <p className="text-xs">سقف تعداد کلاس: {toFaDigits(schoolLimits(item, packages.find((pkg) => pkg.id === item.package_id)).classes)} · ظرفیت کل دانش‌آموزان مدرسه: {toFaDigits(schoolLimits(item, packages.find((pkg) => pkg.id === item.package_id)).students)} نفر</p>
-            {platformOwner && <SchoolEditForm key={`${item.id}:${item.name}:${item.slug}:${item.manager_login}:${item.max_classes_override}:${item.max_students_override}`} school={item} onSaved={(updated) => { setSchools((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry)); setMessage('اطلاعات مدرسه ذخیره شد؛ لینک تازه را به مدیر بدهید.'); }} />}
+            {platformOwner && <SchoolEditForm key={`${item.id}:${item.name}:${item.slug}:${item.manager_login}:${item.max_classes_override}:${item.max_students_override}`} school={item} onSaved={(updated) => { setSchools((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry)); setMessage('اطلاعات مدرسه ذخیره شد؛ شناسه و مشخصات ورود را به مدیر بدهید.'); }} />}
             {platformOwner && <button type="button" className="text-xs text-rose-500" onClick={async () => {
               if (!window.confirm('مدرسه و کلاس‌های آن حذف شوند؟')) return;
               try { await apiFetch(`/api/schools/${item.id}`, { method: 'DELETE' }); setSchools((items) => items.filter((entry) => entry.id !== item.id)); }
@@ -79,12 +80,12 @@ export function SchoolsTab() {
         <h2 className="font-bold">کلاس‌های {school.name}</h2>
         <p className="text-sm text-slate-500">تعداد کلاس‌های فعال: {toFaDigits(classes.filter((item) => item.status === 'active').length)} · ظرفیت اختصاص‌یافته به کلاس‌ها: {toFaDigits(classes.filter((item) => item.status === 'active').reduce((sum, item) => sum + item.max_students, 0))} نفر از {toFaDigits(schoolLimits(school, packages.find((item) => item.id === school.package_id)).students)} نفر</p>
         {manager && <SchoolClassForm key={school.id} school={school} onSaved={(item) => { setClasses((items) => [...items, item]); setMessage('اتاق کلاس مدرسه ساخته شد.'); }} />}
-        {platformOwner && <p className="text-sm text-slate-500">لینک مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
+        {platformOwner && <p className="text-sm text-slate-500">شناسه مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
         <div className="space-y-2">{classes.map((item) => <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 dark:bg-white/5 p-3 text-sm">
           <div><b>{item.title}</b><p>{item.teacher_username ? `نام کاربری معلم: ${item.teacher_username} · ` : ''}ظرفیت شرکت‌کنندگان: {toFaDigits(item.max_students)} نفر · {item.status === 'active' ? 'فعال' : 'غیرفعال'}</p></div>
           {(manager || classManager) && <SchoolClassCapacityForm item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} />}
           {(manager || classManager) && <div className="w-full">{!item.teacher_username && <p className="mb-2 text-xs text-amber-600">اتاق این کلاس قدیمی آماده شد؛ ابتدا نام کاربری و رمز معلم را تعیین کنید.</p>}<SchoolClassCredentials item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? { ...entry, ...updated } : entry))} /></div>}
-          <a href={buildAppUrl(`/c/${encodeURIComponent(item.slug)}${item.share_code ? `?c=${encodeURIComponent(item.share_code)}` : ''}`)} className="text-cyan-600 underline">لینک کلاس</a>
+          <EntryIdentifier value={item.slug} />
           {(manager || classManager) && <button type="button" className="text-rose-500" onClick={async () => {
             if (!window.confirm('این کلاس حذف شود؟')) return;
             try { await apiFetch(`/api/school-classes/${item.id}`, { method: 'DELETE' }); setClasses((items) => items.filter((entry) => entry.id !== item.id)); }

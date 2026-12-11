@@ -1,8 +1,8 @@
+import { EntryIdentifier } from '../../../components/EntryIdentifier';
 import { useState, type ReactNode } from 'react';
 import { RoomFormField } from '../../../components/RoomFormField';
-import { apiFetch, buildAppUrl } from '../../../utils/api';
+import { apiFetch } from '../../../utils/api';
 import { buildStandaloneClassPayload } from '../../../utils/classCreation';
-import { schoolEntryPath } from '../../../utils/schoolInvite';
 import type { School, SchoolClass } from '../../../types';
 
 export interface Teacher { id: number; name: string; email: string; role: string }
@@ -50,7 +50,7 @@ function InlineEditor({ action, children, save }: { action: string; children: Re
 const emptySchool = { name: '', slug: '', maxClasses: '', maxStudents: '', managerName: '', managerLogin: '', managerPassword: '' };
 export function SchoolCreateForm({ onSaved }: { onSaved: (school: School) => void }) {
   const [form, setForm] = useState(emptySchool);
-  const [result, setResult] = useState<{ link: string; login: string } | null>(null);
+  const [result, setResult] = useState<{ code: string; login: string } | null>(null);
   return <div className="space-y-4">
     <InlineEditor action="ساخت مدرسه" save={async () => {
       const response = await apiFetch<{ school: School; manager: { email: string } }>('/api/schools', { method: 'POST', body: JSON.stringify({
@@ -58,7 +58,7 @@ export function SchoolCreateForm({ onSaved }: { onSaved: (school: School) => voi
         max_classes: wholeNumber(form.maxClasses, 'تعداد کلاس'), max_students: wholeNumber(form.maxStudents, 'تعداد دانش‌آموز'),
         manager_name: form.managerName.trim(), manager_login: form.managerLogin.trim(), manager_password: form.managerPassword,
       }) });
-      setResult({ link: buildAppUrl(schoolEntryPath(response.school)), login: response.manager.email });
+      setResult({ code: response.school.slug, login: response.manager.email });
       setForm(emptySchool);
       onSaved(response.school);
     }}>
@@ -71,7 +71,7 @@ export function SchoolCreateForm({ onSaved }: { onSaved: (school: School) => voi
       <RoomFormField label="رمز مدیر مدرسه" required minLength={4} type="password" autoComplete="new-password" value={form.managerPassword} onChange={(e) => setForm({ ...form, managerPassword: e.target.value })} />
       <p className="col-span-full text-xs text-amber-600">احتیاط: ظرفیت‌ها را دستی و دقیق وارد کنید. مشخصات ورود را فقط به مدیر بدهید؛ مدیر فقط ظرفیت شرکت‌کنندگان هر کلاس را تعیین می‌کند و امکان خرید اشتراک ندارد.</p>
     </InlineEditor>
-    {result && <div role="status" className="space-y-2 text-sm"><p>مدرسه ساخته شد. نام کاربری مدیر: <b dir="ltr">{result.login}</b></p><a href={result.link} className="block text-cyan-600 underline" aria-label="لینک مدرسه برای مدیر">لینک مدرسه برای مدیر</a></div>}
+    {result && <div role="status" className="space-y-2 text-sm"><p>مدرسه ساخته شد. نام کاربری مدیر: <b dir="ltr">{result.login}</b></p><EntryIdentifier kind="مدرسه" value={result.code} /></div>}
   </div>;
 }
 
@@ -82,16 +82,16 @@ export function StandaloneClassForm({ teachers, onSaved }: { teachers: Teacher[]
   return <div className="space-y-4">
     <InlineEditor action="ساخت کلاس تکی" save={async () => {
       const response = await apiFetch<{ sharePath: string }>('/api/rooms/quick-create', { method: 'POST', body: JSON.stringify(buildStandaloneClassPayload(form, teachers)) });
-      setLink(buildAppUrl(response.sharePath)); setForm(empty); onSaved();
+      setLink(decodeURIComponent(response.sharePath.split('/').pop() || '')); setForm(empty); onSaved();
     }}>
       <RoomFormField label="عنوان کلاس" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
       <RoomFormField label="شناسه کلاس" required dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} />
       <label>معلم<select aria-label="معلم" required value={form.teacher_id} onChange={(e) => setForm({ ...form, teacher_id: e.target.value })} className={selectStyle}><option value="">انتخاب معلم</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select></label>
       <RoomFormField label="رمز ورود معلم به کلاس" required minLength={4} type="password" autoComplete="new-password" value={form.teacher_password} onChange={(e) => setForm({ ...form, teacher_password: e.target.value })} />
       <RoomFormField label="تعداد دانش‌آموز" required value={form.student_count} onChange={(e) => setForm({ ...form, student_count: e.target.value })} />
-      <p className="col-span-full text-xs text-amber-600">احتیاط: ابتدا حساب معلم بسازید. رمز این کلاس را خودتان تعیین کنید و همراه لینک فقط به معلم بدهید.</p>
+      <p className="col-span-full text-xs text-amber-600">احتیاط: ابتدا حساب معلم بسازید. رمز این کلاس را خودتان تعیین کنید و همراه شناسه فقط به معلم بدهید.</p>
     </InlineEditor>
-    {link && <div role="status"><p>کلاس ساخته شد. لینک ورود:</p><a className="block break-all text-cyan-600 underline" dir="ltr" href={link}>{link}</a></div>}
+    {link && <div role="status"><p>کلاس ساخته شد.</p><EntryIdentifier value={link} /></div>}
   </div>;
 }
 

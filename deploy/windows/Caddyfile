@@ -1,0 +1,10 @@
+# Set NOVARA_PUBLIC_HOST to the public hostname (no scheme), e.g. class.example.com.
+# Caddy and Node run on the SAME Windows VM. Restrict port 4000 to loopback.
+{$NOVARA_PUBLIC_HOST} {
+    encode gzip
+    reverse_proxy 127.0.0.1:4000
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}

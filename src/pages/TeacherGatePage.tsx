@@ -22,7 +22,7 @@ export function parseTeacherRoomInput(
 ): { ok: true; slug: string; route: string } | { ok: false; error: string } {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) {
-    return { ok: false, error: 'لطفاً لینک کامل کلاس یا کد اختصاصی کلاس را وارد کنید.' };
+    return { ok: false, error: 'لطفاً شناسه کلاس را وارد کنید.' };
   }
 
   let candidate = trimmed;
@@ -70,7 +70,7 @@ export function parseTeacherRoomInput(
       prefix = mRoute[1].toLowerCase() === 'room' ? 'room' : 'c';
       slug = mRoute[2].toLowerCase();
       query = qPart || '';
-    } else if (/^[a-zA-Z0-9_-]{3,80}$/.test(pathPart)) {
+    } else if (/^[a-zA-Z0-9_-]{2,80}$/.test(pathPart)) {
       slug = pathPart.toLowerCase();
       query = qPart || '';
     } else {
@@ -84,7 +84,7 @@ export function parseTeacherRoomInput(
   if (enforceNoDemo && DEMO_SLUGS.has(slug)) {
     return {
       ok: false,
-      error: 'استفاده رایگان از کلاس‌های نمونه در نسخه مدرس مجاز نیست. لطفاً لینک و رمز اختصاصی کلاس خود را از سازنده (مدیر) دریافت کنید.',
+      error: 'استفاده رایگان از کلاس‌های نمونه در نسخه مدرس مجاز نیست. لطفاً شناسه و رمز اختصاصی کلاس خود را از سازنده (مدیر) دریافت کنید.',
     };
   }
 
@@ -186,7 +186,7 @@ export function TeacherGatePage() {
             اشتراک اختصاصی صادرشده توسط سازنده (مدیر)
           </div>
           <p className="text-[11px] text-slate-300 leading-5">
-            در <b>نسخه مدرس</b> امکان ساخت کلاس جدید، ثبت‌نام یا استفاده رایگان وجود ندارد. برای ورود و اشتراک زنده صفحه گوشی، <b>لینک یا کد کلاس</b> و سپس <b>نام کاربری و رمز اختصاصی</b> دریافتی از مدیر سامانه را وارد کنید.
+            در <b>نسخه مدرس</b> امکان ساخت کلاس جدید، ثبت‌نام یا استفاده رایگان وجود ندارد. برای ورود و اشتراک زنده صفحه گوشی، <b>شناسه کلاس</b> و سپس <b>نام کاربری و رمز اختصاصی</b> دریافتی از مدیر سامانه را وارد کنید.
           </p>
         </div>
 
@@ -194,7 +194,7 @@ export function TeacherGatePage() {
         <form onSubmit={openRoom} className="space-y-3">
           <div>
             <label className="block text-xs font-bold text-slate-200 mb-1.5">
-              لینک یا کد اختصاصی کلاس
+              شناسه کلاس
             </label>
             <input
               type="text"
@@ -207,7 +207,7 @@ export function TeacherGatePage() {
                 setInput(e.target.value);
                 if (error) setError('');
               }}
-              placeholder="مثال: k7m2p9 یا https://.../Class/#/c/k7m2p9"
+              placeholder="شناسه دریافتی از مدیر یا معلم"
               className="w-full px-3.5 py-3 rounded-xl bg-white/5 border border-white/15 focus:border-violet-400 outline-none text-sm text-white placeholder:text-slate-500"
             />
           </div>
@@ -273,7 +273,7 @@ export function TeacherGatePage() {
             </span>
           ) : (
             <span>
-              هنوز کلاس اختصاصی ندارید؟ برای دریافت اشتراک و لینک کلاس با مدیر (سازنده) تماس بگیرید.
+              هنوز کلاس اختصاصی ندارید؟ برای دریافت اشتراک و شناسه کلاس با مدیر (سازنده) تماس بگیرید.
             </span>
           )}
         </div>

@@ -59,7 +59,7 @@ export function StudentGatePage() {
     if (!res.ok) {
       setError(
         res.error.includes('نمونه')
-          ? 'استفاده از کلاس‌های نمونه در نسخه دانش‌آموز مجاز نیست. لطفاً لینک یا کد کلاس را از معلم خود دریافت کنید.'
+          ? 'استفاده از کلاس‌های نمونه در نسخه دانش‌آموز مجاز نیست. لطفاً شناسه کلاس را از معلم خود دریافت کنید.'
           : res.error
       );
       return;
@@ -111,7 +111,7 @@ export function StudentGatePage() {
             دسترسی‌ها تحت کنترل معلم کلاس است
           </div>
           <p className="text-[11px] text-slate-300 leading-5">
-            با لینک یا کد کلاس دریافتی از معلم وارد شوید. میکروفون، دوربین، تخته و{' '}
+            با شناسه کلاس دریافتی از معلم وارد شوید. میکروفون، دوربین، تخته و{' '}
             <b className="text-emerald-200">اشتراک زنده صفحه گوشی</b> فقط در صورتی که{' '}
             <b>معلم اجازه بدهد</b> فعال می‌شوند و با لغو دسترسی، فوراً متوقف خواهند شد.
           </p>
@@ -121,7 +121,7 @@ export function StudentGatePage() {
         <form onSubmit={openRoom} className="space-y-3">
           <div>
             <label className="block text-xs font-bold text-slate-200 mb-1.5">
-              لینک یا کد کلاس (از معلم دریافت کنید)
+              شناسه کلاس (از معلم دریافت کنید)
             </label>
             <input
               type="text"
@@ -134,7 +134,7 @@ export function StudentGatePage() {
                 setInput(e.target.value);
                 if (error) setError('');
               }}
-              placeholder="مثال: k7m2p9 یا https://.../Class/#/c/k7m2p9"
+              placeholder="شناسه دریافتی از مدیر یا معلم"
               className="w-full px-3.5 py-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 outline-none text-sm text-white placeholder:text-slate-500"
             />
           </div>
