@@ -2,7 +2,7 @@ import { fromBase64Url, toBase64Url } from './hash';
 
 export interface SchoolInviteData {
   v: 1;
-  school: { name: string; slug: string; max_classes: number; max_students: number };
+  school: { identity?: string; revision?: number; name: string; slug: string; max_classes: number; max_students: number };
   manager: { name: string; email: string; salt: string; pass_hash: string };
 }
 const bytes = (value: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
@@ -29,6 +29,8 @@ export async function decryptSchoolInvite(code: string, password: string): Promi
     const data = JSON.parse(new TextDecoder().decode(raw)) as SchoolInviteData;
     if (data.v !== 1 || !data.school?.name || !data.school.slug || !data.manager?.email || !data.manager.name ||
         !data.manager.salt || !/^[a-f0-9]{32}$/.test(data.manager.pass_hash) ||
+        (data.school.identity !== undefined && !/^[a-z0-9]{24,64}$/.test(data.school.identity)) ||
+        (data.school.revision !== undefined && (!Number.isSafeInteger(data.school.revision) || data.school.revision < 1)) ||
         !Number.isSafeInteger(data.school.max_classes) || data.school.max_classes < 1 ||
         !Number.isSafeInteger(data.school.max_students) || data.school.max_students < 1) throw new Error();
     return data;

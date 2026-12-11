@@ -94,6 +94,8 @@ export function CheckoutModal({
     }
   };
 
+  if (user?.role === 'school_manager') return <div role="dialog" aria-label="دسترسی اشتراک" className="fixed inset-0 z-[90] bg-black/75 flex items-center justify-center p-4"><div className="rounded-2xl bg-white dark:bg-slate-900 p-6 space-y-4"><p>خرید و تغییر اشتراک فقط در اختیار سازنده یا مدیر سیستم است.</p><button type="button" onClick={onClose}>بستن</button></div></div>;
+
   if (invoice) {
     return <InvoiceModal invoice={invoice} onClose={onClose} />;
   }

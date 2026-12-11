@@ -37,7 +37,7 @@ const MENU = [
   { to: '/dashboard/files', label: 'مرکز آپلود و فایل‌ها', icon: FolderOpen },
   { to: '/dashboard/community', label: 'شبکه اجتماعی و گروه‌ها', icon: Users },
   { to: '/dashboard/tasks', label: 'تسک منیجمنت (Kanban)', icon: KanbanSquare },
-  { to: '/dashboard/billing', label: 'امور مالی، فاکتور و تخفیف', icon: CreditCard },
+  { to: '/dashboard/billing', label: 'امور مالی، فاکتور و تخفیف', icon: CreditCard, roles: ['creator', 'admin'] },
   { to: '/dashboard/enterprise', label: 'تنظیمات سازمانی و برند', icon: Building2 },
   { to: '/dashboard/support', label: 'پشتیبانی و تیکت‌ها', icon: LifeBuoy },
   { to: '/dashboard/schools', label: 'مدارس و کلاس‌ها', icon: Building2, roles: ['creator', 'admin'] },
@@ -75,12 +75,12 @@ export function DashboardLayout() {
       </div>
 
       {/* Active Subscription mini card */}
-      <div className="mx-3 mt-3 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-[11px]">
+      {user.role !== 'school_manager' && <div className="mx-3 mt-3 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-[11px]">
         <div className="text-cyan-600 dark:text-cyan-300 font-bold truncate">{settings.plan_name}</div>
         <div className="text-slate-600 dark:text-slate-400 mt-0.5">
           ظرفیت: {toFaDigits(settings.max_concurrent_users)} کاربر همزمان • {toFaDigits(settings.max_rooms)} اتاق
         </div>
-      </div>
+      </div>}
 
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
         {MENU.filter((m) => !m.roles || m.roles.includes(user.role)).map((m) => {

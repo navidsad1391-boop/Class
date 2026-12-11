@@ -12,6 +12,7 @@ export interface EncodedRoomConfig {
   sa: string; // salt
   rk: string; // secret relay key for private room signaling topic
   rt: 'class' | 'webinar' | 'video_conference';
+  ms?: number; // simultaneous student capacity, independent of camera count
   mc: number; // max_cameras
   ag: 0 | 1; // allow_guest
   re: 0 | 1; // recording_enabled
@@ -31,6 +32,7 @@ export function encodeRoomConfig(cfg: EncodedRoomConfig): string {
     ag: cfg.ag,
     re: cfg.re,
   };
+  if (cfg.ms !== undefined) clean.ms = cfg.ms;
   if (cfg.sc) clean.sc = cfg.sc;
   if (cfg.tn) clean.tn = cfg.tn;
   if (cfg.tu) clean.tu = cfg.tu;
@@ -64,6 +66,7 @@ export function decodeRoomConfig(raw: string | null | undefined): EncodedRoomCon
       sa: typeof parsed.sa === 'string' ? parsed.sa.slice(0, 32) : 'default',
       rk: typeof parsed.rk === 'string' ? parsed.rk.slice(0, 32) : parsed.s,
       rt,
+      ms: Number.isSafeInteger(parsed.ms) && Number(parsed.ms) > 0 ? Number(parsed.ms) : undefined,
       mc: Math.max(1, Math.min(50, Number(parsed.mc) || (rt === 'video_conference' ? 20 : 4))),
       ag: parsed.ag === 0 ? 0 : 1,
       re: parsed.re === 0 ? 0 : 1,

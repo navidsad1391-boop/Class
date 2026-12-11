@@ -5,9 +5,13 @@ import { optionalAuth, requireAuth, requireStaff, type AuthedRequest } from '../
 
 const router = Router();
 
-router.use((req, res, next) => {
+router.use(optionalAuth, (req: AuthedRequest, res, next) => {
+  if (req.method.toUpperCase() !== 'GET' && !['admin', 'creator'].includes(req.user?.role || '')) {
+    res.status(403).json({ error: 'خرید و تغییر اشتراک فقط برای سازنده یا مدیر سیستم مجاز است.' });
+    return;
+  }
   const ed = String(req.headers['x-novara-edition'] || '').toLowerCase();
-  if ((ed === 'teacher' || ed === 'student') && req.method.toUpperCase() !== 'GET') {
+  if ((ed === 'teacher' || ed === 'student' || ed === 'manager') && req.method.toUpperCase() !== 'GET') {
     res.status(403).json({ error: 'تغییر یا خرید اشتراک فقط از طریق نسخه سازنده مجاز است.' });
     return;
   }
