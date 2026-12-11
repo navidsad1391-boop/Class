@@ -1,3 +1,4 @@
+import { hasPermission } from '../../utils/permissions';
 import { useState } from 'react';
 import { NavLink, Outlet, Navigate, Link, useNavigate } from 'react-router-dom';
 import {
@@ -29,6 +30,7 @@ import { SchoolsTab } from './SchoolsTab';
 import { AdminTab } from './AdminTab';
 
 const MENU = [
+  { to: '/dashboard/platform', label: 'مدیریت برنامه و آمار کلاس‌ها', icon: ShieldCheck, roles: ['creator', 'admin'] },
   { to: '/dashboard', label: 'نمای کلی', icon: LayoutDashboard, end: true },
   { to: '/dashboard/rooms', label: 'اتاق‌های کلاس و وبینار', icon: Video },
   { to: '/dashboard/recordings', label: 'ضبط ابری (720p)', icon: Disc },
@@ -41,7 +43,7 @@ const MENU = [
   { to: '/dashboard/enterprise', label: 'تنظیمات سازمانی و برند', icon: Building2 },
   { to: '/dashboard/support', label: 'پشتیبانی و تیکت‌ها', icon: LifeBuoy },
   { to: '/dashboard/schools', label: 'مدارس و کلاس‌ها', icon: Building2, roles: ['creator', 'admin'] },
-  { to: '/dashboard/admin', label: 'پنل مدیر', icon: ShieldCheck, roles: ['admin'] },
+  { to: '/dashboard/admin', label: 'پنل مدیر', icon: ShieldCheck, roles: ['creator', 'admin'] },
   { to: '/dashboard/manager', label: 'پنل مدیریت مدرسة', icon: Wallet, roles: ['school_manager'] },
 ];
 
@@ -83,7 +85,7 @@ export function DashboardLayout() {
       </div>}
 
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-        {MENU.filter((m) => !m.roles || m.roles.includes(user.role)).map((m) => {
+        {MENU.filter((m) => (!m.roles || m.roles.includes(user.role)) && (m.to !== '/dashboard/platform' || user.role === 'creator' || hasPermission(user, 'monitor')) && (m.to !== '/dashboard/schools' || hasPermission(user, 'schools_manage')) && (m.to !== '/dashboard/admin' || hasPermission(user, 'schools_manage')) && (m.to !== '/dashboard/billing' || hasPermission(user, 'billing_manage')) && (m.to !== '/dashboard/enterprise' || hasPermission(user, 'billing_manage'))).map((m) => {
           const Icon = m.icon;
           return (
             <NavLink
@@ -173,10 +175,10 @@ export function DashboardLayout() {
 
           <div className="flex items-center gap-2">
             <Link
-              to="/room/cyber-security"
+              to="/dashboard/rooms"
               className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition"
             >
-              ورود سریع به کلاس زنده
+              کلاس‌ها
             </Link>
             <button
               onClick={toggleDarkMode}

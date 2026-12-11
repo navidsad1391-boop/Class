@@ -2,6 +2,8 @@ export type UserRole = 'admin' | 'operator' | 'creator' | 'school_manager' | 'st
 export type RoomRole = 'host' | 'operator' | 'presenter' | 'participant' | 'guest';
 
 export interface User {
+  permissions?: import('../utils/permissions').AdminPermission[];
+  disabled?: boolean;
   id: number;
   name: string;
   email: string;
@@ -152,6 +154,7 @@ export interface PermissionRequestItem {
 }
 
 export interface LiveParticipant {
+  platformAdmin?: boolean;
   socketId: string;
   userId: number | null;
   attendanceId: number;

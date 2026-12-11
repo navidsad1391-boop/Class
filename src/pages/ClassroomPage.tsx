@@ -1,3 +1,4 @@
+import { hasPermission } from '../utils/permissions';
 import { memo, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { io, type Socket } from 'socket.io-client';
@@ -4866,7 +4867,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                     onClick={() => joinRoom({ asGuest: false, authToken: token })}
                     className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                   >
-                    {joining ? 'در حال اتصال...' : `ورود سریع با حساب ${user.name}`}
+                    {joining ? 'در حال اتصال...' : hasPermission(user, 'classroom_enter') ? 'ورود ادمین برنامه' : `ورود با حساب ${user.name}`}
                   </button>
                 </div>
               )}

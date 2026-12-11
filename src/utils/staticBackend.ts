@@ -1,3 +1,4 @@
+import { hasPermission, cleanPermissions } from './permissions';
 import { schoolLimits, validateClassAllocation } from './schoolCapacity';
 import { canCreateSchools } from './schoolPermissions';
 import { decryptSchoolInvite, encryptSchoolInvite } from './schoolInvite';
@@ -101,6 +102,9 @@ interface StoredSchoolClass {
 }
 
 interface StaticDB {
+  productionVersion?: number;
+  sessions: Record<string, { uid: number; expires: number; actorId?: number }>;
+  audit: Array<{ id: number; actor_id: number; target_id?: number; action: string; created_at: string }>;
   nextId: number;
   org: OrgSettings;
   users: StoredUser[];
@@ -142,64 +146,12 @@ function futureIso(days: number): string {
   return new Date(Date.now() + days * 86400 * 1000).toISOString();
 }
 
+const CREATOR_LOGIN = 'navid.sad.1391';
+const CREATOR_SALT = 'creator-bootstrap-v1';
+const CREATOR_VERIFIER = '04b472d19b06e14ec12f73ce72d0f6a9';
 function buildSeedDB(): StaticDB {
-  const mkUser = (id: number, name: string, email: string, role: UserRole, color: string): StoredUser => ({
-    id,
-    name,
-    email,
-    phone: role === 'admin' ? '09120000001' : '',
-    role,
-    avatar_color: color,
-    bio: '',
-    created_at: nowIso(),
-    salt: `seed_u${id}`,
-    pass_hash: hashPasswordSalted(`seed_u${id}`, '123456'),
-  });
-
-  const makeSeedRoom = (
-    id: number,
-    slug: string,
-    title: string,
-    description: string,
-    room_type: 'class' | 'webinar' | 'video_conference',
-    max_cameras: number,
-    guestPass = ''
-  ): StoredRoom => {
-    const salt = `seed_r${id}`;
-    const relay_key = `pub_${slug}`;
-    const guest_pass_hash = guestPass ? hashPasswordSalted(salt, guestPass) : '';
-    const r: StoredRoom = {
-      id,
-      slug,
-      title,
-      description,
-      room_type,
-      owner_id: 1,
-      owner_name: 'نوید صادقی',
-      school_name: 'آکادمی NOVARA',
-      teacher_name: 'استاد سارا احمدی',
-      teacher_username: '',
-      allow_guest: 1,
-      recording_enabled: 1,
-      chat_locked: 0,
-      max_cameras,
-      welcome_message: 'به کلاس آنلاین خوش آمدید!',
-      status: 'active',
-      scheduled_at: 'آماده برگزاری',
-      created_at: nowIso(),
-      salt,
-      relay_key,
-      guest_pass_hash,
-      teacher_pass_hash: '',
-      has_password: Boolean(guestPass),
-      has_teacher_credentials: false,
-    };
-    r.share_code = buildShareCodeForRoom(r);
-    return r;
-  };
-
   return {
-    nextId: 100,
+    productionVersion: 2, sessions: {}, audit: [], nextId: 100,
     org: {
       id: 1,
       brand_name: 'NOVARA',
@@ -224,202 +176,37 @@ function buildSeedDB(): StaticDB {
       max_rooms: 5000,
       plan_expires_at: futureIso(90),
       recording_quota_hours: 60,
-      recording_used_seconds: 1840,
+      recording_used_seconds: 0,
       addon_custom_domain: 1,
       addon_iframe: 1,
       addon_whitelabel: 1,
       addon_exam: 1,
     },
-    users: [
-      mkUser(1, 'نوید صادقی', 'admin@novara.ir', 'admin', '#06b6d4'),
-      mkUser(2, 'استاد سارا احمدی', 'teacher@novara.ir', 'operator', '#8b5cf6'),
-      mkUser(3, 'علی رضایی', 'student@novara.ir', 'student', '#10b981'),
-      mkUser(4, 'سازنده محترم', 'creator@novara.ir', 'creator', '#f59e0b'),
-      mkUser(5, 'مدیر مدرسه نمونة', 'manager@novara.ir', 'school_manager', '#ec4899'),
-    ],
-    rooms: [
-      makeSeedRoom(1, 'cyber-security', 'کارگاه جامع امنیت سایبری', 'آموزش عملی امنیت وب و شبکه به همراه تخته هوشمند', 'class', 4),
-      makeSeedRoom(2, 'web-webinar', 'وبینار معماری فرانت‌اند مدرن', 'بررسی React، TypeScript و بهینه‌سازی عملکرد', 'webinar', 4),
-      makeSeedRoom(3, 'tech-meeting', 'جلسه ویدیو کنفرانس تیم فنی', 'جلسه هماهنگی اسپرینت با تا ۲۰ دوربین همزمان', 'video_conference', 20, '2026'),
-      makeSeedRoom(4, 'calligraphy-live', 'کلاس زنده خوشنویسی و هنر', 'تمرین عملی روی تخته سفید هوشمند و اشتراک دوربین گوشی', 'class', 4),
-    ],
-    members: [
-      { id: 1, room_id: 1, user_id: 2, email: 'teacher@novara.ir', display_name: 'استاد سارا احمدی', room_role: 'operator' },
-      { id: 2, room_id: 1, user_id: 3, email: 'student@novara.ir', display_name: 'علی رضایی', room_role: 'participant' },
-    ],
+    users: [{ id: 1, name: 'نوید صادقی', email: CREATOR_LOGIN, role: 'creator', avatar_color: '#06b6d4', created_at: nowIso(), salt: CREATOR_SALT, pass_hash: CREATOR_VERIFIER }],
+    rooms: [],
+    members: [],
     attendance: [],
     files: [],
     recordings: [],
-    coupons: [
-      { id: 1, code: 'NAVID20', discount_type: 'percent', discount_value: 20, applies_to: 'all', usage_limit: 500, used_count: 12, active: 1, expires_at: futureIso(180) },
-      { id: 2, code: 'WELCOME10', discount_type: 'percent', discount_value: 10, applies_to: 'all', usage_limit: 1000, used_count: 45, active: 1, expires_at: futureIso(180) },
-      { id: 3, code: 'CLASS50', discount_type: 'fixed', discount_value: 50000, applies_to: 'courses', usage_limit: 200, used_count: 8, active: 1, expires_at: futureIso(120) },
-    ],
-    packages: [
-      {
-        id: 1,
-        name: 'پکیج پایه (۱ کلاس، ۳۰ دانش‌آموز)',
-        slug: 'starter-1-30',
-        price_toman: 450000,
-        max_classes: 1,
-        max_students_per_class: 30,
-        duration_months: 3,
-        features: ['ساخت ۱ کلاس تکی', 'حداکثر ۳۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'پشتیبانی ۷/۲۴'],
-        active: 1,
-      },
-      {
-        id: 2,
-        name: 'پکیج mittler (۳ کلاس، ۵۰ دانش‌آموز)',
-        slug: 'middle-3-50',
-        price_toman: 1200000,
-        max_classes: 3,
-        max_students_per_class: 50,
-        duration_months: 6,
-        features: ['ساخت تا ۳ کلاس', 'حداکثر ۵۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'ضبط ابری ۲۰ ساعت', 'پشتیبانی ۷/۲۴'],
-        active: 1,
-      },
-      {
-        id: 3,
-        name: 'پکیج پیشرفته (۱۰ کلاس، ۱۰۰ دانش‌آموز)',
-        slug: 'pro-10-100',
-        price_toman: 2900000,
-        max_classes: 10,
-        max_students_per_class: 100,
-        duration_months: 12,
-        features: ['ساخت تا ۱۰ کلاس', 'حداکثر ۱۰۰ دانش‌آموز در کلاس', 'تخته سفید هوشمند', 'ضبط ابری ۶۰ ساعت', 'دامنه اختصاصی', 'API خصوصی', 'پشتیبانی 우선'],
-        active: 1,
-      },
-    ],
-    schools: [
-      {
-        id: 1,
-        name: 'مدرسه نمونه NOVARA',
-        slug: 'demo-school',
-        owner_id: 4,
-        package_id: 2,
-        package_expires_at: futureIso(180),
-        max_classes_override: null,
-        max_students_override: null,
-        created_at: nowIso(),
-      },
-      {
-        id: 2,
-        name: 'مدرسه管理сиستم',
-        slug: 'manager-school',
-        owner_id: 5,
-        package_id: 2,
-        package_expires_at: futureIso(180),
-        max_classes_override: null,
-        max_students_override: null,
-        created_at: nowIso(),
-      },
-    ],
-    schoolClasses: [
-      {
-        id: 1,
-        school_id: 1,
-        title: 'ریاضی دبستان پایه ۳',
-        slug: 'math-grade-3',
-        teacher_id: 2,
-        student_count: 24,
-        max_students: 50,
-        status: 'active',
-        created_at: nowIso(),
-      },
-    ],
-    invoices: [
-      {
-        id: 1,
-        invoice_number: 'NC-1405-1001',
-        buyer_name: 'نوید صادقی',
-        buyer_email: 'admin@novara.ir',
-        buyer_org: 'آکادمی NOVARA',
-        items: [{ title: 'پکیج ماهانه ۱۰۰ کاربره (۳ ماهه)', qty: 1, price: 7980000 }],
-        subtotal: 8400000,
-        discount_amount: 420000,
-        coupon_code: '',
-        tax_amount: 798000,
-        total_amount: 8778000,
-        payment_method: 'درگاه شاپرک (شبیه‌سازی)',
-        tracking_code: 'TRK-8849201',
-        status: 'paid',
-        created_at: nowIso(),
-      },
-    ],
-    exams: [
-      {
-        id: 1,
-        title: 'آزمون میان‌ترم مبانی شبکه',
-        description: 'شامل سوالات تستی با تصحیح خودکار و یک سوال تشریحی',
-        duration_minutes: 20,
-        pass_score: 60,
-        shuffle_questions: 1,
-        anti_cheat: 1,
-        status: 'published',
-        questions: [
-          { id: 'q1', type: 'mcq', text: 'کدام پروتکل برای اتصال امن وب استفاده می‌شود؟', options: ['HTTP', 'HTTPS', 'FTP', 'Telnet'], correctIndex: 1, points: 50 },
-          { id: 'q2', type: 'essay', text: 'تفاوت اصلی UDP و TCP را در یک خط توضیح دهید.', points: 50 },
-        ],
-        attempts_count: 0,
-        created_at: nowIso(),
-      },
-    ],
+    coupons: [],
+    packages: [],
+    schools: [],
+    schoolClasses: [],
+    invoices: [],
+    exams: [],
     examAttempts: [],
-    courses: [
-      {
-        id: 1,
-        title: 'دوره جامع طراحی وب مدرن',
-        instructor_name: 'استاد سارا احمدی',
-        description: 'آموزش پروژه‌محور HTML، CSS، React و TypeScript با جلسات زنده و تمرین عملی',
-        price: 1200000,
-        level: 'متوسط',
-        room_slug: 'web-webinar',
-        status: 'published',
-        enrolled_count: 24,
-        lessons_count: 2,
-        created_at: nowIso(),
-      },
-    ],
-    lessons: [
-      { id: 1, course_id: 1, title: 'جلسه ۱: آشنایی با معماری وب', duration: '۴۵ دقیقه', content: 'مرور مفاهیم پایه، چرخه درخواست HTTP و ابزارهای توسعه.', video_url: '', has_assignment: 1, sort_order: 1 },
-      { id: 2, course_id: 1, title: 'جلسه ۲: کامپوننت‌ها در React', duration: '۶۰ دقیقه', content: 'طراحی کامپوننت‌های قابل استفاده مجدد و مدیریت وضعیت.', video_url: '', has_assignment: 1, sort_order: 2 },
-    ],
-    enrollments: [{ id: 1, course_id: 1, user_id: 1, enrolled_at: nowIso() }],
+    courses: [],
+    lessons: [],
+    enrollments: [],
     submissions: [],
-    groups: [
-      { id: 1, name: 'اطلاعیه‌های مدرسه و کلاس‌ها', description: 'اخبار و برنامه هفتگی کلاس‌های زنده', members_count: 42, posts_count: 1 },
-      { id: 2, name: 'پرسش و پاسخ درسی', description: 'گفتگو بین مدرسین و دانش‌آموزان', members_count: 28, posts_count: 0 },
-    ],
-    posts: [
-      { id: 1, group_id: 1, author_id: 1, author_name: 'نوید صادقی', author_role: 'admin', author_color: '#06b6d4', content: 'به فضای ارتباطی NOVARA خوش آمدید! لینک اختصاصی هر کلاس از صفحه اول قابل ساخت و اشتراک‌گذاری است.', likes: 5, liked_by: [], pinned: 1, comments_count: 0, created_at: nowIso() },
-    ],
+    groups: [],
+    posts: [],
     comments: [],
-    tasks: [
-      { id: 1, title: 'آماده‌سازی اسلاید جلسه ریاضی', description: 'تبدیل جزوه Word و بررسی سوالات تمرینی', status: 'todo', priority: 'high', assignee_name: 'استاد سارا احمدی', due_date: 'این هفته', tags: ['آموزش'], checklist: [{ text: 'بارگذاری فایل PDF تمرین‌ها', done: true }, { text: 'بررسی صفحات تخته سفید', done: false }], created_at: nowIso() },
-      { id: 2, title: 'ارسال لینک اختصاصی کلاس به مدیر مدرسه', description: 'کپی لینک و کد QR از صفحه اول', status: 'in_progress', priority: 'medium', assignee_name: 'نوید صادقی', due_date: 'امروز', tags: ['هماهنگی'], checklist: [{ text: 'ارسال لینک ورود مدرس و دانش‌آموز', done: false }], created_at: nowIso() },
-      { id: 3, title: 'بررسی کیفیت صدا و تخته سفید هوشمند', description: 'تست میکروفون و اشتراک صفحه گوشی', status: 'done', priority: 'low', assignee_name: 'نوید صادقی', due_date: 'انجام شد', tags: ['فنی'], checklist: [{ text: 'تست صدا و تصویر', done: true }], created_at: nowIso() },
-    ],
-    domains: [{ id: 1, domain: 'class.myschool.ir', cname_target: 'edge.novara.ir', dns_verified: 1, ssl_status: 'active', created_at: nowIso() }],
-    apiKeys: [{ id: 1, name: 'کلید اتصال سامانه مدرسه', key_prefix: 'nc_live_demo', key_value: 'nc_live_demo_849201abcdef', permissions: 'rooms:read,rooms:write', active: 1, created_at: nowIso() }],
+    tasks: [],
+    domains: [],
+    apiKeys: [],
     ipRequests: [],
-    tickets: [
-      {
-        id: 1,
-        ticket_number: 'NC-1001',
-        sender_name: 'نوید صادقی',
-        category: 'technical',
-        subject: 'راهنمای شروع سریع کلاس‌های مدرسه',
-        department: 'پشتیبانی فنی',
-        priority: 'normal',
-        status: 'answered',
-        user_name: 'نوید صادقی',
-        created_at: nowIso(),
-        messages: [
-          { id: 101, sender_name: 'نوید صادقی', is_staff: 0, message: 'چطور لینک اختصاصی برای هر کلاس مدرسه بسازیم؟', created_at: nowIso() },
-          { id: 102, sender_name: 'پشتیبانی NOVARA', is_staff: 1, message: 'از فرم «ساخت کلاس جدید» در صفحه اول عنوان کلاس و نام کاربری/رمز مدرس را وارد کنید تا یک لینک اختصاصی و کد QR دریافت کنید.', created_at: nowIso() },
-        ],
-      },
-    ],
+    tickets: [],
   };
 }
 
@@ -440,11 +227,40 @@ function loadDB(): StaticDB {
           parsed.org.max_concurrent_users = 5000;
           parsed.org.max_rooms = Math.max(5000, parsed.org.max_rooms || 5000);
         }
+        if (parsed.productionVersion !== 2) {
+          const creator = parsed.users.find((u) => u.role === 'creator') || parsed.users.find((u) => u.email === CREATOR_LOGIN);
+          const owner: StoredUser = creator || { id: ++parsed.nextId, name: '', email: '', role: 'creator', avatar_color: '#06b6d4', salt: '', pass_hash: '' };
+          if (!creator) parsed.users.push(owner);
+          Object.assign(owner, { name: 'نوید صادقی', email: CREATOR_LOGIN, role: 'creator', salt: CREATOR_SALT, pass_hash: CREATOR_VERIFIER, disabled: false, permissions: [] });
+          const demoEmails = ['admin@novara.ir', 'teacher@novara.ir', 'student@novara.ir', 'manager@novara.ir', 'creator@novara.ir'];
+          for (const user of parsed.users) {
+            if (user.id !== owner.id && ((demoEmails.includes(user.email) && user.salt === `seed_u${user.id}` && user.pass_hash === hashPasswordSalted(user.salt, '123456')) || user.role === 'creator')) {
+              user.disabled = true; user.name = 'حساب قدیمی غیرفعال'; user.email = `retired-${user.id}@invalid.local`; user.permissions = []; user.pass_hash = hashPasswordSalted(randomId(20), randomId(30));
+            }
+          }
+          for (const room of parsed.rooms) if (room.teacher_name === 'استاد سارا احمدی') { room.teacher_name = ''; room.share_code = buildShareCodeForRoom(room); }
+          const demoRooms = parsed.rooms.filter((r) => SEEDED_DEMO_SLUGS.has(r.slug) && r.salt === `seed_r${r.id}`);
+          const ids = new Set(demoRooms.map((r) => r.id));
+          parsed.rooms = parsed.rooms.filter((r) => !ids.has(r.id));
+          parsed.members = parsed.members.filter((m) => !ids.has(m.room_id));
+          parsed.attendance = parsed.attendance.filter((m) => !ids.has(m.room_id));
+          const demoSchools = parsed.schools.filter((x) => (x.id === 1 && x.slug === 'demo-school') || (x.id === 2 && x.slug === 'manager-school'));
+          // Delete a demo school only if it contains no user-created class.
+          const schoolIds = new Set(demoSchools.filter((school) => !parsed.schoolClasses.some((c) => c.school_id === school.id && !(c.id === 1 && c.slug === 'math-grade-3' && !c.room_id))).map((school) => school.id));
+          parsed.schools = parsed.schools.filter((x) => !schoolIds.has(x.id));
+          parsed.schoolClasses = parsed.schoolClasses.filter((x) => !schoolIds.has(x.school_id));
+          // These arrays in the old static seed used IDs below 100. Preserve all real records (allocated from 101).
+          for (const key of ['courses', 'lessons', 'groups', 'posts', 'comments', 'tasks', 'tickets', 'exams', 'invoices', 'coupons', 'domains', 'apiKeys', 'ipRequests'] as const) parsed[key] = (parsed[key] || []).filter((x) => Number(x.id) >= 100) as never;
+          parsed.productionVersion = 2; parsed.sessions = {}; parsed.audit = [];
+          saveDB(parsed);
+        }
+        parsed.sessions ||= {}; parsed.audit ||= [];
         return parsed;
       }
     }
-  } catch {
-    // ignore corrupt storage
+  } catch (error) {
+    // Never replace an existing installation with a new seed when upgrade/read fails.
+    throw new Error('خواندن یا ارتقای اطلاعات این دستگاه انجام نشد؛ اطلاعات قبلی حفظ شده است.');
   }
   const seed = buildSeedDB();
   saveDB(seed);
@@ -627,16 +443,22 @@ function signLocalToken(payload: LocalUserToken | LocalRoomTeacherToken): string
   return `ncl.${toBase64Url(JSON.stringify(payload))}`;
 }
 
+function issueUserSession(db: StaticDB, user: StoredUser, actorId?: number): string {
+  const token = `ncs.${randomId(48)}`;
+  db.sessions[token] = { uid: user.id, expires: Date.now() + (actorId ? 15 * 60 * 1000 : 7 * 86400 * 1000), actorId };
+  saveDB(db); return token;
+}
+
 export function verifyLocalUserToken(token: string | null | undefined): StoredUser | null {
-  if (!token || !token.startsWith('ncl.')) return null;
-  try {
-    const p = JSON.parse(fromBase64Url(token.slice(4))) as Partial<LocalUserToken>;
-    if (p.kind !== 'user' || !p.uid || !p.exp || Date.now() > p.exp) return null;
-    const db = loadDB();
-    return db.users.find((u) => u.id === p.uid) || null;
-  } catch {
-    return null;
+  if (!token) return null;
+  const db = loadDB(); const session = db.sessions[token];
+  if (!session || session.expires < Date.now()) return null;
+  const user = db.users.find((u) => u.id === session.uid && !u.disabled);
+  if (session.actorId) {
+    const actor = db.users.find((u) => u.id === session.actorId && !u.disabled);
+    if (!hasPermission(actor, 'support_access') || !user || ['admin', 'creator'].includes(user.role)) return null;
   }
+  return user || null;
 }
 
 export function verifyLocalRoomTeacherToken(
@@ -862,10 +684,24 @@ export async function handleStaticApi<T = unknown>(
   const p = parsed.pathname;
   const bearer = getBearer(options, storedToken);
   const authUser = verifyLocalUserToken(bearer);
-  if (p.startsWith('/api/billing/') && method !== 'GET' && !canCreateSchools(authUser?.role)) throw new Error('خرید یا تغییر اشتراک فقط برای سازنده یا مدیر سیستم مجاز است.');
-  if (p.startsWith('/api/enterprise/') && method !== 'GET' && !canCreateSchools(authUser?.role)) throw new Error('تغییر تنظیمات و سقف سامانه فقط برای سازنده یا مدیر سیستم مجاز است.');
+  if (p.startsWith('/api/billing/') && method !== 'GET' && !hasPermission(authUser, 'billing_manage')) throw new Error('خرید یا تغییر اشتراک فقط برای سازنده یا مدیر سیستم مجاز است.');
+  if (p.startsWith('/api/enterprise/') && method !== 'GET' && !hasPermission(authUser, 'billing_manage')) throw new Error('تغییر تنظیمات و سقف سامانه فقط برای سازنده یا مدیر سیستم مجاز است.');
   if (authUser?.role === 'school_manager' && ((method === 'POST' && (p === '/api/rooms' || p === '/api/rooms/quick-create')) || (method !== 'GET' && /^\/api\/rooms\/\d+$/.test(p)))) throw new Error('مدیر مدرسه باید کلاس را از بخش کلاس‌های مدرسه مدیریت کند.');
+  if ((p === '/api/rooms' || p === '/api/rooms/quick-create') && method === 'POST' && !hasPermission(authUser, 'rooms_manage')) throw new Error('فقط سازنده یا ادمین دارای مجوز می‌تواند کلاس بسازد.');
   const db = loadDB();
+  const supportSession = bearer ? db.sessions[bearer] : undefined;
+  if (authUser?.role === 'admin') {
+    const permission = p.startsWith('/api/schools') || p.startsWith('/api/admin/schools') || p === '/api/creator/limit-check' ? 'schools_manage'
+      : p.startsWith('/api/school-classes') || p === '/api/users' || (p.startsWith('/api/rooms') && method !== 'GET' && !p.endsWith('/teacher-login')) ? 'rooms_manage'
+      : p === '/api/overview' ? 'monitor' : null;
+    const sharedRead = method === 'GET' && (p === '/api/users' || p === '/api/schools' || p.startsWith('/api/school-classes')) && (hasPermission(authUser, 'schools_manage') || hasPermission(authUser, 'rooms_manage'));
+    if (permission && !sharedRead && !hasPermission(authUser, permission)) throw new Error('شما مجوز این عملیات را ندارید.');
+  }
+  if (supportSession?.actorId && method !== 'GET') {
+    if (p !== '/api/auth/me') throw new Error('نشست پشتیبانی فقط برای اصلاح مشخصات حساب مجاز است.');
+    db.audit.push({ id: ++db.nextId, actor_id: supportSession.actorId, target_id: authUser!.id, action: `${method} ${p}`, created_at: nowIso() });
+    saveDB(db);
+  }
 
   const fail = (msg: string): never => {
     throw new Error(msg);
@@ -903,12 +739,68 @@ export async function handleStaticApi<T = unknown>(
     if (cParam) registerRoomFromShareCode(cParam);
   }
 
+  // Platform administration: creator-only admin provisioning; explicit capabilities elsewhere.
+  if (p.startsWith('/api/platform/admins')) {
+    if (authUser?.role !== 'creator') fail('فقط سازنده می‌تواند ادمین‌ها و دسترسی‌هایشان را مدیریت کند.');
+    const id = Number(p.split('/')[4]);
+    if (method === 'GET') return { admins: db.users.filter((u) => u.role === 'admin' && !u.disabled).map(sanitizeUser) } as T;
+    const b = parseJsonBody(options);
+    if (method === 'POST' && p === '/api/platform/admins') {
+      const name = String(b.name || '').trim(); const login = String(b.login || '').trim().toLowerCase(); const password = String(b.password || '');
+      if (!name || login.length < 3 || password.length < 8) fail('نام، نام کاربری حداقل ۳ و رمز حداقل ۸ کاراکتر لازم است.');
+      if (findUserByLogin(db, login)) fail('نام کاربری تکراری است.');
+      const salt = randomId(16);
+      const user: StoredUser = { id: ++db.nextId, name, email: login, role: 'admin', permissions: cleanPermissions(b.permissions), salt, pass_hash: hashPasswordSalted(salt, password), avatar_color: '#8b5cf6', created_at: nowIso() };
+      db.users.push(user); db.audit.push({ id: ++db.nextId, actor_id: authUser!.id, target_id: user.id, action: 'admin:create', created_at: nowIso() }); saveDB(db);
+      return { admin: sanitizeUser(user) } as T;
+    }
+    const target = db.users.find((u) => u.id === id && u.role === 'admin'); if (!target) fail('ادمین یافت نشد.');
+    if (method === 'PUT' || method === 'DELETE') {
+      if (b.password && String(b.password).length < 8) fail('رمز باید حداقل ۸ کاراکتر باشد.');
+      if (b.name !== undefined && !String(b.name).trim()) fail('نام الزامی است.');
+      if (b.permissions !== undefined) target!.permissions = cleanPermissions(b.permissions);
+      if (b.name !== undefined) target!.name = String(b.name).trim();
+      if (b.password) { target!.salt = randomId(16); target!.pass_hash = hashPasswordSalted(target!.salt, String(b.password)); }
+      if (method === 'DELETE') target!.disabled = true;
+      for (const [key, session] of Object.entries(db.sessions)) if (session.uid === id || session.actorId === id) delete db.sessions[key];
+      db.audit.push({ id: ++db.nextId, actor_id: authUser!.id, target_id: id, action: method === 'DELETE' ? 'admin:disable' : 'admin:update', created_at: nowIso() }); saveDB(db);
+      return { admin: sanitizeUser(target!) } as T;
+    }
+  }
+  if (p === '/api/platform/monitor' && method === 'GET') {
+    if (!hasPermission(authUser, 'monitor')) fail('مجوز مشاهده آمار ندارید.');
+    const presence = JSON.parse(localStorage.getItem('novara_room_presence') || '{}') as Record<string, { students: number; updated_at: number }>;
+    return { mode: 'local', schools: db.schools, rooms: db.rooms.map((room) => ({ ...sanitizeRoom(room, false), school_id: room.school_id, online_students: presence[room.slug]?.updated_at > Date.now() - 25000 ? presence[room.slug].students : null })) } as T;
+  }
+  if (p === '/api/platform/audit' && method === 'GET') {
+    if (!hasPermission(authUser, 'support_access')) fail('مجوز مشاهده سابقه ندارید.');
+    return { audit: db.audit.slice(-200).reverse() } as T;
+  }
+  const supportAccess = p.match(/^\/api\/support\/tickets\/(\d+)\/access$/);
+  if (supportAccess && method === 'POST') {
+    if (!hasPermission(authUser, 'support_access') || !hasPermission(authUser, 'support_view')) fail('مجوز ورود پشتیبانی ندارید.');
+    const ticket = db.tickets.find((t) => t.id === Number(supportAccess[1]));
+    const target = db.users.find((u) => u.id === ticket?.user_id && !u.disabled);
+    if (!target || ['creator', 'admin'].includes(target.role)) fail('این حساب برای ورود پشتیبانی مجاز نیست.');
+    db.audit.push({ id: ++db.nextId, actor_id: authUser!.id, target_id: target!.id, action: `support:access ticket:${ticket!.id}`, created_at: nowIso() });
+    const token = issueUserSession(db, target!, authUser!.id);
+    return { token, user: sanitizeUser(target!), expires_in: 900 } as T;
+  }
+  if (p === '/api/support/end-access' && method === 'POST') {
+    // Ending a support session uses the original actor token, never a client-selected actor ID.
+    if (!hasPermission(authUser, 'support_access')) fail('دسترسی مجاز نیست.');
+    const b = parseJsonBody(options); const targetToken = String(b.session || '');
+    if (db.sessions[targetToken]?.actorId === authUser!.id) { delete db.sessions[targetToken]; saveDB(db); }
+    return { ok: true } as T;
+  }
+
   // ---- Health & Overview ----
   if (p === '/api/health') {
     return { ok: true, service: 'novara-static', live: { totalOnline: 0, activeRoomsCount: 0, perRoom: {} } } as T;
   }
 
   if (p === '/api/overview') {
+    if (!hasPermission(authUser, 'monitor')) fail('مجوز مشاهده آمار سامانه ندارید.');
     const fresh = loadDB();
     return {
       settings: fresh.org,
@@ -932,22 +824,26 @@ export async function handleStaticApi<T = unknown>(
     return { user: sanitizeUser(authUser!) } as T;
   }
 
+  if (p === '/api/auth/me' && method === 'PUT') {
+    if (!authUser) fail('ابتدا وارد حساب شوید.');
+    const b = parseJsonBody(options);
+    if (['role','permissions','email','password','disabled'].some((key) => b[key] !== undefined)) fail('تغییر نقش، دسترسی یا رمز از این مسیر مجاز نیست.');
+    const target = db.users.find((u) => u.id === authUser!.id)!;
+    if (b.name !== undefined) { if (!String(b.name).trim()) fail('نام الزامی است.'); target.name = String(b.name).trim(); }
+    if (b.phone !== undefined) target.phone = String(b.phone).trim();
+    if (b.bio !== undefined) target.bio = String(b.bio).trim();
+    saveDB(db); return { user: sanitizeUser(target) } as T;
+  }
+
   if (p === '/api/auth/login' && method === 'POST') {
     const b = parseJsonBody(options);
     const idf = String(b.email || b.username || '').trim();
     const pass = String(b.password || '');
     const u = findUserByLogin(db, idf);
-    if (!u || hashPasswordSalted(u.salt, pass) !== u.pass_hash) {
+    if (!u || u.disabled || hashPasswordSalted(u.salt, pass) !== u.pass_hash) {
       fail('نام کاربری یا رمز عبور نادرست است.');
     }
-    const token = signLocalToken({
-      kind: 'user',
-      uid: u!.id,
-      email: u!.email,
-      role: u!.role,
-      name: u!.name,
-      exp: Date.now() + 7 * 86400 * 1000,
-    });
+    const token = issueUserSession(db, u!);
     return { token, user: sanitizeUser(u!) } as T;
   }
 
@@ -965,7 +861,7 @@ export async function handleStaticApi<T = unknown>(
       name,
       email,
       phone: String(b.phone || ''),
-      role: 'operator',
+      role: b.role === 'operator' ? 'operator' : 'student',
       avatar_color: colors[db.nextId % colors.length],
       bio: '',
       created_at: nowIso(),
@@ -974,14 +870,7 @@ export async function handleStaticApi<T = unknown>(
     };
     db.users.push(u);
     saveDB(db);
-    const token = signLocalToken({
-      kind: 'user',
-      uid: u.id,
-      email: u.email,
-      role: u.role,
-      name: u.name,
-      exp: Date.now() + 7 * 86400 * 1000,
-    });
+    const token = issueUserSession(db, u);
     return { token, user: sanitizeUser(u) } as T;
   }
 
@@ -1025,11 +914,13 @@ export async function handleStaticApi<T = unknown>(
       recording_enabled: b.recording_enabled === false ? 0 : 1,
       chat_locked: 0,
       max_cameras,
+      max_students: b.max_students !== undefined || b.student_count !== undefined ? Number(b.max_students ?? b.student_count) : undefined,
       welcome_message: 'به کلاس آنلاین خوش آمدید!',
       status: 'active',
       scheduled_at: 'آماده برگزاری',
       created_at: nowIso(),
     };
+    if (room.max_students !== undefined && (!Number.isSafeInteger(room.max_students) || room.max_students < 1)) fail('ظرفیت کلاس معتبر نیست.');
     room.share_code = buildShareCodeForRoom(room);
     db.rooms.unshift(room);
     saveDB(db);
@@ -2050,6 +1941,7 @@ export async function handleStaticApi<T = unknown>(
     const tid = Number(raw.id || 1);
     return {
       ...raw,
+      receipt: undefined,
       id: tid,
       ticket_number: String(raw.ticket_number || `NC-${1000 + tid}`),
       sender_name: String(raw.sender_name || raw.user_name || 'کاربر'),
@@ -2066,28 +1958,33 @@ export async function handleStaticApi<T = unknown>(
   }
   if (p === '/api/support/tickets' && method === 'GET') {
     return {
-      tickets: (db.tickets || []).map((x) => normalizeTicket(x as Record<string, unknown>)),
+      tickets: (db.tickets || []).filter((t) => new Headers(options.headers).get('X-Support-Receipt') ? t.receipt === new Headers(options.headers).get('X-Support-Receipt') && (!t.user_id || (authUser && t.user_id === authUser.id) || hasPermission(authUser, 'support_view')) : hasPermission(authUser, 'support_view') || (authUser && t.user_id === authUser.id)).map((x) => normalizeTicket(x as Record<string, unknown>)),
       leads: [],
     } as T;
   }
   if (p === '/api/support/tickets' && method === 'POST') {
     const b = parseJsonBody(options);
+    if (!String(b.message || '').trim()) fail('متن پیام الزامی است.');
+    const fullName = String(b.sender_name || authUser?.name || '').trim();
+    if (!fullName) fail('نام و نام خانوادگی الزامی است.');
     const id = ++db.nextId;
     const t = {
+      user_id: authUser?.id || null, receipt: randomId(40),
+      sender_email: authUser?.email || String(b.sender_email || ''),
       id,
       ticket_number: `NC-${1000 + id}`,
-      sender_name: authUser?.name || 'کاربر',
+      sender_name: fullName,
       category: String(b.category || 'technical'),
       subject: String(b.subject || 'تیکت جدید'),
       department: String(b.department || 'پشتیبانی فنی'),
       priority: String(b.priority || 'normal'),
       status: 'open',
-      user_name: authUser?.name || 'کاربر',
+      user_name: fullName,
       created_at: nowIso(),
       messages: [
         {
           id: ++db.nextId,
-          sender_name: authUser?.name || 'کاربر',
+          sender_name: fullName,
           is_staff: 0,
           message: String(b.message || ''),
           created_at: nowIso(),
@@ -2096,24 +1993,27 @@ export async function handleStaticApi<T = unknown>(
     };
     db.tickets.unshift(t);
     saveDB(db);
-    return { ticket: normalizeTicket(t) } as T;
+    return { ticket: normalizeTicket(t), receipt: t.receipt, storage: 'local' } as T;
   }
   const tkAct = p.match(/^\/api\/support\/tickets\/(\d+)\/(reply|status)$/);
-  if (tkAct && method === 'POST') {
+  if (tkAct && (method === 'POST' || method === 'PATCH')) {
     const t = db.tickets.find((x) => x.id === Number(tkAct[1])) as Record<string, unknown> | undefined;
+    if (!t || (!hasPermission(authUser, 'support_view') && (!authUser || t.user_id !== authUser.id) && (t.user_id || !new Headers(options.headers).get('X-Support-Receipt') || t.receipt !== new Headers(options.headers).get('X-Support-Receipt')))) fail('دسترسی به این پیام مجاز نیست.');
     if (t) {
       const b = parseJsonBody(options);
       if (tkAct[2] === 'reply') {
+        if (!String(b.message || '').trim()) fail('متن پاسخ الزامی است.');
         const msgs = (Array.isArray(t.messages) ? t.messages : []) as unknown[];
         msgs.push({
           id: ++db.nextId,
           sender_name: authUser?.name || 'کاربر',
-          is_staff: authUser?.role === 'admin' ? 1 : 0,
+          is_staff: hasPermission(authUser, 'support_view') ? 1 : 0,
           message: String(b.message || ''),
           created_at: nowIso(),
         });
         t.messages = msgs;
       } else {
+        if (!hasPermission(authUser, 'support_view')) fail('مجوز تغییر وضعیت ندارید.');
         t.status = String(b.status || 'closed');
       }
       saveDB(db);
@@ -2130,7 +2030,7 @@ export async function handleStaticApi<T = unknown>(
     return { packages: db.packages } as T;
   }
   if (p === '/api/packages' && method === 'POST') {
-    if (!authUser || (authUser.role !== 'admin' && authUser.role !== 'creator')) fail('فقط مدیر یا سازنده می‌تواند پکیج بسازد.');
+    if (!hasPermission(authUser, 'schools_manage')) fail('مجوز مدیریت بسته‌های مدرسه ندارید.');
     const b = parseJsonBody(options);
     const id = ++db.nextId;
     const pkg: StoredPackage = {
@@ -2352,6 +2252,7 @@ export async function handleStaticApi<T = unknown>(
         manager: { name: updatedManager.name, email: updatedManager.email, salt: updatedManager.salt, pass_hash: updatedManager.pass_hash },
       }, password);
       if (JSON.stringify(loadDB()) !== before) fail('اطلاعات هم‌زمان تغییر کرده است؛ دوباره تلاش کنید.');
+      if (password) updatedManager.disabled = false;
       Object.assign(sch, next); Object.assign(manager!, updatedManager);
       const rooms = db.rooms.filter((item) => item.school_id === sch.id);
       for (const room of rooms) { room.school_name = sch.name; room.owner_name = updatedManager.name; room.share_code = buildShareCodeForRoom(room); }
@@ -2534,7 +2435,7 @@ export async function handleStaticApi<T = unknown>(
 
   /* --- Admin: نمایش همه مدارس و تخصیص پکیج --- */
   if (p === '/api/admin/schools' && method === 'GET') {
-    if (!authUser || authUser.role !== 'admin') fail('فقط مدیر می‌تواند به پنل مدیریت دسترسی داشته باشد.');
+    if (!hasPermission(authUser, 'schools_manage')) fail('مجوز مدیریت مدارس ندارید.');
     const schools = db.schools.map((s) => {
       const pkg = s.package_id ? db.packages.find((x) => x.id === s.package_id) : null;
       const clsCount = db.schoolClasses.filter((x) => x.school_id === s.id && x.status === 'active').length;
@@ -2577,7 +2478,7 @@ export async function handleStaticApi<T = unknown>(
     if (!authUser) fail('لطفاً وارد حساب کاربری شوید.');
     const au = authUser!;
     if (au.role !== 'admin' && au.role !== 'creator' && au.role !== 'school_manager') fail('فقط مدیر، سازنده یا مدیر مدرسه می‌تواند لیست کاربران را ببیند.');
-    let users = db.users as StoredUser[];
+    let users = db.users.filter((u) => !u.disabled) as StoredUser[];
     // school_manager sees only teachers (operators)
     if (au.role === 'school_manager') {
       users = users.filter((u) => u.role === 'operator');
@@ -2602,6 +2503,7 @@ export async function handleStaticApi<T = unknown>(
     const email = String(b.email || '').trim().toLowerCase();
     const password = String(b.password || '');
     const role = (b.role as UserRole) || 'student';
+    if (!['student', 'operator', 'school_manager'].includes(role)) fail('ساخت ادمین فقط از بخش ادمین‌های برنامه و توسط سازنده مجاز است.');
     if (!name) fail('نام کاربر الزامی است.');
     if (!email) fail('ایمیل / نام کاربری الزامی است.');
     if (password.length < 4) fail('رمز عبور باید حداقل ۴ کاراکتر باشد.');

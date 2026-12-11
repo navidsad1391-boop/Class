@@ -48,7 +48,6 @@ import {
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { Footer } from '../components/Footer';
-import { SupportWidget } from '../components/SupportWidget';
 import { CheckoutModal } from '../components/CheckoutModal';
 import { useBranding } from '../context/BrandingContext';
 import { useAuth } from '../context/AuthContext';
@@ -1688,10 +1687,10 @@ export function LandingPage() {
                   <div className="col-span-3 flex flex-col gap-2">
                     <div className="h-2/5 rounded-xl bg-gradient-to-br from-cyan-600/40 to-blue-900/60 border border-cyan-400/40 p-2.5 flex flex-col justify-between">
                       <span className="text-[10px] bg-black/40 px-1.5 py-0.5 rounded self-start">مدرس</span>
-                      <div className="text-center font-bold text-xs">نوید صادقی</div>
+                      <div className="text-center font-bold text-xs">مدرس کلاس</div>
                     </div>
                     <div className="flex-1 grid grid-cols-1 gap-1.5">
-                      {['استاد احمدی', 'علی رضایی', 'سارا کریمی'].map((n) => (
+                      {['شرکت‌کننده ۱', 'شرکت‌کننده ۲', 'شرکت‌کننده ۳'].map((n) => (
                         <div key={n} className="rounded-lg bg-slate-800/80 border border-white/10 px-2 flex items-center justify-between text-[10px]">
                           <span>{n}</span>
                           <span className="w-2 h-2 rounded-full bg-emerald-400" />
@@ -1747,7 +1746,7 @@ export function LandingPage() {
                       <p className="mt-1 text-slate-200">اسلایدهای جلسه اول و آزمون ارزیابی در پنل قرار گرفت.</p>
                     </div>
                     <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
-                      <div className="font-bold">علی رضایی</div>
+                      <div className="font-bold">شرکت‌کننده ۲</div>
                       <p className="mt-1 text-slate-300 text-[11px]">ممنون بابت کلاس عالی امروز! تمرین رو آپلود کردم.</p>
                       <div className="mt-2 text-[10px] text-slate-400">❤️ ۱۲ پسند • ۳ دیدگاه</div>
                     </div>
@@ -2039,7 +2038,7 @@ export function LandingPage() {
       </section>
 
       <Footer />
-      <SupportWidget />
+
 
       {checkoutItem && (
         <CheckoutModal selection={checkoutItem} onClose={() => setCheckoutItem(null)} />

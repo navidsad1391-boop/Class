@@ -1,11 +1,15 @@
+import { hasPermission } from '../../utils/permissions';
+import { useAuth } from '../../context/AuthContext';
+import { useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { Plus, Send, CheckCircle2, Phone, X } from 'lucide-react';
-import { apiFetch } from '../../utils/api';
+import { apiFetch, isStaticTransportActive } from '../../utils/api';
 import { useBranding } from '../../context/BrandingContext';
 import { useToast } from '../../context/ToastContext';
 import { formatDateFa } from '../../utils/format';
 
 interface Ticket {
+  user_id?: number;
   id: number;
   ticket_number: string;
   sender_name: string;
@@ -36,6 +40,8 @@ const CAT_LABELS: Record<string, string> = {
 };
 
 export function SupportTab() {
+  const { user, beginSupportAccess } = useAuth();
+  const navigate = useNavigate();
   const { settings } = useBranding();
   const { toast } = useToast();
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -57,11 +63,12 @@ export function SupportTab() {
   };
 
   useEffect(() => {
-    load().catch(() => {});
+    load().catch((e) => toast(e.message, 'error'));
   }, []);
 
   const createTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStaticTransportActive()) { toast('برای ثبت پیام روی سرور ابتدا اتصال سرور را فعال کنید.', 'error'); return; }
     const res = await apiFetch<{ ticket: Ticket }>('/api/support/tickets', { method: 'POST', body: JSON.stringify(form) });
     setNewOpen(false);
     setForm({ subject: '', category: 'technical', priority: 'normal', message: '' });
@@ -82,6 +89,7 @@ export function SupportTab() {
 
   return (
     <div className="space-y-6">
+      {isStaticTransportActive() && <p className="text-amber-600 text-sm">اتصال سرور فعال نیست؛ پیام‌های مشترک پشتیبانی فقط پس از اتصال سرور قابل ارسال و دریافت هستند.</p>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black">پشتیبانی، تیکت‌ها و هماهنگی رویداد</h1>
@@ -123,9 +131,13 @@ export function SupportTab() {
               <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-extrabold text-sm">{active.subject}</h3>
-                  <div className="text-[11px] text-slate-500">{active.sender_name} • {CAT_LABELS[active.category]}</div>
+                  <div className="text-[11px] text-slate-500">{active.sender_name} • شماره حساب: {active.user_id ?? 'مهمان'} • {CAT_LABELS[active.category]}</div>
                 </div>
-                {active.status !== 'closed' && (
+                {hasPermission(user, 'support_access') && hasPermission(user, 'support_view') && active.user_id && <button type="button" className="px-3 py-2 rounded-lg bg-amber-100 text-slate-900" onClick={async () => {
+                  if (!confirm('ورود پشتیبانی با ثبت سابقه و فقط برای اصلاح مشخصات حساب انجام شود؟')) return;
+                  try { await beginSupportAccess(active.id); navigate('/dashboard/support-account'); } catch (e) { toast((e as Error).message, 'error'); }
+                }}>ورود پشتیبانی به حساب</button>}
+                {hasPermission(user, 'support_view') && active.status !== 'closed' && (
                   <button
                     onClick={async () => {
                       await apiFetch(`/api/support/tickets/${active.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'closed' }) });

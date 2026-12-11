@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Phone, Mail, Clock, MapPin, Send, CheckCircle2 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { Footer } from '../components/Footer';
-import { SupportWidget } from '../components/SupportWidget';
 import { useBranding } from '../context/BrandingContext';
 import { apiFetch } from '../utils/api';
 import { useToast } from '../context/ToastContext';
@@ -168,7 +167,7 @@ export function ContactPage() {
         </div>
       </main>
       <Footer />
-      <SupportWidget />
+
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { hasPermission } from '../../src/utils/permissions.ts';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db } from '../db.ts';
@@ -31,6 +32,16 @@ function sanitizeRoom(r: Record<string, unknown>, includePrivateFields = false) 
   };
 }
 
+router.use((req, res, next) => {
+  const value = req.body?.max_students ?? req.body?.student_count;
+  if (value !== undefined && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) { res.status(400).json({ error: 'ظرفیت کلاس باید عدد صحیح مثبت باشد.' }); return; }
+  next();
+});
+function saveCapacity(id: number, body: Record<string, unknown>) {
+  const value = body?.max_students ?? body?.student_count;
+  if (value !== undefined) db.prepare('UPDATE rooms SET max_students = ? WHERE id = ?').run(Number(value), id);
+}
+
 router.get('/', optionalAuth, (req: AuthedRequest, res) => {
   const rows = db
     .prepare(
@@ -47,7 +58,7 @@ router.get('/', optionalAuth, (req: AuthedRequest, res) => {
     .prepare('SELECT max_concurrent_users, max_rooms, plan_name, max_cameras_edu, max_cameras_vc FROM org_settings WHERE id = 1')
     .get() as Record<string, unknown>;
 
-  const isStaff = req.user && (req.user.role === 'admin' || req.user.role === 'operator');
+  const isStaff = req.user && (hasPermission(req.user,'rooms_manage') || req.user.role === 'operator');
   const rooms = rows.map((r) => {
     const slug = String(r.slug);
     const live = stats.perRoom[slug] || { online: 0, activeVideos: 0, isRecording: false };
@@ -176,6 +187,7 @@ router.post('/quick-create', optionalAuth, (req: AuthedRequest, res) => {
     `INSERT OR IGNORE INTO room_members (room_id, user_id, email, display_name, room_role) VALUES (?, ?, ?, ?, 'host')`
   ).run(id, ownerId, req.user?.email || fallbackOwner.email, req.user?.name || fallbackOwner.name);
 
+  saveCapacity(id, req.body);
   const created = db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as Record<string, unknown>;
   const teacherToken = signRoomTeacherToken({
     roomId: id,
@@ -460,6 +472,7 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
     `INSERT OR IGNORE INTO room_members (room_id, user_id, email, display_name, room_role) VALUES (?, ?, ?, ?, 'host')`
   ).run(id, req.user!.id, req.user!.email, req.user!.name);
 
+  saveCapacity(id, req.body);
   const created = db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as Record<string, unknown>;
   res.status(201).json({ room: sanitizeRoom(created, true) });
 });
@@ -529,6 +542,7 @@ router.put('/:id', requireAuth, (req: AuthedRequest, res) => {
     nextTeacherHash,
     id
   );
+  saveCapacity(id, req.body);
   const updated = db.prepare('SELECT * FROM rooms WHERE id = ?').get(id) as Record<string, unknown>;
   res.json({ room: sanitizeRoom(updated, true) });
 });

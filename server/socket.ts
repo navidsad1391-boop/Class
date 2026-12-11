@@ -1,3 +1,5 @@
+import { hasPermission } from '../src/utils/permissions.ts';
+import { studentCapacityFull } from '../src/utils/schoolCapacity.ts';
 import type { Server, Socket } from 'socket.io';
 import { db } from './db.ts';
 import { verifyToken, verifyRoomTeacherToken } from './auth.ts';
@@ -5,6 +7,7 @@ import { verifyToken, verifyRoomTeacherToken } from './auth.ts';
 export type RoomRole = 'host' | 'operator' | 'presenter' | 'participant' | 'guest';
 
 export interface LiveParticipant {
+  platformAdmin?: boolean;
   socketId: string;
   userId: number | null;
   attendanceId: number;
@@ -278,14 +281,14 @@ if (typeof roomGcInterval.unref === 'function') roomGcInterval.unref();
 export function getLiveStats() {
   let totalOnline = 0;
   let activeRoomsCount = 0;
-  const perRoom: Record<string, { online: number; activeVideos: number; isRecording: boolean }> = {};
+  const perRoom: Record<string, { students: number; online: number; activeVideos: number; isRecording: boolean }> = {};
   for (const [slug, room] of liveRooms.entries()) {
     const online = room.participants.size;
     if (online > 0) activeRoomsCount++;
     totalOnline += online;
     const activeVideos = countActiveVideos(room);
     if (online > 0 || room.isRecording) {
-      perRoom[slug] = { online, activeVideos, isRecording: room.isRecording };
+      perRoom[slug] = { students: [...room.participants.values()].filter((p) => !isModerator(p.role)).length, online, activeVideos, isRecording: room.isRecording };
     }
   }
   return { totalOnline, activeRoomsCount, cachedRoomsCount: liveRooms.size, perRoom };
@@ -354,6 +357,7 @@ interface CachedRoomRow {
   recording_enabled: number;
   chat_locked: number;
   max_cameras: number;
+  max_students?: number;
   welcome_message: string;
 }
 const roomRowCache = new Map<string, { row: CachedRoomRow; at: number }>();
@@ -536,6 +540,13 @@ export function setupSocketIO(io: Server) {
   io.on('connection', (socket: Socket) => {
     let currentSlug: string | null = null;
     let watchingSlug: string | null = null;
+    socket.use((_packet, next) => {
+      const platformToken = socket.data.platformToken as string | undefined;
+      if (platformToken && !hasPermission(verifyToken(platformToken), 'classroom_enter')) {
+        socket.emit('mod:kicked', { reason: 'مجوز ورود ادمین برنامه لغو شده است.' }); socket.disconnect(true); next(new Error('Permission revoked')); return;
+      }
+      next();
+    });
     // Lightweight per-socket flood guard so one noisy client can never stall 500-1000 concurrent users
     const lastEventAt = new Map<string, number>();
     const allowRate = (key: string, minGapMs: number): boolean => {
@@ -616,12 +627,15 @@ export function setupSocketIO(io: Server) {
           const roomTeacher = payload.token ? verifyRoomTeacherToken(payload.token, roomRow.id) : null;
           const authUser = !roomTeacher && payload.token ? verifyToken(payload.token) : null;
 
+          if (authUser?.role === 'admin' && !hasPermission(authUser, 'classroom_enter')) { ack?.({ ok: false, error: 'مجوز ورود ادمین برنامه به کلاس را ندارید.' }); return; }
+          const platformAdmin = hasPermission(authUser, 'classroom_enter');
+
           if (roomRow.password && roomRow.password !== String(payload.password || '')) {
             const canBypassPassword =
               Boolean(roomTeacher) ||
               Boolean(
                 authUser &&
-                  (authUser.id === roomRow.owner_id || authUser.role === 'admin' || authUser.role === 'operator')
+                  (platformAdmin || (authUser.id === roomRow.owner_id && authUser.role !== 'school_manager'))
               );
             if (!canBypassPassword) {
               ack?.({ ok: false, error: 'رمز عبور اتاق اشتباه است.', needPassword: true });
@@ -644,7 +658,7 @@ export function setupSocketIO(io: Server) {
           const org = getCachedOrgCapacity();
           let totalOnline = 0;
           for (const lr of liveRooms.values()) totalOnline += lr.participants.size;
-          if (totalOnline >= org.max_concurrent_users) {
+          if (!platformAdmin && totalOnline >= org.max_concurrent_users) {
             ack?.({
               ok: false,
               error: `ظرفیت کاربران آنلاین همزمان سرویس (${org.max_concurrent_users} کاربر) تکمیل شده است.`,
@@ -692,15 +706,17 @@ export function setupSocketIO(io: Server) {
                 .get(roomRow.id, authUser.id, authUser.email) as { room_role: RoomRole } | undefined;
               if (memberRow) {
                 role = memberRow.room_role;
-              } else if (authUser.role === 'operator') {
-                role = 'operator';
               } else {
                 role = 'participant';
               }
             }
           }
 
+          if (platformAdmin) { role = 'host'; displayName = `${authUser!.name} — ادمین برنامه`; }
+          else if (authUser?.role === 'school_manager') role = 'participant';
           const room = getOrCreateLiveRoom(roomRow);
+          if (!isModerator(role) && studentCapacityFull(roomRow.max_students, [...room.participants.values()], socket.id)) { ack?.({ ok: false, error: 'ظرفیت دانش‌آموزان این کلاس تکمیل شده است.' }); return; }
+
 
           // Strict Waiting-Room Gate: guests & students CANNOT enter until teacher/moderator starts the class!
           if (!isModerator(role) && !room.classStarted) {
@@ -726,6 +742,7 @@ export function setupSocketIO(io: Server) {
             name: displayName,
             email,
             avatarColor,
+            platformAdmin,
             role,
             isGuest,
             micOn: false,
@@ -741,6 +758,7 @@ export function setupSocketIO(io: Server) {
 
           room.participants.set(socket.id, participant);
           currentSlug = roomRow.slug;
+          socket.data.platformToken = platformAdmin ? payload.token : undefined;
           socket.join(roomRow.slug);
 
           // Welcome system message if first time

@@ -546,7 +546,7 @@ export function TeacherActivityStudioModal({
       setShowResults(false);
       setRequired(true);
       setFields([
-        { id: makeFieldId(), label: 'نام و نام خانوادگی کامل', type: 'text', placeholder: 'مثلاً علی رضایی', required: true },
+        { id: makeFieldId(), label: 'نام و نام خانوادگی کامل', type: 'text', placeholder: 'نام و نام خانوادگی', required: true },
         { id: makeFieldId(), label: 'شماره دانش‌آموزی / کد کلاس', type: 'text', placeholder: 'اختیاری یا شماره کلاس', required: false },
         { id: makeFieldId(), label: 'آیا تکلیف جلسه قبل را انجام داده‌اید؟', type: 'yesno', required: true },
         { id: makeFieldId(), label: 'میزان آمادگی شما از ۱ تا ۵', type: 'rating', required: true },

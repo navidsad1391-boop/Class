@@ -1,4 +1,4 @@
-# School links and real classrooms (Android 2.1.8)
+# School links and real classrooms (Android 2.1.9)
 
 ## Flow
 
@@ -49,3 +49,6 @@ School creation uses the same `canCreateSchools` role policy in the workspace an
 ## Hosting and branded URLs
 
 A website always needs an address. To avoid a GitHub hostname in shared school/student links, deploy the built app under an owned domain or a hosting-provider subdomain and generate links from that origin. A bought domain is not mandatory if a provider supplies a subdomain. No domain or hosting migration is configured in this change. Android's allowed origins/deep links and its embedded app's outgoing public-link base must also be updated for the chosen host; replacing the web host alone does not rewrite existing links or APK settings. Raw-IP links are technically possible but are unsuitable as a substitute for normal HTTPS hosting. An address change does not conceal the repository, and metadata relays/media still use third-party network services.
+
+
+For the single-creator bootstrap, explicit admin permissions, support-session constraints and current server deployment/parity limits, see [platform-administration.md](platform-administration.md). The old admin role alone no longer grants school creation or classroom entry; the corresponding capability must be assigned by the creator.

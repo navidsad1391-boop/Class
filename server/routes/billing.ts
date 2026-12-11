@@ -1,3 +1,4 @@
+import { hasPermission } from '../../src/utils/permissions.ts';
 import { Router } from 'express';
 import { db } from '../db.ts';
 import { ALL_CATALOG, findPlanForCheckout } from '../plans.ts';
@@ -6,7 +7,7 @@ import { optionalAuth, requireAuth, requireStaff, type AuthedRequest } from '../
 const router = Router();
 
 router.use(optionalAuth, (req: AuthedRequest, res, next) => {
-  if (req.method.toUpperCase() !== 'GET' && !['admin', 'creator'].includes(req.user?.role || '')) {
+  if (req.method.toUpperCase() !== 'GET' && !hasPermission(req.user, 'billing_manage')) {
     res.status(403).json({ error: 'خرید و تغییر اشتراک فقط برای سازنده یا مدیر سیستم مجاز است.' });
     return;
   }

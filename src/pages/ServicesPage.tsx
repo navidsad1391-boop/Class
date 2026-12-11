@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom';
 import { Shield, Disc, Wifi, Coins, Server, Globe2, ChevronLeft } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { Footer } from '../components/Footer';
-import { SupportWidget } from '../components/SupportWidget';
 import { useBranding } from '../context/BrandingContext';
 
 const PILLARS = [
@@ -126,7 +125,7 @@ export function ServicesPage() {
         </section>
       </main>
       <Footer />
-      <SupportWidget />
+
     </div>
   );
 }

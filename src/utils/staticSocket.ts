@@ -1,3 +1,4 @@
+import { hasPermission } from './permissions';
 import { studentCapacityFull } from './schoolCapacity';
 /**
  * Multi-Transport Serverless Real-Time Classroom Socket for GitHub Pages.
@@ -2609,6 +2610,10 @@ export function createStaticRoomSocket(): RoomSocketLike {
         const roomTeacher = verifyLocalRoomTeacherToken(token, r.slug);
         const authUser = !roomTeacher ? verifyLocalUserToken(token) : null;
 
+        if (authUser?.role === 'admin' && !hasPermission(authUser, 'classroom_enter')) {
+          ack?.({ ok: false, error: 'مجوز ورود ادمین برنامه به کلاس را ندارید.' }); return;
+        }
+        const platformAdmin = hasPermission(authUser, 'classroom_enter');
         let role: RoomRole = 'guest';
         let name = '';
         let email = '';
@@ -2623,15 +2628,8 @@ export function createStaticRoomSocket(): RoomSocketLike {
           avatarColor = '#8b5cf6';
           isGuest = false;
         } else if (authUser) {
-          const hasDedicatedTeacher = Boolean(r.teacher_username);
-          const existingHost = [...peers.values()].some((e) => e.p.role === 'host');
-          role =
-            authUser.id === r.owner_id && !(authUser.role === 'admin' && (hasDedicatedTeacher || existingHost))
-              ? 'host'
-              : authUser.role === 'admin' || authUser.role === 'operator'
-                ? 'operator'
-                : 'participant';
-          name = authUser.name;
+          role = platformAdmin ? 'host' : authUser.role === 'school_manager' ? 'participant' : authUser.id === r.owner_id ? 'host' : 'participant';
+          name = platformAdmin ? `${authUser.name} — ادمین برنامه` : authUser.name;
           email = authUser.email;
           userId = authUser.id;
           avatarColor = authUser.avatar_color;
@@ -2654,7 +2652,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
         }
 
         roomRow = r;
-        const privileged = role === 'host' || role === 'operator';
+        const privileged = ['host', 'operator'].includes(role);
         const finalizeJoin = () => {
           if (disconnected) return;
           if (!privileged && studentCapacityFull(r.max_students, getParticipantsList(), id)) {
@@ -2679,6 +2677,7 @@ export function createStaticRoomSocket(): RoomSocketLike {
           const attId = recordStaticAttendance(r, name, role);
           self = {
             socketId: id,
+            platformAdmin,
             userId,
             attendanceId: attId,
             name,
@@ -2717,6 +2716,11 @@ export function createStaticRoomSocket(): RoomSocketLike {
             let hbTick = Math.floor(Math.random() * 8);
             heartbeatTimer = window.setInterval(() => {
               if (!self) return;
+              try {
+                const presence = JSON.parse(localStorage.getItem('novara_room_presence') || '{}');
+                presence[r.slug] = { students: getParticipantsList().filter((p) => !isMod(p)).length, updated_at: Date.now() };
+                localStorage.setItem('novara_room_presence', JSON.stringify(presence));
+              } catch { /* read-only storage */ }
               hbTick++;
               // 5-tier adaptive heartbeat cadence for up to 600-1000+ concurrent peers
               const n = peers.size;

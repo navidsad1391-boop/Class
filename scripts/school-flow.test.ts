@@ -1,3 +1,4 @@
+import { administrationFixture } from '../tests/fixtures/administration.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleStaticApi } from '../src/utils/staticBackend.ts';
@@ -12,8 +13,12 @@ Object.defineProperty(globalThis, 'localStorage', { value: {
 }, configurable: true });
 Object.defineProperty(globalThis, 'WebSocket', { value: class { constructor() { throw new Error('Test: network disabled'); } }, configurable: true });
 globalThis.fetch = async () => { throw new Error('Test: network disabled'); };
-const api = <T = any>(path: string, token: string | null = null, body?: unknown) => handleStaticApi<T>(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }, token);
-async function login(email: string, password = '123456') { return api('/api/auth/login', null, { email, password }); }
+const api = async <T = any>(path: string, token: string | null = null, body?: unknown) => {
+  await handleStaticApi('/api/health');
+  store.set('novara_static_db_v1', JSON.stringify(administrationFixture(JSON.parse(store.get('novara_static_db_v1')!))));
+  return handleStaticApi<T>(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }, token);
+};
+async function login(email: string, password = '123456') { if (email === 'creator@novara.ir') { email = 'navid.sad.1391'; password = 'test-creator-password'; } return api('/api/auth/login', null, { email, password }); }
 const readDB = () => JSON.parse(store.get('novara_static_db_v1')!);
 const schoolBody = { name: 'مدرسه آزمایشی', slug: 'flow-school', max_classes: 2, max_students: 40, manager_name: 'مدیر', manager_login: 'flow-manager@example.test', manager_password: 'manager-flow-pass' };
 

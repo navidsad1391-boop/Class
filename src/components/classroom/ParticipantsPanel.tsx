@@ -494,7 +494,7 @@ export function ParticipantsPanel({
                       {isMe && <span className="text-[9px] text-cyan-400">(شما)</span>}
                     </div>
                     <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">
-                      <span>{roleLabel(p.role)}</span>
+                      <span>{p.platformAdmin || p.name.endsWith('— ادمین برنامه') ? 'ادمین برنامه' : roleLabel(p.role)}</span>
                       {isStudentRole && hasAnyMediaPerm && (
                         <span className="text-[9px] px-1.5 py-0 rounded bg-emerald-500/20 text-emerald-300 flex items-center gap-0.5">
                           <ShieldCheck className="w-2.5 h-2.5" /> مجاز
