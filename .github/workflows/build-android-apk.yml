@@ -104,7 +104,22 @@ jobs:
 
       - name: Build ALL 4 Android APKs (Creator + Manager + Teacher + Student)
         working-directory: android-app
-        run: gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace 2>&1 | tee /tmp/novara-gradle.log; then
+            exit 0
+          else
+            python3 - <<'PYDIAG'
+          from pathlib import Path
+          text = Path('/tmp/novara-gradle.log').read_text(errors='replace')
+          start = text.find('FAILURE:')
+          details = text[start:start+10000] if start >= 0 else text[-10000:]
+          escaped = details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=Android Gradle build failed::{escaped}')
+          PYDIAG
+            exit 1
+          fi
 
       - name: Verify embedded UI bytes in all APKs
         run: python3 scripts/verify-apk-web.py
