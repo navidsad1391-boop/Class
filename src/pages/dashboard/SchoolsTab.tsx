@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch, buildAppUrl } from '../../utils/api';
+import { SchoolLink } from './administration/SchoolLink';
 import { useAuth } from '../../context/AuthContext';
 import { toFaDigits } from '../../utils/format';
 import type { School, SchoolClass } from '../../types';
-import { AccountCreateForm, SchoolClassForm, SchoolCreateForm, StandaloneClassForm, type PackageRow, type Teacher } from './administration/Forms';
+import { AccountCreateForm, SchoolClassCredentials, SchoolClassForm, SchoolCreateForm, StandaloneClassForm, type PackageRow, type Teacher } from './administration/Forms';
 
 const card = 'min-w-0 p-5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1222] space-y-4';
 
@@ -61,6 +62,7 @@ export function SchoolsTab() {
           {schools.map((item) => <article key={item.id} className={`rounded-xl border p-3 space-y-2 ${item.id === schoolId ? 'border-cyan-500' : 'border-slate-200 dark:border-white/10'}`}>
             <button type="button" aria-pressed={item.id === schoolId} onClick={() => { setSelectedId(item.id); setBuying(false); }} className="text-right w-full font-bold">{item.name}</button>
             <p className="text-xs text-slate-500 break-all" dir="ltr">{item.slug}</p>
+            <SchoolLink school={item} onUpdated={(updated) => setSchools((items) => items.map((entry) => entry.id === updated.id ? updated : entry))} />
             <p className="text-xs">ظرفیت دستی: {toFaDigits(item.max_classes_override ?? 0)} کلاس · {toFaDigits(item.max_students_override ?? 0)} دانش‌آموز</p>
             {!manager && <button type="button" className="text-xs text-rose-500" onClick={async () => {
               if (!window.confirm('مدرسه و کلاس‌های آن حذف شوند؟')) return;
@@ -73,10 +75,12 @@ export function SchoolsTab() {
       </section>
       {school && <section className={card} aria-label="کلاس‌های مدرسه">
         <h2 className="font-bold">کلاس‌های {school.name}</h2>
-        <SchoolClassForm key={school.id} school={school} teachers={teachers} onSaved={(item) => { setClasses((items) => [...items, item]); setMessage('کلاس مدرسه ساخته شد.'); }} />
+        {manager && <SchoolClassForm key={school.id} school={school} onSaved={(item) => { setClasses((items) => [...items, item]); setMessage('اتاق کلاس مدرسه ساخته شد.'); }} />}
+        {creator && <p className="text-sm text-slate-500">لینک مدرسه را به مدیر بدهید؛ مدیر پس از ورود، اتاق‌های مدرسه را می‌سازد.</p>}
         <div className="space-y-2">{classes.map((item) => <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 dark:bg-white/5 p-3 text-sm">
-          <div><b>{item.title}</b><p>{toFaDigits(item.student_count)} دانش‌آموز · {item.status === 'active' ? 'فعال' : 'غیرفعال'}</p></div>
-          <a href={buildAppUrl(`/c/${encodeURIComponent(item.slug)}`)} className="text-cyan-600 underline">لینک کلاس</a>
+          <div><b>{item.title}</b><p>{item.teacher_username ? `نام کاربری معلم: ${item.teacher_username} · ` : ''}{toFaDigits(item.student_count)} دانش‌آموز · {item.status === 'active' ? 'فعال' : 'غیرفعال'}</p></div>
+          {manager && <div className="w-full">{!item.teacher_username && <p className="mb-2 text-xs text-amber-600">اتاق این کلاس قدیمی آماده شد؛ ابتدا نام کاربری و رمز معلم را تعیین کنید.</p>}<SchoolClassCredentials item={item} onSaved={(updated) => setClasses((items) => items.map((entry) => entry.id === updated.id ? updated : entry))} /></div>}
+          <a href={buildAppUrl(`/c/${encodeURIComponent(item.slug)}${item.share_code ? `?c=${encodeURIComponent(item.share_code)}` : ''}`)} className="text-cyan-600 underline">لینک کلاس</a>
           <button type="button" className="text-rose-500" onClick={async () => {
             if (!window.confirm('این کلاس حذف شود؟')) return;
             try { await apiFetch(`/api/school-classes/${item.id}`, { method: 'DELETE' }); setClasses((items) => items.filter((entry) => entry.id !== item.id)); }
