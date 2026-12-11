@@ -8,6 +8,7 @@ on:
       - 'src/**'
       - 'public/**'
       - 'scripts/build-android-web.mjs'
+      - 'scripts/*.test.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'vite.config.ts'
@@ -37,7 +38,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          node --import tsx --test scripts/class-creation.test.ts
+          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts
           npm run build:android:web
 
       - name: Test real keyboard input against the bundled production UI
@@ -133,9 +134,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="android-latest"
-          TITLE="NOVARA Android Apps v2.1.5 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
+          TITLE="NOVARA Android Apps v2.1.6 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
           NOTES=$(cat <<'EON'
-          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.5` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
+          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.6` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
 
           رابط وب جدید داخل خود هر چهار APK قرار دارد و از نسخهٔ کش‌شدهٔ سایت بارگیری نمی‌شود. اتصال‌های آنلاین همچنان اینترنت می‌خواهند.
 

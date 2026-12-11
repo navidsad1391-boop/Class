@@ -344,6 +344,7 @@ export interface PackagePlan {
 
 /* مدرسه‌ی که سازنده می‌سازد و به یک پکیج متصل است */
 export interface School {
+  invite_code?: string;
   id: number;
   name: string;
   slug: string;
@@ -357,6 +358,9 @@ export interface School {
 
 /* کلاس تکی یا کلاس مدرسه — همان «اتاق» با محدودیت‌های مدرسه */
 export interface SchoolClass {
+  room_id?: number;
+  share_code?: string;
+  teacher_username?: string;
   id: number;
   school_id: number;
   title: string;

@@ -64,15 +64,9 @@ test('creator forms are independent; school draft survives other updates and cre
   await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
   await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
   await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه نوین abc');
-  await expect(page.getByRole('link', { name: /manager-gate\?school=new-school/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true })).toHaveAttribute('href', /manager-gate\?school=new-school&invite=/);
   await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
-  await page.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
-  const schoolClass = page.getByRole('form', { name: 'ساخت کلاس مدرسه', exact: true });
-  for (const [label, value] of [['عنوان کلاس مدرسه', 'ریاضی هفتم'], ['شناسه کلاس مدرسه', 'math-seven'], ['تعداد دانش‌آموز کلاس', '۲۰'], ['ظرفیت کلاس', '۳۰']]) {
-    await typeAndKeepFocus(schoolClass.getByLabel(label, { exact: true }), value);
-  }
-  await schoolClass.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'کلاس‌های مدرسه', exact: true })).toContainText('ریاضی هفتم');
+  await expect(page.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -144,7 +138,7 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.5 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.6 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -186,4 +180,56 @@ test('standalone class accepts all fields and returns a persistent link', async 
   await form.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
   await expect(page.getByRole('link', { name: /\/c\/typed-room/ })).toBeVisible({ timeout: 15_000 });
   expect(errors).toEqual([]);
+});
+
+test('school link works in separate manager storage and creates a real portable classroom', async ({ page, browser }) => {
+  const errors = await login(page, 'creator');
+  await page.goto('/#/dashboard/schools');
+  await page.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  const form = page.getByRole('form', { name: 'ساخت مدرسه', exact: true });
+  for (const [label, value] of [
+    ['نام مدرسه', 'مدرسه مستقل'], ['شناسه مدرسه', 'separate-school'], ['تعداد کلاس مجاز', '۲'], ['تعداد کل دانش‌آموز', '۶۰'],
+    ['نام مدیر مدرسه', 'مدیر مستقل'], ['نام کاربری مدیر', 'separate-manager@example.test'], ['رمز مدیر مدرسه', 'manager-secret-xyz'],
+  ]) await form.getByLabel(label, { exact: true }).fill(value);
+  await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
+  const schoolLink = await page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true }).getAttribute('href');
+  expect(schoolLink).toContain('/manager-gate?school=separate-school&invite=');
+  expect(schoolLink).not.toContain('manager-secret-xyz');
+  const managerContext = await browser.newContext({
+    userAgent: 'Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassEdition/manager',
+  });
+  const guestContext = await browser.newContext();
+  for (const context of [managerContext, guestContext]) await context.route('**/*', (route) => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  try {
+    const manager = await managerContext.newPage();
+    manager.on('pageerror', (error) => errors.push(error.message));
+    await manager.goto('http://127.0.0.1:5175/#/manager-gate');
+    const gate = manager.getByRole('form', { name: 'ورود مدیر مدرسه' });
+    await gate.getByLabel('کد یا لینک مدرسه').fill(schoolLink!);
+    await gate.getByLabel('نام کاربری مدیر', { exact: true }).fill('separate-manager@example.test');
+    await gate.getByLabel('رمز مدیر مدرسه', { exact: true }).fill('wrong-password');
+    await gate.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
+    await expect(gate.getByRole('alert')).toContainText('رمز');
+    await gate.getByLabel('رمز مدیر مدرسه', { exact: true }).fill('manager-secret-xyz');
+    await gate.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
+    await expect(manager.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه مستقل');
+    await manager.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
+    const classroom = manager.getByRole('form', { name: 'ساخت کلاس مدرسه', exact: true });
+    await expect(classroom.getByRole('combobox')).toHaveCount(0);
+    for (const [label, value] of [['عنوان کلاس مدرسه', 'ریاضی هفتم مستقل'], ['شناسه کلاس مدرسه', 'separate-math'], ['نام معلم کلاس', 'معلم ریاضی'], ['نام کاربری معلم کلاس', 'math-teacher'], ['رمز معلم کلاس', 'math-pass-xyz'], ['تعداد دانش‌آموز کلاس', '۲۰'], ['ظرفیت کلاس', '۳۰']]) {
+      await typeAndKeepFocus(classroom.getByLabel(label, { exact: true }), value);
+    }
+    await classroom.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
+    const roomLink = manager.getByRole('link', { name: 'لینک کلاس', exact: true });
+    await expect(roomLink).toBeVisible({ timeout: 15_000 });
+    const target = await roomLink.getAttribute('href');
+    expect(target).toContain('/c/separate-math?c=');
+    const guest = await guestContext.newPage();
+    guest.on('pageerror', (error) => errors.push(error.message));
+    await guest.goto(target!);
+    await expect(guest.getByRole('heading', { name: 'ریاضی هفتم مستقل', exact: true })).toBeVisible();
+    await expect(guest.getByRole('heading', { name: 'اتاق یافت نشد', exact: true })).toHaveCount(0);
+    await expect(guest.getByText('مدرسه مستقل', { exact: false })).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally { await managerContext.close(); await guestContext.close(); }
 });

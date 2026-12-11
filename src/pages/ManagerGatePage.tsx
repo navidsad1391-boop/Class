@@ -5,14 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../utils/api';
 import { ManagerPanelTab } from './dashboard/ManagerPanelTab';
 import type { School } from '../types';
-
-function schoolCode(raw: string): string {
-  const input = raw.trim();
-  if (!/^https?:\/\//i.test(input)) return input;
-  const url = new URL(input);
-  const hashQuery = url.hash.includes('?') ? url.hash.slice(url.hash.indexOf('?') + 1) : '';
-  return new URLSearchParams(hashQuery).get('school') || url.searchParams.get('school') || '';
-}
+import { parseSchoolEntry } from '../utils/schoolInvite';
 
 /** A school account gate, not a relabelled teacher/classroom gate. */
 export function ManagerGatePage() {
@@ -31,8 +24,11 @@ export function ManagerGatePage() {
       if (busy) return;
       setBusy(true); setError('');
       try {
-        const code = schoolCode(form.school);
+        const entry = parseSchoolEntry(form.school);
+        const code = entry.code;
         if (!code) throw new Error('کد یا لینک مدرسه را وارد کنید.');
+        const invite = entry.invite || (code === params.get('school') ? params.get('invite') : '');
+        if (invite) await apiFetch('/api/school-invites/import', { method: 'POST', body: JSON.stringify({ invite, login: form.login.trim(), password: form.password }) });
         const account = await login(form.login.trim(), form.password);
         if (account.role !== 'school_manager') { logout(); throw new Error('این حساب، مدیر مدرسه نیست.'); }
         const response = await apiFetch<{ schools: School[] }>('/api/schools');
