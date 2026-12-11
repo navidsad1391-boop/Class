@@ -11,3 +11,5 @@ uploads/
 *.log
 playwright-report/
 test-results/
+release-packages/
+*.sqlite-shm

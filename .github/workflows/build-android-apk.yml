@@ -19,6 +19,16 @@ on:
       - 'playwright.config.ts'
       - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Public HTTPS backend origin for production APKs (no path). Empty = unconnected local build.'
+        required: false
+        type: string
+      publish:
+        description: 'Publish/replace android-latest release (otherwise artifact only)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -26,6 +36,8 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    env:
+      VITE_SERVER_URL: ${{ inputs.server_url || vars.NOVARA_SERVER_URL }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,16 +49,21 @@ jobs:
           cache: npm
 
       - name: Build and verify the UI embedded inside every APK
+        env:
+          VITE_SERVER_URL: ''
         run: |
           npm ci
           npm run typecheck
-          node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts
+          npm run test:node
           npm run build:android:web
 
       - name: Test real keyboard input against the bundled production UI
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
+
+      - name: Bundle final production host configuration
+        run: npm run build:android:web
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -146,16 +163,17 @@ jobs:
             NOVARA-Student.apk
 
       - name: Publish latest GitHub Release (Creator + Manager + Teacher + Student APKs)
+        if: ${{ inputs.publish == true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="android-latest"
-          TITLE="NOVARA Android Apps v2.1.9 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
+          TITLE="NOVARA Android Apps v2.1.10 — سازنده + مدیر مدرسه + مدرس + دانش‌آموز"
           NOTES=$(cat <<'EON'
-          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.9` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
+          چهار نسخه مجزا و قابل نصب هم‌زمان اپلیکیشن اندروید **NOVARA** (نسخه `2.1.10` — سامسونگ، شیائومی و اندروید ۸ تا ۱۵) با پنجرهٔ مجوز واقعی ضبط نمایشگر (`MediaProjection` مثل AnyDesk):
 
-          حساب‌های نمایشی حذف شده‌اند. ساخت ادمین و مجوزهای جداگانه، ورود نظارتی به کلاس پُر و پشتیبانی دارای ثبت سابقه اضافه شده است. ارسال پشتیبانی تا اتصال به سرور واقعی غیرفعال است؛ نصب APK به‌تنهایی هاست و همگام‌سازی مشترک ایجاد نمی‌کند.
+          شناسه مدرسه و کلاس جایگزین لینک نمایشی شده است. برای نسخه متصل به هاست، ورودی server_url در زمان ساخت لازم است. حساب‌های نمایشی حذف شده‌اند. ساخت ادمین و مجوزهای جداگانه، ورود نظارتی به کلاس پُر و پشتیبانی دارای ثبت سابقه اضافه شده است. ارسال پشتیبانی تا اتصال به سرور واقعی غیرفعال است؛ نصب APK به‌تنهایی هاست و همگام‌سازی مشترک ایجاد نمی‌کند.
 
           رابط وب جدید داخل خود هر چهار APK قرار دارد و از نسخهٔ کش‌شدهٔ سایت بارگیری نمی‌شود. اتصال‌های آنلاین همچنان اینترنت می‌خواهند.
 
@@ -166,7 +184,7 @@ jobs:
           3. **`NOVARA-Teacher.apk` (نسخه مدرس — `ir.novara.teacher`):**
              فقط ورود به کلاس اختصاصی با نام کاربری و رمز صادرشده توسط سازنده (بدون ساخت کلاس، بدون ثبت‌نام و بدون استفاده رایگان).
           4. **`NOVARA-Student.apk` (نسخه دانش‌آموز — `ir.novara.student`):**
-             فقط شرکت در کلاس با لینک/کد معلم (بدون ساخت کلاس و بدون ورود مدرس). میکروفون، دوربین، تخته و **اشتراک زنده صفحه گوشی (`MediaProjection`)** فقط در صورت اجازهٔ معلم فعال می‌شوند و با لغو دسترسی، فوراً قطع می‌شوند.
+             فقط شرکت در کلاس با شناسه معلم (بدون ساخت کلاس و بدون ورود مدرس). میکروفون، دوربین، تخته و **اشتراک زنده صفحه گوشی (`MediaProjection`)** فقط در صورت اجازهٔ معلم فعال می‌شوند و با لغو دسترسی، فوراً قطع می‌شوند.
 
           *(فایل `NOVARA-Android.apk` برای سازگاری با لینک قبلی، همان نسخه قفل‌شده مدرس است.)*
           EON

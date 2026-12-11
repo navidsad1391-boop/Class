@@ -41,11 +41,13 @@ function normalizeServerOrigin(raw: string | null | undefined): string {
   }
 }
 
-// Read optional dedicated Node.js backend from `?server=https://...` (or hash query) so GitHub Pages
-// can connect directly to any high-concurrency self-hosted server (600-1200+ users) with ZERO rebuild!
+// Legacy/unpinned builds may configure a backend origin. Production APKs use VITE_SERVER_URL.
 export function getCustomServerUrl(): string {
   if (typeof window === 'undefined') return '';
   try {
+    // A production APK is pinned to its build-time host; invitations cannot switch it.
+    const configured = normalizeServerOrigin(import.meta.env.VITE_SERVER_URL);
+    if (configured) return configured;
     const fromSearch = new URLSearchParams(window.location.search).get('server');
     const hashQ = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
     const fromHash = hashQ ? new URLSearchParams(hashQ).get('server') : null;
@@ -61,7 +63,7 @@ export function getCustomServerUrl(): string {
         return norm;
       }
     }
-    return normalizeServerOrigin(localStorage.getItem(SERVER_URL_STORAGE_KEY));
+    return normalizeServerOrigin(import.meta.env.VITE_SERVER_URL) || normalizeServerOrigin(localStorage.getItem(SERVER_URL_STORAGE_KEY));
   } catch {
     return '';
   }

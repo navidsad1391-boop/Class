@@ -359,13 +359,16 @@ interface CachedRoomRow {
   max_cameras: number;
   max_students?: number;
   welcome_message: string;
+  status?: string;
+  school_id?: number;
+  expires_at?: string;
 }
 const roomRowCache = new Map<string, { row: CachedRoomRow; at: number }>();
 function getCachedRoomRow(slug: string): CachedRoomRow | undefined {
   const now = Date.now();
   const hit = roomRowCache.get(slug);
   if (hit && now - hit.at < 3_000) return hit.row;
-  const row = db.prepare('SELECT * FROM rooms WHERE slug = ?').get(slug) as CachedRoomRow | undefined;
+  const row = db.prepare('SELECT * FROM rooms WHERE slug = ? AND deleted = 0').get(slug) as CachedRoomRow | undefined;
   if (row) {
     roomRowCache.set(slug, { row, at: now });
     if (roomRowCache.size > 6000) {
@@ -622,6 +625,11 @@ export function setupSocketIO(io: Server) {
           if (!roomRow) {
             ack?.({ ok: false, error: 'اتاق مورد نظر یافت نشد.' });
             return;
+          }
+
+          const school = roomRow.school_id ? db.prepare('SELECT deleted,package_expires_at FROM schools WHERE id=?').get(roomRow.school_id) : undefined;
+          if (roomRow.status === 'archived' || (roomRow.expires_at && Date.parse(roomRow.expires_at) < Date.now()) || school?.deleted || (school?.package_expires_at && Date.parse(String(school.package_expires_at)) < Date.now())) {
+            ack?.({ok:false,error:'کلاس غیرفعال است یا اعتبار آن پایان یافته است.'}); return;
           }
 
           const roomTeacher = payload.token ? verifyRoomTeacherToken(payload.token, roomRow.id) : null;

@@ -1,4 +1,5 @@
 import express from 'express';
+import { rateLimit } from './rateLimit.ts';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -19,37 +20,47 @@ import billingRoutes from './routes/billing.ts';
 import enterpriseRoutes from './routes/enterprise.ts';
 import supportRoutes from './routes/support.ts';
 import platformRoutes from './routes/platform.ts';
+import schoolRoutes from './routes/schools.ts';
 import { hasPermission } from '../src/utils/permissions.ts';
-import { optionalAuth, type AuthedRequest } from './auth.ts';
+import { optionalAuth, requirePermission, type AuthedRequest } from './auth.ts';
 import publicApiRoutes from './routes/publicApi.ts';
 
 initDatabase();
 
 const app = express();
 const server = http.createServer(app);
-// High-concurrency global HTTP tuning (supports up to 5,000 concurrent students worldwide!)
+// HTTP connection tuning is not a tested concurrent-user capacity guarantee.
 server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
 server.maxConnections = 12_000;
 
+const allowedOrigins = new Set((process.env.NOVARA_ALLOWED_ORIGINS || '').split(',').map(v=>v.trim()).filter(Boolean));
+const corsOrigin = (origin: string | undefined, done: (error: Error | null, allowed?: boolean) => void) => {
+  done(null, !origin || allowedOrigins.has(origin) || (process.env.NODE_ENV !== 'production' && allowedOrigins.size === 0));
+};
 const io = new SocketIOServer(server, {
-  cors: { origin: true, credentials: true },
+  cors: { origin: corsOrigin, credentials: true },
   maxHttpBufferSize: 10 * 1024 * 1024,
-  // Global intercontinental heartbeat tolerances (survives 250-600ms RTT & mobile/VPN micro-drops!)
+  // Tolerate transient latency; validate heartbeat/media behavior on the deployment network.
   pingInterval: 30_000,
   pingTimeout: 65_000,
   connectTimeout: 30_000,
-  // Disable per-message zlib deflation: media chunks are already compressed JPEG/mu-law;
-  // skipping zlib cuts event-loop CPU & RAM by ~60% under 1,000-5,000 concurrent sockets!
+  // Avoid redundant compression of already encoded media chunks.
   perMessageDeflate: false,
   httpCompression: false,
 });
 
 setupSocketIO(io);
 
-app.use(cors({ origin: true, credentials: true }));
+app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.disable('x-powered-by');
+if (process.env.NOVARA_TRUST_PROXY === '1') app.set('trust proxy', 'loopback');
+
+// Per-IP, single-process guard; the reverse proxy should also enforce request/upload limits.
+app.post(['/api/auth/login', '/api/auth/register', '/api/rooms/:slug/teacher-login'], rateLimit(60, 15 * 60 * 1000));
+app.post(['/api/support/tickets', '/api/support/contact'], rateLimit(30, 60 * 1000));
 
 // Allow iframe embedding for /embed/* and preview hosts + explicitly allow screen-capture/camera/mic permission prompts
 app.use((_req, res, next) => {
@@ -71,7 +82,7 @@ app.use(
 );
 
 // Overview metrics endpoint
-app.get('/api/overview', (_req, res) => {
+app.get('/api/overview', requirePermission('monitor'), (_req, res) => {
   const org = db.prepare('SELECT * FROM org_settings WHERE id = 1').get() as Record<string, unknown>;
   const roomsCount = (db.prepare('SELECT COUNT(*) as c FROM rooms').get() as { c: number }).c;
   const recordingsCount = (db.prepare('SELECT COUNT(*) as c FROM recordings').get() as { c: number }).c;
@@ -173,6 +184,10 @@ app.use('/api', optionalAuth, (req: AuthedRequest, res, next) => {
   }
   next();
 });
+app.use('/api', (req, res, next) => {
+  if (/^\/(schools|school-classes|users|packages|admin\/schools)(\/|$)/.test(req.path)) schoolRoutes(req, res, next);
+  else next();
+});
 app.use('/api/platform', platformRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/rooms', roomsRoutes);
@@ -186,6 +201,8 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/enterprise', enterpriseRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/v1', publicApiRoutes);
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'مسیر API یافت نشد.' }));
 
 // Serve built frontend in production
 const distDir = path.resolve(process.cwd(), 'dist');
@@ -201,7 +218,7 @@ if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
 }
 
 const PORT = Number(process.env.PORT) || 4000;
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, process.env.NOVARA_BIND_HOST || '0.0.0.0', () => {
   console.log(`🚀 NOVARA server listening on http://0.0.0.0:${PORT}`);
 });
 

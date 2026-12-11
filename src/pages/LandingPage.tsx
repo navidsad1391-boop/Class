@@ -358,7 +358,7 @@ export function LandingPage() {
       });
 
       const shareUrl = buildAppUrl(res.sharePath);
-      const qrDataUrl = await QRCode.toDataURL(shareUrl, {
+      const qrDataUrl = await QRCode.toDataURL(res.room.slug, {
         width: 220,
         margin: 1,
         color: { dark: '#0f172a', light: '#ffffff' },
@@ -437,8 +437,7 @@ export function LandingPage() {
       createdClass.teacherName ? `👨‍🏫 مدرس: ${createdClass.teacherName}` : '',
       `🔑 کد کوتاه کلاس: ${createdClass.room.slug}`,
       '',
-      `🔗 لینک اختصاصی کوتاه ورود (مشترک برای مهمان و مدرس):`,
-      createdClass.shareUrl,
+      `شناسه را در بخش ورود کلاس برنامه وارد کنید.`,
       '',
       `👤 ورود دانش‌آموز / مهمان: تب «ورود مهمان» ← فقط نام خود را وارد کنید${
         createdClass.guestPassword ? ` (رمز ورود مهمان: ${createdClass.guestPassword})` : ' (بدون نیاز به رمز)'
@@ -587,7 +586,7 @@ export function LandingPage() {
                         <div>
                           <div className="font-black text-sm text-emerald-300 flex items-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            کلاس آماده شد! لینک اختصاصی مدرسه:
+                            کلاس آماده شد! شناسه کلاس:
                           </div>
                           <div className="text-slate-200 font-bold mt-1">
                             {createdClass.room.title}
@@ -607,7 +606,7 @@ export function LandingPage() {
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-[11px] text-cyan-300 font-bold">
-                            🔗 لینک کوتاه اختصاصی (هم مدرس و هم مهمان):
+                            شناسه کلاس (هم مدرس و هم مهمان):
                           </label>
                           <button
                             type="button"
@@ -622,15 +621,15 @@ export function LandingPage() {
                           <input
                             readOnly
                             dir="ltr"
-                            value={createdClass.shareUrl}
+                            value={createdClass.room.slug}
                             className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-cyan-500/40 font-mono text-xs text-cyan-300"
                           />
                           <button
                             type="button"
-                            onClick={() => copyClipboard(createdClass.shareUrl, 'لینک کوتاه اختصاصی کلاس کپی شد!')}
+                            onClick={() => copyClipboard(createdClass.room.slug, 'شناسه کلاس کپی شد!')}
                             className="px-3.5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
                           >
-                            <Copy className="w-3.5 h-3.5" /> کپی لینک
+                            <Copy className="w-3.5 h-3.5" /> کپی شناسه
                           </button>
                         </div>
                         {IS_STATIC_MODE && createdClass.cloudSync && (
@@ -724,7 +723,7 @@ export function LandingPage() {
                       <div>
                         <h2 className="text-base font-black text-white">اول کلاس خود را بسازید</h2>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          پس از ساخت، <b className="text-cyan-300">یک لینک اختصاصی</b> به شما داده می‌شود تا به مدرسه بدهید؛ مهمان فقط با نام و مدرس با نام کاربری و رمز وارد می‌شود.
+                          پس از ساخت، <b className="text-cyan-300">یک شناسه اختصاصی</b> به شما داده می‌شود تا به مدرسه بدهید؛ مهمان فقط با نام و مدرس با نام کاربری و رمز وارد می‌شود.
                         </p>
                       </div>
 
@@ -852,7 +851,7 @@ export function LandingPage() {
                         className="w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-xl cursor-pointer transition hover:opacity-95 disabled:opacity-50"
                         style={{ background: `linear-gradient(135deg, ${settings.accent_color}, ${settings.secondary_color})` }}
                       >
-                        {creating ? 'در حال ساخت کلاس و لینک اختصاصی...' : 'ساخت کلاس و دریافت لینک اختصاصی'}
+                        {creating ? 'در حال ساخت کلاس...' : 'ساخت کلاس و دریافت شناسه'}
                       </button>
                     </form>
                   )
@@ -860,7 +859,7 @@ export function LandingPage() {
                   /* TAB 2: JOIN BY 6-CHAR CODE + EXISTING CLASSES + TEACHER/ADMIN PANEL ACCESS */
                   <div className="space-y-3.5 text-xs">
                     <form onSubmit={handleOpenByCode} className="p-2.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 space-y-1.5">
-                      <label className="block text-[11px] text-cyan-300 font-bold">🔑 ورود با کد کوتاه کلاس (یا لینک مدرسه)</label>
+                      <label className="block text-[11px] text-cyan-300 font-bold">🔑 ورود با شناسه کلاس</label>
                       <div className="flex gap-1.5">
                         <input
                           dir="ltr"
@@ -906,13 +905,13 @@ export function LandingPage() {
                           type="button"
                           onClick={() =>
                             copyClipboard(
-                              buildRoomShareUrl(selectedSlug, selectedRoom?.share_code),
-                              'لینک اختصاصی این کلاس کپی شد!'
+                              selectedSlug,
+                              'شناسه کلاس کپی شد!'
                             )
                           }
                           className="mt-1.5 text-[11px] text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer"
                         >
-                          <Copy className="w-3 h-3" /> کپی لینک اختصاصی این کلاس
+                          <Copy className="w-3 h-3" /> کپی شناسه این کلاس
                         </button>
                       )}
                     </div>

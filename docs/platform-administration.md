@@ -1,4 +1,4 @@
-# Platform administration and support — 2.1.9
+# Platform administration and support — 2.1.10
 
 ## Production bootstrap and migration
 
@@ -40,15 +40,21 @@ Server sessions use signed JWTs and fresh DB permissions. Without an explicit `J
 
 No server/domain has been deployed or configured for the user's APKs in this change. Shared support delivery, cross-device admin accounts, and global monitoring require a reachable HTTPS Node.js backend with a persistent private data volume. Local/static mode cannot deliver one device's tickets to another. Monitoring explicitly distinguishes unavailable local counts from zero students.
 
-The existing Express server still does not implement the static school-create/import/class-allocation APIs. Its monitor can group existing server rooms by `school_name`, but merely pointing an APK's global `server` setting to it is **not** a full migration of existing local schools. School endpoint parity and data migration must be completed before moving the entire school workflow to that backend. Do not promise that installing this APK alone enables shared school administration or central support.
+The Express backend now implements persistent school/manager creation, school edits and manager password resets, scoped user provisioning, package metadata, class allocation/edit/delete, private support and grouped monitoring. Classrooms use the same server `rooms` records as Socket.IO and teacher-login; school seats are transactionally allocated across active rooms. Generic room mutation endpoints reject school rooms so quotas cannot be bypassed. School deletion archives its rooms without destroying attendance/history. Managers cannot create schools, edit school quotas or purchase/renew subscriptions.
+
+The new UI shares only stable school/class identifiers (`slug`), not domain-specific links. A real production browser test verifies three independent contexts can discover the shared records by identifier without copying local storage. This requires a common server. Legacy static encrypted invite parsing is retained for compatibility, but static snapshots are **not automatically imported into the trusted server database**. Existing real local data needs a reviewed migration before switching modes.
+
+See [Windows Server 2022 installation](windows-server-install-fa.md) for the native Windows/ESXi package, HTTPS, LocalService boot task, data backup, TURN prerequisites and acceptance checklist. No customer's server/domain or Android device has been remotely configured/tested. APKs need the actual HTTPS origin at build time (`VITE_SERVER_URL` / workflow `server_url`); the pinned host takes precedence over query-string overrides. A domain move preserves identifiers when the database is preserved. New-domain APK routing still needs a rebuild or keeping the original domain.
 
 ## Verification
 
 ```sh
 npm run typecheck
-node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts
+node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts scripts/server-schools.test.ts
 npm run build:android:web
 npm run test:browser
+npm run build
+npm run test:server-browser
 npm run build:pages
 ```
 

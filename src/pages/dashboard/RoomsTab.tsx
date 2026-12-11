@@ -213,7 +213,7 @@ export function RoomsTab() {
     const lines = [
       `🎓 دعوت‌نامه اختصاصی مدرس — ${r.title}`,
       r.school_name ? `🏫 آموزشگاه: ${r.school_name}` : '',
-      `🔗 لینک کلاس: ${shareUrl}`,
+
       `🔑 کد کلاس: ${r.slug}`,
       r.teacher_username ? `👤 نام کاربری مدرس: ${r.teacher_username}` : '⚠️ (ابتدا از دکمه تنظیمات، نام کاربری و رمز مدرس را تعیین کنید)',
       r.expires_at ? `📅 اعتبار اشتراک تا: ${r.expires_at}` : '📅 اعتبار اشتراک: فعال',
@@ -223,11 +223,11 @@ export function RoomsTab() {
       '',
       `🎒 برنامه اختیاری اندروید دانش‌آموز (اشتراک صفحه فقط با اجازه شما):`,
       ANDROID_STUDENT_APK_DOWNLOAD_URL,
-      '*(دانش‌آموزان بدون نصب برنامه هم می‌توانند مستقیم با لینک بالا وارد شوند.)*',
+      'شناسه کلاس را در بخش ورود دانش‌آموز وارد کنید.',
     ].filter(Boolean);
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
-      toast('بسته دعوت مدرس (لینک + کد + نام کاربری + دانلود نسخه مدرس و دانش‌آموز) کپی شد!', 'success');
+      toast('بسته دعوت مدرس (شناسه + نام کاربری + دانلود نسخه مدرس و دانش‌آموز) کپی شد!', 'success');
     } catch {
       toast('کپی انجام نشد؛ لطفاً دستی کپی کنید.', 'error');
     }
@@ -237,7 +237,7 @@ export function RoomsTab() {
     const lines = [
       `🎒 دعوت‌نامه شرکت در کلاس — ${r.title}`,
       r.school_name ? `🏫 آموزشگاه: ${r.school_name}` : '',
-      `🔗 لینک ورود مستقیم (مرورگر): ${shareUrl}`,
+
       `🔑 کد کلاس: ${r.slug}`,
       '',
       `📱 برنامه اختیاری اندروید دانش‌آموز (برای اشتراک صفحه گوشی هنگام اجازه معلم):`,
@@ -246,7 +246,7 @@ export function RoomsTab() {
     ].filter(Boolean);
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
-      toast('دعوت‌نامه دانش‌آموز (لینک کلاس + دانلود اختیاری APK دانش‌آموز) کپی شد!', 'success');
+      toast('دعوت‌نامه دانش‌آموز (شناسه کلاس + دانلود اختیاری APK دانش‌آموز) کپی شد!', 'success');
     } catch {
       toast('کپی انجام نشد؛ لطفاً دستی کپی کنید.', 'error');
     }
@@ -320,7 +320,7 @@ export function RoomsTab() {
 
   const openQr = async (r: Room) => {
     const url = buildRoomShareUrl(r.slug, r.share_code);
-    const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } }).catch(() => '');
+    const dataUrl = await QRCode.toDataURL(r.slug, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } }).catch(() => '');
     setQrRoom({ room: r, dataUrl, url });
   };
 
@@ -564,7 +564,7 @@ export function RoomsTab() {
                   <button
                     type="button"
                     onClick={() => copyTeacherInvitePack(r, shareUrl)}
-                    title="کپی متن کامل دعوت‌نامه مدرس (لینک + کد + نام کاربری + لینک دانلود APK مدرس)"
+                    title="کپی متن کامل دعوت‌نامه مدرس (شناسه + نام کاربری + لینک دانلود APK مدرس)"
                     className="px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-700 dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" /> ارسال به مدرس
@@ -572,7 +572,7 @@ export function RoomsTab() {
                   <button
                     type="button"
                     onClick={() => copyStudentInvitePack(r, shareUrl)}
-                    title="کپی دعوت‌نامه دانش‌آموز (لینک مستقیم مرورگر + لینک دانلود اختیاری APK دانش‌آموز)"
+                    title="کپی دعوت‌نامه دانش‌آموز (شناسه کلاس + لینک دانلود اختیاری APK دانش‌آموز)"
                     className="px-2.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-700 dark:text-sky-200 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   >
                     <GraduationCap className="w-3.5 h-3.5" /> ارسال به دانش‌آموز
@@ -593,15 +593,15 @@ export function RoomsTab() {
 
                 <div className="flex items-center gap-1">
                   <button
-                    onClick={() => copyText(shareUrl, 'لینک واحد کلاس (ورود مهمان و مدرس) کپی شد!')}
-                    title="کپی لینک واحد دعوت (مهمان و مدرس)"
+                    onClick={() => copyText(r.slug, 'شناسه کلاس کپی شد!')}
+                    title="کپی شناسه کلاس"
                     className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 hover:text-cyan-400 cursor-pointer"
                   >
                     <Copy className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => openQr(r)}
-                    title="کد QR و لینک واحد ورود (مهمان / مدرس / گوشی)"
+                    title="شناسه و QR کلاس"
                     className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 hover:text-violet-400 cursor-pointer"
                   >
                     <QrCode className="w-4 h-4" />
@@ -642,7 +642,7 @@ export function RoomsTab() {
             <RoomFormField label="عنوان اتاق *" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
             {!editing && (
               <div>
-                <label className="block text-slate-500 mb-1">شناسه لینک (انگلیسی - اختیاری)</label>
+                <label className="block text-slate-500 mb-1">شناسه کلاس (انگلیسی - اختیاری)</label>
                 <input dir="ltr" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="my-class-101" className="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 outline-none focus:border-cyan-500" />
               </div>
             )}
@@ -902,7 +902,7 @@ export function RoomsTab() {
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setQrRoom(null)}>
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-white/15 p-5 space-y-4 text-xs shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-white/10">
-              <h3 className="font-extrabold text-sm truncate">لینک واحد و QR: {qrRoom.room.title}</h3>
+              <h3 className="font-extrabold text-sm truncate">شناسه و QR: {qrRoom.room.title}</h3>
               <button onClick={() => setQrRoom(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             {qrRoom.dataUrl && (
@@ -911,16 +911,16 @@ export function RoomsTab() {
               </div>
             )}
             <div className="flex items-center gap-1.5">
-              <input readOnly dir="ltr" value={qrRoom.url} className="flex-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-black/40 border border-slate-200 dark:border-white/10 font-mono text-[11px]" />
+              <input readOnly dir="ltr" value={qrRoom.room.slug} className="flex-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-black/40 border border-slate-200 dark:border-white/10 font-mono text-[11px]" />
               <button
-                onClick={() => copyText(qrRoom.url, 'لینک واحد کلاس کپی شد!')}
+                onClick={() => copyText(qrRoom.room.slug, 'شناسه کلاس کپی شد!')}
                 className="px-3 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white font-bold cursor-pointer shrink-0"
               >
                 کپی
               </button>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center leading-5">
-              هم <b>مهمان</b> (فقط با نام) و هم <b>مدرس</b> (با نام کاربری و رمز عبور) از طریق همین یک لینک یا اسکن QR وارد کلاس می‌شوند.
+              هم <b>مهمان</b> (فقط با نام) و هم <b>مدرس</b> (با نام کاربری و رمز عبور) با واردکردن همین شناسه در بخش ورود برنامه وارد کلاس می‌شوند.
             </p>
           </div>
         </div>

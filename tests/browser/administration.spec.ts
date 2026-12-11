@@ -73,7 +73,8 @@ test('creator forms are independent; school draft survives other updates and cre
   await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
   await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
   await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه نوین abc');
-  await expect(page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true })).toHaveAttribute('href', /manager-gate\?school=new-school&invite=/);
+  await expect(page.getByTestId('entry-identifier').filter({hasText:'new-school'}).first()).toBeVisible();
+  await expect(page.getByRole('link', {name:/لینک مدرسه/})).toHaveCount(0);
   await expect(standalone.getByLabel('عنوان کلاس', { exact: true })).toHaveValue('کلاس مستقل');
   await expect(page.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -147,14 +148,14 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.9 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.10 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await setupFixture(page);
     await page.goto('/#/manager-gate?school=manager-school');
     const form = page.getByRole('form', { name: 'ورود مدیر مدرسه' });
-    await expect(form.getByLabel('کد یا لینک مدرسه')).toHaveValue('manager-school');
+    await expect(form.getByLabel('شناسه مدرسه')).toHaveValue('manager-school');
     await typeAndKeepFocus(form.getByLabel('نام کاربری مدیر', { exact: true }), 'manager@novara.ir');
     await typeAndKeepFocus(form.getByLabel('رمز مدیر مدرسه', { exact: true }), '123456');
     await form.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
@@ -189,11 +190,11 @@ test('standalone class accepts all fields and returns a persistent link', async 
   await typeAndKeepFocus(form.getByLabel('رمز ورود معلم به کلاس', { exact: true }), 'class-pass');
   await typeAndKeepFocus(form.getByLabel('تعداد دانش‌آموز', { exact: true }), '۲۵');
   await form.getByRole('button', { name: 'ساخت کلاس تکی', exact: true }).click();
-  await expect(page.getByRole('link', { name: /\/c\/typed-room/ })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('entry-identifier').filter({hasText:'typed-room'})).toBeVisible({timeout:15000});
   expect(errors).toEqual([]);
 });
 
-test('school link works in separate manager storage and creates a real portable classroom', async ({ page, browser }) => {
+test('legacy encrypted handoff remains compatible; new UI shares identifiers only', async ({ page, browser }) => {
   const errors = await login(page, 'creator');
   await page.goto('/#/dashboard/schools');
   await page.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
@@ -203,7 +204,8 @@ test('school link works in separate manager storage and creates a real portable 
     ['نام مدیر مدرسه', 'مدیر مستقل'], ['نام کاربری مدیر', 'separate-manager@example.test'], ['رمز مدیر مدرسه', 'manager-secret-xyz'],
   ]) await form.getByLabel(label, { exact: true }).fill(value);
   await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
-  const schoolLink = await page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true }).getAttribute('href');
+  await expect(page.getByTestId('entry-identifier').filter({hasText:'separate-school'}).first()).toBeVisible();
+  const schoolLink = await page.evaluate(() => {const s=JSON.parse(localStorage.getItem('novara_static_db_v1')!).schools.find((s:any)=>s.slug==='separate-school');return `${location.origin}/#/manager-gate?school=${s.slug}&invite=${encodeURIComponent(s.invite_code)}`;});
   expect(schoolLink).toContain('/manager-gate?school=separate-school&invite=');
   expect(schoolLink).not.toContain('manager-secret-xyz');
   const managerContext = await browser.newContext({
@@ -216,7 +218,7 @@ test('school link works in separate manager storage and creates a real portable 
     manager.on('pageerror', (error) => errors.push(error.message));
     await manager.goto('http://127.0.0.1:5175/#/manager-gate');
     const gate = manager.getByRole('form', { name: 'ورود مدیر مدرسه' });
-    await gate.getByLabel('کد یا لینک مدرسه').fill(schoolLink!);
+    await gate.getByLabel('شناسه مدرسه').fill(schoolLink!);
     await gate.getByLabel('نام کاربری مدیر', { exact: true }).fill('separate-manager@example.test');
     await gate.getByLabel('رمز مدیر مدرسه', { exact: true }).fill('wrong-password');
     await gate.getByRole('button', { name: 'ورود به مدرسه', exact: true }).click();
@@ -231,9 +233,8 @@ test('school link works in separate manager storage and creates a real portable 
       await typeAndKeepFocus(classroom.getByLabel(label, { exact: true }), value);
     }
     await classroom.getByRole('button', { name: 'ساخت کلاس مدرسه', exact: true }).click();
-    const roomLink = manager.getByRole('link', { name: 'لینک کلاس', exact: true });
-    await expect(roomLink).toBeVisible({ timeout: 15_000 });
-    const target = await roomLink.getAttribute('href');
+    await expect(manager.getByTestId('entry-identifier').filter({hasText:'separate-math'})).toBeVisible({timeout:15000});
+    const target = await manager.evaluate(() => {const r=JSON.parse(localStorage.getItem('novara_static_db_v1')!).rooms.find((r:any)=>r.slug==='separate-math');return `${location.origin}/#/c/${r.slug}?c=${encodeURIComponent(r.share_code)}`;});
     expect(target).toContain('/c/separate-math?c=');
     const guest = await guestContext.newPage();
     guest.on('pageerror', (error) => errors.push(error.message));
@@ -260,7 +261,7 @@ test('school link works in separate manager storage and creates a real portable 
     await edit.getByLabel('رمز جدید مدیر (اختیاری)', { exact: true }).fill('reset-manager-secret');
     await edit.getByRole('button', { name: 'ویرایش مدرسه و ورود مدیر', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: 'اطلاعات مدرسه ذخیره شد' })).toBeVisible();
-    const updatedLink = await schoolCard.getByRole('link', { name: 'لینک مدرسه', exact: true }).getAttribute('href');
+    const updatedLink = await page.evaluate(() => {const s=JSON.parse(localStorage.getItem('novara_static_db_v1')!).schools.find((s:any)=>s.slug==='separate-school');return `${location.origin}/#/manager-gate?school=${s.slug}&invite=${encodeURIComponent(s.invite_code)}`;});
     await manager.getByRole('button', { name: 'خروج', exact: true }).click();
     await manager.goto(updatedLink!);
     const updatedGate = manager.getByRole('form', { name: 'ورود مدیر مدرسه' });
@@ -286,7 +287,7 @@ test('system admin sees creation controls and can create a school without switch
   ]) await typeAndKeepFocus(form.getByLabel(label, { exact: true }), value);
   await form.getByRole('button', { name: 'ساخت مدرسه', exact: true }).click();
   await expect(page.getByRole('region', { name: 'مدارس', exact: true })).toContainText('مدرسه مدیر سیستم');
-  await expect(page.getByRole('link', { name: 'لینک مدرسه برای مدیر', exact: true })).toHaveAttribute('href', /manager-gate\?school=admin-school&invite=/);
+  await expect(page.getByTestId('entry-identifier').filter({hasText:'admin-school'}).first()).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: 'ساخت مدرسه', exact: true })).toBeVisible();
   expect(errors).toEqual([]);

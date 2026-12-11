@@ -2473,7 +2473,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   useEffect(() => {
     if (!inviteModalOpen || !slug) return;
     const roomUrl = buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam);
-    QRCode.toDataURL(roomUrl, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+    QRCode.toDataURL(slug, { width: 220, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
   }, [inviteModalOpen, slug, roomMeta?.share_code, shareCodeParam]);
@@ -4463,12 +4463,12 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
   };
 
   const copyInvite = () => {
-    const url = buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam);
+    const url = slug;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard
         .writeText(url)
-        .then(() => toast('لینک واحد کلاس (مهمان و مدرس) کپی شد!', 'success'))
-        .catch(() => toast(`لینک کلاس: ${url}`, 'info'));
+        .then(() => toast('شناسه کلاس کپی شد!', 'success'))
+        .catch(() => toast(`شناسه کلاس: ${url}`, 'info'));
     } else {
       const inp = document.createElement('input');
       inp.value = url;
@@ -4476,7 +4476,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
       inp.select();
       document.execCommand('copy');
       inp.remove();
-      toast('لینک واحد کلاس (مهمان و مدرس) کپی شد!', 'success');
+      toast('شناسه کلاس کپی شد!', 'success');
     }
   };
 
@@ -7749,14 +7749,14 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             <div className="flex flex-col items-center gap-2 p-4 rounded-xl bg-white/[0.04] border border-white/10">
               {qrDataUrl && <img src={qrDataUrl} alt="QR ورود به کلاس" className="w-44 h-44 rounded-xl bg-white p-1.5 shadow-lg" />}
               <p className="text-[11px] text-slate-400 text-center leading-5">
-                با دوربین گوشی اسکن کنید تا مستقیم وارد همین کلاس شوید و <b className="text-slate-200">دوربین پشت گوشی</b> (روی جزوه، کتاب یا تخته) یا <b className="text-slate-200">عکس / PDF / Word</b> را روی صحنه اصلی به اشتراک بگذارید. (اشتراک صفحه مستقیم در مرورگر دسکتاپ فعال است.)
+                شناسه را در بخش ورود برنامه وارد کنید تا وارد همین کلاس شوید و <b className="text-slate-200">دوربین پشت گوشی</b> (روی جزوه، کتاب یا تخته) یا <b className="text-slate-200">عکس / PDF / Word</b> را روی صحنه اصلی به اشتراک بگذارید. (اشتراک صفحه مستقیم در مرورگر دسکتاپ فعال است.)
               </p>
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-[11px] text-slate-300 font-bold">
-                  لینک کوتاه واحد (مشترک برای مهمان و مدرس):
+                  شناسه کلاس (مشترک برای مهمان و مدرس):
                 </div>
                 <button
                   type="button"
@@ -7770,7 +7770,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
                 <input
                   readOnly
                   dir="ltr"
-                  value={buildRoomShareUrl(slug, roomMeta?.share_code || shareCodeParam)}
+                  value={slug}
                   className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-white/10 font-mono text-[11px] text-cyan-300"
                 />
                 <button
@@ -7791,7 +7791,7 @@ export function ClassroomPage({ embed = false }: { embed?: boolean }) {
             </div>
 
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-5">
-              <b>اتصال گوشی به‌عنوان دوربین/صفحه دوم:</b> پس از اسکن QR، از پنل «کاربران» به گوشی نقش <b>ارائه‌دهنده (Presenter)</b> بدهید تا صفحه گوشی یا دوربین پشت را پخش کند (صدای گوشی دوم را ببندید تا اکو نشود).
+              <b>اتصال گوشی به‌عنوان دوربین/صفحه دوم:</b> پس از ورود با شناسه، از پنل «کاربران» به گوشی نقش <b>ارائه‌دهنده (Presenter)</b> بدهید تا صفحه گوشی یا دوربین پشت را پخش کند (صدای گوشی دوم را ببندید تا اکو نشود).
             </div>
 
             <details className="rounded-xl bg-sky-500/10 border border-sky-400/25 p-2.5 text-[10.5px] text-slate-200">

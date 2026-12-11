@@ -10,8 +10,9 @@ const router = Router();
 router.use(requireAuth);
 router.get('/monitor', requirePermission('monitor'), (_req, res) => {
   const live = getLiveStats();
-  const rooms = db.prepare('SELECT id,slug,title,school_name,max_students,status FROM rooms ORDER BY school_name,title').all();
-  res.json({ mode: 'server', schools: [], rooms: rooms.map((row) => ({ ...row, online_students: live.perRoom[String(row.slug)]?.students || 0 })) });
+  const rooms = db.prepare('SELECT id,slug,title,school_id,school_name,max_students,status FROM rooms WHERE deleted=0 ORDER BY school_name,title').all();
+  const schools = db.prepare('SELECT * FROM schools WHERE deleted=0 ORDER BY id').all();
+  res.json({ mode: 'server', schools: schools.map(s => ({...s, rooms: rooms.filter(r => r.school_id === s.id).map(r => ({...r, online_students: live.perRoom[String(r.slug)]?.students || 0}))})), rooms: rooms.map((row) => ({ ...row, online_students: live.perRoom[String(row.slug)]?.students || 0 })) });
 });
 router.get('/audit', requirePermission('support_access'), (_req, res) => res.json({ audit: db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 200').all() }));
 router.use('/admins', (req: AuthedRequest, res, next) => {

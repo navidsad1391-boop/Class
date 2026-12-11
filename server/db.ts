@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 
 export const DATA_DIR = path.resolve(process.env.NOVARA_DATA_DIR || path.join(process.cwd(), 'data'));
-export const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+export const UPLOADS_DIR = path.resolve(process.env.NOVARA_UPLOADS_DIR || path.join(process.cwd(), 'uploads'));
 export const RECORDINGS_DIR = path.join(UPLOADS_DIR, 'recordings');
 export const FILES_DIR = path.join(UPLOADS_DIR, 'files');
 export const ASSIGNMENTS_DIR = path.join(UPLOADS_DIR, 'assignments');
@@ -466,6 +466,24 @@ export function initDatabase() {
   db.exec(`CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER NOT NULL, target_id INTEGER, action TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));
     CREATE TABLE IF NOT EXISTS support_sessions (id TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, target_id INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);`);
+  // Shared school data lives on the server; classroom identifiers stay independent of the host.
+  db.exec(`CREATE TABLE IF NOT EXISTS schools (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE,
+    owner_id INTEGER NOT NULL REFERENCES users(id), package_id INTEGER, package_expires_at TEXT,
+    max_classes_override INTEGER NOT NULL, max_students_override INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS school_packages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE,
+    price_toman INTEGER NOT NULL DEFAULT 0, max_classes INTEGER NOT NULL,
+    max_students_per_class INTEGER NOT NULL, duration_months INTEGER NOT NULL,
+    features TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1
+  );`);
+  if (!roomCols.includes('school_id')) db.exec('ALTER TABLE rooms ADD COLUMN school_id INTEGER REFERENCES schools(id)');
+  if (!roomCols.includes('deleted')) db.exec('ALTER TABLE rooms ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
+  if (!userColumns.includes('managed_by')) db.exec('ALTER TABLE users ADD COLUMN managed_by INTEGER REFERENCES users(id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_rooms_school ON rooms(school_id,deleted,status)');
+
   seedIfEmpty();
 }
 

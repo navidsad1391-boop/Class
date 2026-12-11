@@ -1,0 +1,46 @@
+name: Verify and package NOVARA Windows Server
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'src/**'
+      - 'deploy/**'
+      - 'scripts/**'
+      - 'tests/server-browser/**'
+      - 'package*.json'
+      - 'playwright.server.config.ts'
+      - '.github/workflows/build-server.yml'
+permissions:
+  contents: read
+jobs:
+  windows-server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:node
+      - name: Validate Windows PowerShell scripts
+        shell: powershell
+        run: |
+          Get-ChildItem deploy/windows/*.ps1 | ForEach-Object {
+            $Errors = $null
+            $Tokens = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$Tokens, [ref]$Errors) | Out-Null
+            if ($Errors.Count) { throw ($Errors | Out-String) }
+          }
+      - run: npm run build
+      - run: npx playwright install chromium
+      - run: npm run test:server-browser
+      - run: python scripts/package-server.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOVARA-Windows-Server
+          path: release-packages/*
