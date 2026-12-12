@@ -1,6 +1,19 @@
 name: Verify and package NOVARA Windows Server
 on:
   workflow_dispatch:
+    inputs:
+      publish_handoff:
+        description: 'Build and upload configured handoff ZIP to existing android-latest release'
+        type: boolean
+        default: false
+      public_ip:
+        description: 'Public static IPv4 (used only in generated handoff)'
+        type: string
+        required: false
+      local_ip:
+        description: 'Private Windows VM IPv4 (used only in generated handoff)'
+        type: string
+        required: false
   pull_request:
   push:
     branches: [main]
@@ -60,3 +73,35 @@ jobs:
         with:
           name: NOVARA-Windows-Server
           path: release-packages/*
+
+  publish-handoff:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_handoff == true }}
+    needs: windows-server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Build configured handoff and verify all file checksums
+        env:
+          NOVARA_PUBLIC_IP: ${{ inputs.public_ip }}
+          NOVARA_LOCAL_IP: ${{ inputs.local_ip }}
+        run: python3 scripts/package-handoff.py
+      - name: Publish direct-download ZIP alongside APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json')).version")
+          TITLE=$(gh release view android-latest --json name --jq .name)
+          if [[ "$TITLE" != *"v$VERSION "* ]]; then
+            echo "Refusing to mix server package with a different Android release version."
+            exit 1
+          fi
+          gh release upload android-latest "release-packages/NOVARA-Complete-Handoff-v${VERSION}.zip" "release-packages/NOVARA-Complete-Handoff-v${VERSION}.zip.sha256" --clobber
