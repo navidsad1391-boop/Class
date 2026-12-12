@@ -148,7 +148,7 @@ test('admin manual capacity editor accepts Persian digits without browser prompt
 });
 
 test.describe('real manager APK edition routing', () => {
-  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.10 NavidClassEdition/manager' });
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.11 NavidClassEdition/manager' });
   test('school gate authenticates the assigned manager, not a classroom teacher', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
