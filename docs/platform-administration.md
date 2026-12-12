@@ -1,4 +1,4 @@
-# Platform administration and support — 2.1.10
+# Platform administration and support — 2.1.11
 
 ## Production bootstrap and migration
 
@@ -59,3 +59,7 @@ npm run build:pages
 ```
 
 `server-platform.test.ts` launches the actual Express/Socket.IO application against isolated temporary SQLite storage. It checks persistence, ticket privacy, grants and revocation, delegated profile correction, and real socket admission with a full classroom (creator/authorized admin admitted; school manager/unassigned teacher denied). Browser profiles test keyboard/focus retention, hidden demo credentials, admin checkbox persistence, and visible/audited support-session return using explicit fixtures. They are not physical Android or live-media/network field tests.
+
+## Public-IP delivery
+
+A purchased domain is optional. See [public-IP HTTPS](public-ip-install-fa.md) for the explicit ACME shortlived issuer, continuous renewal requirements and NAT/hairpin routing. Per-installation public/private IPs are generated only into ignored handoff ZIPs. A pinned-backend browser test intercepts all external requests and verifies routing, not live deployment/TLS. The APK bundle manifest records its build-time server origin, which CI verifies in all four APKs. No certificate-error bypass or private-IP/HTTP fallback is added.

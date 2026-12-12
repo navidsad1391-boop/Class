@@ -1,6 +1,6 @@
 {
   "name": "novara-platform",
-  "version": "2.1.10",
+  "version": "2.1.11",
   "private": true,
   "type": "module",
   "description": "NOVARA — پلتفرم بومی برگزاری کلاس آنلاین، وبینار، ویدیوکنفرانس، ضبط ابری، آزمون، دوره‌ها و فضای کار سازمانی",
@@ -16,7 +16,8 @@
     "test:browser": "playwright test",
     "test:server-browser": "playwright test --config playwright.server.config.ts",
     "package:server": "python3 scripts/package-server.py",
-    "test:node": "node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts scripts/server-schools.test.ts"
+    "test:node": "node --import tsx --test scripts/class-creation.test.ts scripts/school-flow.test.ts scripts/platform-permissions.test.ts scripts/server-platform.test.ts scripts/server-migration.test.ts scripts/server-schools.test.ts",
+    "test:pinned-browser": "playwright test --config playwright.pinned.config.ts"
   },
   "dependencies": {
     "@fontsource/vazirmatn": "^5.2.5",

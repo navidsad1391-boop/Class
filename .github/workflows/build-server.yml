@@ -36,6 +36,22 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$Tokens, [ref]$Errors) | Out-Null
             if ($Errors.Count) { throw ($Errors | Out-String) }
           }
+      - name: Validate public-IP HTTPS configuration (no certificate issuance)
+        shell: pwsh
+        run: |
+          $Zip = Join-Path $env:RUNNER_TEMP 'caddy.zip'
+          Invoke-WebRequest 'https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip' -OutFile $Zip
+          if ((Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower() -ne 'ad93112d335ee687100c4c9f11bced16ca590377976b7fe7883882b9e797e472') { throw 'Caddy archive checksum mismatch.' }
+          $Folder = Join-Path $env:RUNNER_TEMP 'caddy'
+          Expand-Archive $Zip $Folder
+          $env:NOVARA_PUBLIC_HOST = '203.0.113.10'
+          $Output = & "$Folder/caddy.exe" adapt --config deploy/windows/Caddyfile.ip --adapter caddyfile
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot adapt IP Caddyfile.' }
+          $Config = $Output | ConvertFrom-Json
+          $Issuer = $Config.apps.tls.automation.policies[0].issuers[0]
+          if ($Issuer.module -ne 'acme' -or $Issuer.profile -ne 'shortlived') { throw 'Public-IP ACME profile was not selected.' }
+          if ($Issuer.ca -ne 'https://acme-v02.api.letsencrypt.org/directory') { throw 'Wrong ACME directory.' }
+      - run: python scripts/test_package_server.py
       - run: npm run build
       - run: npx playwright install chromium
       - run: npm run test:server-browser

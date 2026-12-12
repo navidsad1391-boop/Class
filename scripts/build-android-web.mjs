@@ -34,5 +34,5 @@ function visit(dir) {
 }
 visit(output);
 if (!Object.keys(files).some(name => name.endsWith('.js'))) throw new Error('No bundled JavaScript');
-fs.writeFileSync(path.join(output, 'bundle-info.json'), JSON.stringify({ files }, null, 2));
+fs.writeFileSync(path.join(output, 'bundle-info.json'), JSON.stringify({ files, serverOrigin: process.env.VITE_SERVER_URL ? new URL(process.env.VITE_SERVER_URL).origin : '' }, null, 2));
 console.log(`Verified ${Object.keys(files).length} bundled web files for the Android APKs.`);

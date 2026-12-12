@@ -13,3 +13,5 @@ playwright-report/
 test-results/
 release-packages/
 *.sqlite-shm
+
+__pycache__/
