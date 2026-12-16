@@ -14,6 +14,6 @@ export default defineConfig({
   },
   projects: [
     { name: 'pinned-desktop', use: { ...devices['Desktop Chrome'] } },
-    { name: 'pinned-android', use: { ...devices['Pixel 7'], userAgent: 'Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.11 NavidClassEdition/creator' } },
+    { name: 'pinned-android', use: { ...devices['Pixel 7'], userAgent: 'Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36 NavidClassAndroid/2.1.12 NavidClassEdition/creator' } },
   ],
 });
