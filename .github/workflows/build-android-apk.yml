@@ -128,7 +128,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --stacktrace 2>&1 | tee /tmp/novara-gradle.log; then
+          if gradle assembleCreatorDebug assembleManagerDebug assembleTeacherDebug assembleStudentDebug --no-daemon --max-workers=2 --stacktrace 2>&1 | tee /tmp/novara-gradle.log; then
             exit 0
           else
             python3 - <<'PYDIAG'
