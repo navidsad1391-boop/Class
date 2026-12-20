@@ -1,5 +1,7 @@
 name: Build Paw Base rescue game (Web + Android)
 on:
+  pull_request:
+    paths: ['paw-base/**', '.github/workflows/build-paw-base.yml']
   workflow_dispatch:
     inputs:
       server_url:
@@ -93,6 +95,7 @@ jobs:
           name: PawBase-delivery
           path: paw-base/release/*
       - name: Publish separate game release
+        if: ${{ github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
