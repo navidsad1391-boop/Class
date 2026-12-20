@@ -152,5 +152,5 @@ jobs:
             gh release upload paw-base-preview release/* --clobber
             gh release edit paw-base-preview --title 'پایگاه پنجه‌ها — پیش‌نمایش ۰.۱.۰' --notes-file /tmp/paw-notes.md
           else
-            gh release create paw-base-preview release/* --title 'پایگاه پنجه‌ها — پیش‌نمایش ۰.۱.۰' --notes-file /tmp/paw-notes.md --prerelease --latest=false
+            gh release create paw-base-preview release/* --target "$GITHUB_SHA" --title 'پایگاه پنجه‌ها — پیش‌نمایش ۰.۱.۰' --notes-file /tmp/paw-notes.md --prerelease --latest=false
           fi
