@@ -1,0 +1,10 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'ir.pawbase.rescue'
+ compileSdk 35
+ defaultConfig { applicationId 'ir.pawbase.rescue'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.1.0' }
+ sourceSets { main { assets.srcDirs = ['../../dist'] } }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+tasks.named('preBuild') { doFirst { if (!file('../../dist/index.html').isFile()) throw new GradleException('Build paw-base web UI before Android.') } }
