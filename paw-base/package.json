@@ -1,0 +1,28 @@
+{
+  "name": "paw-base-rescue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "server": "node server/index.mjs",
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs",
+    "build:pages": "node scripts/build-pages.mjs"
+  },
+  "dependencies": {
+    "@fontsource/vazirmatn": "^5.2.5",
+    "three": "^0.175.0",
+    "lucide": "^0.468.0",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0",
+    "@playwright/test": "^1.51.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
