@@ -101,6 +101,7 @@ const roles = {
       ["net", "تور نجات"],
       ["hook", "قلاب"],
       ["speaker", "بلندگو"],
+      ["siren", "آژیر همراه"],
     ],
   },
   fire: {
@@ -218,12 +219,35 @@ function toast(text, error = false) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => (el.className = ""), 5000);
 }
-function sound(alarm = false) {
+function sound(alarm = false, tool = "") {
   if (!soundEnabled) return;
   try {
     audioContext ??= new (window.AudioContext || window.webkitAudioContext)();
     audioContext.resume();
     const now = audioContext.currentTime;
+    if (tool === "water" || tool === "foam") {
+      const buffer = audioContext.createBuffer(
+        1,
+        audioContext.sampleRate * 0.55,
+        audioContext.sampleRate,
+      );
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++)
+        data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+      const source = audioContext.createBufferSource(),
+        gain = audioContext.createGain(),
+        filter = audioContext.createBiquadFilter();
+      source.buffer = buffer;
+      filter.type = "lowpass";
+      filter.frequency.value = tool === "water" ? 2200 : 850;
+      gain.gain.value = 0.07;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioContext.destination);
+      source.start();
+      return;
+    }
+    if (tool === "siren") alarm = true;
     for (let i = 0; i < (alarm ? 6 : 1); i++) {
       const o = audioContext.createOscillator(),
         g = audioContext.createGain();
@@ -232,7 +256,23 @@ function sound(alarm = false) {
       g.gain.setValueAtTime(0.035, now + i * 0.18);
       g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.18 + 0.16);
       o.frequency.setValueAtTime(
-        alarm ? (i % 2 ? 750 : 520) : 440,
+        alarm
+          ? i % 2
+            ? 750
+            : 520
+          : {
+              net: 320,
+              hook: 520,
+              drill: 110,
+              snow: 160,
+              camera: 880,
+              flight: 190,
+              repair: 660,
+              boat: 240,
+              medic: 720,
+              speaker: 570,
+              rescue: 410,
+            }[tool] || 440,
         now + i * 0.18,
       );
       o.start(now + i * 0.18);
@@ -587,8 +627,9 @@ function renderField() {
       }),
   );
   $("#use-tool").onclick = () => {
+    soundEnabled = true;
     scene?.useTool();
-    sound();
+    sound(false, scene?.activeTool);
   };
   $("#field-camera").onclick = enableCamera;
   $("#field-ar").onclick = async () => {

@@ -278,7 +278,13 @@ export class RescueScene {
     if (["net", "hook", "rescue"].includes(name)) {
       g.add(box(0.07, 0.6, 0.07, 0xaac6d4, 0, -0.2));
       const ring = mesh(
-        new T.TorusGeometry(0.23, 0.035, 8, 20),
+        new T.TorusGeometry(
+          0.23,
+          name === "rescue" ? 0.065 : 0.035,
+          8,
+          24,
+          name === "hook" ? Math.PI * 1.5 : Math.PI * 2,
+        ),
         name === "net" ? 0x55d4db : 0xfac85c,
         0,
         0.12,
@@ -318,11 +324,64 @@ export class RescueScene {
         box(0.25, 0.07, 0.03, 0xffffff, 0, 0, 0.12),
         box(0.07, 0.25, 0.03, 0xffffff, 0, 0, 0.12),
       );
-    } else if (name === "drill" || name === "snow") {
+    } else if (name === "boat") {
       g.add(
-        box(0.3, 0.18, 0.3, 0xfbc75c),
-        mesh(new T.ConeGeometry(0.1, 0.45, 8), 0xdce8f2, 0, 0.3),
+        box(0.6, 0.13, 0.85, 0xffac5b, 0, 0),
+        box(0.13, 0.2, 1, 0x60d9d2, -0.32, 0.08),
+        box(0.13, 0.2, 1, 0x60d9d2, 0.32, 0.08),
+        box(0.6, 0.18, 0.12, 0x60d9d2, 0, 0.07, 0.48),
+        box(0.5, 0.1, 0.15, 0xffdf9c, 0, 0.18),
       );
+      for (const x of [-0.45, 0.45]) {
+        const paddle = box(0.08, 0.05, 0.65, 0xccedee, x, 0.16);
+        paddle.userData.paddle = true;
+        g.add(paddle);
+      }
+    } else if (name === "camera") {
+      g.add(
+        box(0.55, 0.33, 0.22, 0x698fc5),
+        box(0.17, 0.1, 0.16, 0xa4cfec, -0.13, 0.22),
+        ball(0.15, 0x163247, 0, 0, 0.17),
+        ball(0.085, 0x7fe0df, 0, 0, 0.28),
+      );
+    } else if (name === "flight") {
+      g.add(
+        ball(0.18, 0xd3e7f4),
+        box(0.8, 0.06, 0.15, 0x7ab7e5),
+        box(0.12, 0.38, 0.12, 0xaedbd6, 0, 0, -0.2),
+      );
+      const rotor = box(0.85, 0.025, 0.07, 0xfddd8e, 0, 0.25);
+      rotor.userData.rotor = true;
+      g.add(rotor);
+    } else if (name === "repair") {
+      g.add(
+        box(0.1, 0.6, 0.07, 0xf6c66e, 0, -0.1),
+        box(0.35, 0.1, 0.1, 0xc5dfe6, 0, 0.24),
+        box(0.09, 0.2, 0.1, 0xc5dfe6, -0.13, 0.34),
+        box(0.09, 0.2, 0.1, 0xc5dfe6, 0.13, 0.34),
+      );
+    } else if (name === "snow") {
+      g.add(
+        box(0.05, 0.6, 0.05, 0x9ac5da, 0, 0.1),
+        box(0.48, 0.23, 0.1, 0x8adbe6, 0, -0.3),
+        box(0.23, 0.05, 0.05, 0xf5d07c, 0, 0.43),
+      );
+    } else if (name === "drill") {
+      g.add(
+        box(0.35, 0.2, 0.3, 0xfbc75c),
+        box(0.1, 0.3, 0.12, 0x364b65, 0.1, -0.2),
+      );
+      const bit = mesh(
+        new T.ConeGeometry(0.065, 0.38, 7),
+        0xcce5ea,
+        -0.23,
+        0.04,
+      );
+      bit.rotation.z = Math.PI / 2;
+      bit.userData.drill = true;
+      g.add(bit);
+    } else if (name === "siren") {
+      g.add(box(0.5, 0.1, 0.3, 0xd7e8f1, 0, -0.2), ball(0.2, 0xff7970, 0, 0));
     } else {
       g.add(
         mesh(new T.ConeGeometry(0.22, 0.4, 16), 0x64bdfc, 0, 0.1),
@@ -355,7 +414,7 @@ export class RescueScene {
     this.cameraView(true);
     this.root.visible = false;
     this.root.scale.setScalar(0.3);
-    this.tool.visible = false;
+    this.tool.visible = true;
     session.addEventListener("select", () => {
       if (this.reticle.visible) {
         this.root.position.setFromMatrixPosition(this.reticle.matrix);
@@ -387,6 +446,10 @@ export class RescueScene {
       g.position.y = -0.4 + (active ? Math.sin(t * 6) * 0.06 : 0);
       if (this.activeTool === "net") g.scale.setScalar(active ? 0.85 : 0.65);
       g.traverse((o) => {
+        if (o.userData.rotor) o.rotation.y = active ? t * 28 : 0;
+        if (o.userData.drill) o.rotation.x = active ? t * 40 : 0;
+        if (o.userData.paddle)
+          o.rotation.x = active ? Math.sin(t * 7) * 0.65 : 0;
         if (o.userData.particle !== undefined) {
           o.visible = active;
           const n = o.userData.particle;
