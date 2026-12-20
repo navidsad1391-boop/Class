@@ -79,3 +79,54 @@ test("two independent devices synchronize group roles, saved mission, alarm, and
     await context.close();
   }
 });
+
+test("static Pages subfolder loads assets and offers solo practice without contacting any backend", async ({
+  page,
+}) => {
+  const { fileURLToPath } = await import("node:url");
+  const { resolve, sep } = await import("node:path");
+  const site = fileURLToPath(new URL("../../site/", import.meta.url));
+  const origin = "https://navidsad1391-boop.github.io";
+  const prefix = "/Class/paw-base/site/";
+  const errors = [],
+    backendCalls = [],
+    unexpected = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes("/api/") || url.pathname.includes("/socket.io")) {
+      backendCalls.push(url.href);
+    }
+    if (url.origin !== origin || !url.pathname.startsWith(prefix)) {
+      unexpected.push(url.href);
+      return route.abort();
+    }
+    const path = resolve(
+      site,
+      decodeURIComponent(url.pathname.slice(prefix.length)) || "index.html",
+    );
+    if (!path.startsWith(resolve(site) + sep)) return route.abort();
+    await route.fulfill({ path });
+  });
+  await page.goto(origin + prefix);
+  await expect(page.getByText("نسخهٔ تمرینی وب", { exact: true })).toBeVisible();
+  await expect(page.locator("#hero-canvas")).toBeVisible();
+  await page.locator("#create-base").click();
+  await page.locator("#player-name").fill("امدادگر آزمایشی");
+  await page.locator("#entry-submit").click();
+  await expect(page.locator("#entry-error")).toContainText(
+    "تمرین تک‌نفره در دسترس است",
+  );
+  await page.locator("#close-entry").click();
+  await page.locator("#practice").click();
+  await expect(page.locator("#connection")).toHaveText("تمرین تک‌نفره");
+  await page.locator("#team-next").click();
+  await page.locator("#mission-title").fill("تمرین وب مستقل");
+  await page.locator("#save-mission").click();
+  await page.locator('[data-page="field"]').click();
+  await page.locator("#use-tool").click();
+  await expect(page.locator("#field-canvas")).toBeVisible();
+  expect(errors).toEqual([]);
+  expect(backendCalls).toEqual([]);
+  expect(unexpected).toEqual([]);
+});

@@ -206,12 +206,14 @@ const configured = String(import.meta.env.VITE_PAW_SERVER_URL || "").replace(
   "",
 );
 const backend =
-  configured ||
-  (location.protocol.startsWith("http") &&
-  !location.hostname.endsWith("github.io") &&
-  location.hostname !== "appassets.androidplatform.net"
-    ? location.origin
-    : "");
+  import.meta.env.VITE_PAW_STATIC_ONLY === "true"
+    ? ""
+    : configured ||
+      (location.protocol.startsWith("http") &&
+      !location.hostname.endsWith("github.io") &&
+      location.hostname !== "appassets.androidplatform.net"
+        ? location.origin
+        : "");
 function toast(text, error = false) {
   const el = $("#toast");
   el.textContent = text;

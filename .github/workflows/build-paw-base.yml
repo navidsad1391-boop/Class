@@ -29,6 +29,11 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Verify isolated static Pages snapshot
+        run: |
+          npm run build:pages
+          git diff --exit-code -- site
+          test -z "$(git ls-files --others --exclude-standard -- site)"
       - name: Verify browser flows
         shell: bash
         run: |
