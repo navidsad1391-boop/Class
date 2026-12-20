@@ -2,7 +2,7 @@ import hashlib,json,os
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
 root=Path.cwd();out=root/'release';out.mkdir(exist_ok=True)
-allowed=['licenses','src','public','server','android','scripts','tests','dist','package.json','package-lock.json','vite.config.js','index.html','README-fa.md','server.env.example','Dockerfile','.dockerignore','playwright.config.js']
+allowed=['.github','README.md','licenses','src','public','server','android','scripts','tests','dist','package.json','package-lock.json','vite.config.js','index.html','README-fa.md','server.env.example','Dockerfile','.dockerignore','playwright.config.js']
 with ZipFile(out/'PawBase-Source-and-Server.zip','w',ZIP_DEFLATED) as z:
  for name in allowed:
   p=root/name

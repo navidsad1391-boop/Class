@@ -1,0 +1,151 @@
+name: Build Paw Base rescue game (Web + Android)
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Dedicated Paw Base HTTPS origin. Empty APK is explicitly solo practice.'
+        required: false
+        type: string
+  push:
+    branches: ['arena/125d980c-class']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Verify browser flows
+        shell: bash
+        run: |
+          set -euo pipefail
+          if { npx playwright install --with-deps chromium && npx playwright test; } 2>&1 | tee /tmp/paw-browser.log; then
+            exit 0
+          else
+            python3 - <<'PY'
+          from pathlib import Path
+          text=Path('/tmp/paw-browser.log').read_text(errors='replace')[-14000:]
+          print('::error title=Paw browser tests::'+text.replace('%','%25').replace('\n','%0A').replace('\r','%0D'))
+          PY
+            exit 1
+          fi
+      - name: Validate and bundle Android host
+        env:
+          VITE_PAW_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          node --input-type=module -e "const s=process.env.VITE_PAW_SERVER_URL;if(s){const u=new URL(s);if(u.protocol!=='https:'||u.pathname!=='/'||u.search||u.hash||u.username||u.password)throw Error('Use a public HTTPS origin without path/credentials');}"
+          npm run build
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK (API 35)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | head -n 1 || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            rm -rf /tmp/ct-extract
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/ct-extract
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            mv /tmp/ct-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/ct-extract
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Gradle 8.10.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_VER="8.10.2"
+          if command -v gradle >/dev/null 2>&1 && gradle -v | grep -q "Gradle ${GRADLE_VER}"; then
+            echo "Using preinstalled Gradle ${GRADLE_VER}"
+            exit 0
+          fi
+          curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip"
+          rm -rf /tmp/gradle-dist
+          unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+          rm -f /tmp/gradle.zip
+          echo "/tmp/gradle-dist/gradle-${GRADLE_VER}/bin" >> "$GITHUB_PATH"
+
+      - name: Build actual Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          if gradle assembleDebug --no-daemon --max-workers=2 --stacktrace 2>&1 | tee /tmp/paw-gradle.log; then
+            exit 0
+          else
+            python3 - <<'PY'
+          from pathlib import Path
+          text=Path('/tmp/paw-gradle.log').read_text(errors='replace');start=text.find('FAILURE:');text=text[start:start+14000] if start>=0 else text[-14000:]
+          print('::error title=Paw APK build::'+text.replace('%','%25').replace('\n','%0A').replace('\r','%0D'))
+          PY
+            exit 1
+          fi
+      - name: Verify signature and embedded bytes
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/PawBase-Android.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs release/PawBase-Android.apk | tee release/APK-SIGNATURE.txt
+          python3 - <<'PY'
+          import hashlib,zipfile,pathlib
+          with zipfile.ZipFile('release/PawBase-Android.apk') as z:
+            for p in pathlib.Path('dist').rglob('*'):
+              if p.is_file(): assert hashlib.sha256(z.read('assets/'+p.relative_to('dist').as_posix())).digest()==hashlib.sha256(p.read_bytes()).digest(),str(p)
+          print('Every embedded web file matches this build.')
+          PY
+      - name: Package full source and server web build
+        env:
+          PAW_SERVER_ORIGIN: ${{ inputs.server_url }}
+        run: |
+          python3 scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PawBase-delivery
+          path: release/*
+      - name: Publish separate game release
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/paw-notes.md <<'EON'
+          # پایگاه پنجه‌ها — پیش‌نمایش آزمایشی ۰.۱.۰
+          APK واقعی با امضای debug، حداقل Android 8، بسته مستقل ir.pawbase.rescue. رابط وب، سورس و راهنمای فارسی در PawBase-Source-and-Server.zip است. فایل APK بدون میزبانِ سرور مخصوص بازی فقط تمرین تک‌نفره دارد؛ آن را به‌عنوان گروهیِ مستقرشده معرفی نمی‌کنیم.
+          ساخت پایگاه/کد/نقش/مأموریت/آژیر/رسیدن با سرور Socket.IO و دو مرورگر مستقل آزمون شده است. مدل‌های اصلی و ابزارها سه‌بعدی‌اند. دوربین و WebXR hit-test مسیرهای پیاده‌شده ولی روی گوشی واقعی آزمایش‌نشده‌اند. هم‌مکان‌سازی چند گوشی وجود ندارد. صدای فرمانده مسیر WebRTC دارد؛ آزمون صوت واقعی و TURN هنوز لازم است. ذخیرهٔ گروه/مأموریت در حافظه است و با restart سرور پاک می‌شود. این نسخه نهاییِ تأییدشده برای انتشار عمومی کودکان نیست؛ راهنمای محدودیت‌ها را بخوانید. هیچ سرویس NOVARA جایگزین نشده است.
+          EON
+          if gh release view paw-base-preview >/dev/null 2>&1; then
+            gh release upload paw-base-preview release/* --clobber
+            gh release edit paw-base-preview --title 'پایگاه پنجه‌ها — پیش‌نمایش ۰.۱.۰' --notes-file /tmp/paw-notes.md
+          else
+            gh release create paw-base-preview release/* --target "$GITHUB_SHA" --title 'پایگاه پنجه‌ها — پیش‌نمایش ۰.۱.۰' --notes-file /tmp/paw-notes.md --prerelease --latest=false
+          fi
